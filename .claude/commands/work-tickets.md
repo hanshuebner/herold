@@ -31,18 +31,23 @@ If you catch yourself writing a sentence whose subject is an agent, delete it.
 
 ## 1. Build the work-list
 
-List all open issues with `mcp__forgejo__issue_list` (`state: "open"`). **The
-tool paginates at ~30 issues per page regardless of the `limit` you pass** — a
-single call silently returns only the newest page and drops every older issue.
-You MUST page through the whole set: call it with `page: 1`, `page: 2`, ...
-(keep `limit: 50`) until a page comes back empty, and union the results. Verify
-you reached the end (last page shorter than a full page, or an empty page
-follows) before you trust the list — an under-fetched work-list makes the drain
-skip the oldest tickets, which are exactly the ones that have waited longest.
+Build the list with one command:
+
+```
+scripts/open-issues.sh
+```
+
+It pages through every open issue and prints one line per actionable issue —
+`number<TAB>labels<TAB>updated_at<TAB>title`, oldest first — leaving out the
+parked ones (`waiting-for-feedback`, `decisions-required`, `deferred`,
+`superseded`); the ball is not in your court on those. `--all` includes them.
+It authenticates with `$FORGEJO_TOKEN` and exits non-zero when any page fails,
+so a non-zero exit means the list is unknown: report the error and stop. Use
+this script and nothing else for the listing — no `mcp__forgejo__issue_list`
+paging, no hand-written API loop. Read individual issues with `issue_get`.
 
 Run step 1b on every issue carrying `triage` before building the rest of the
-list. Then drop any issue carrying `waiting-for-feedback`, `decisions-required`,
-`deferred`, or `superseded` — the ball is not in your court on those. Also set
+list. Also set
 aside any pure **tracking epic** (an umbrella issue with no buildable Work
 section of its own, whose real work lives in child tickets) — surface it in the
 report but do not dispatch an implementor to "build the epic." Sort the

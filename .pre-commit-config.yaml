@@ -130,6 +130,15 @@ repos:
           | internal/storepg/migrations/.*\.sql
           )$
 
+      # Stub-curl tests for the /work-tickets issue listing; triggered
+      # when the script or its test changes.
+      - id: open-issues
+        name: open-issues.sh listing tests
+        entry: scripts/test-open-issues.sh
+        language: system
+        pass_filenames: false
+        files: ^scripts/(test-)?open-issues\.sh$
+
       # Fast invariant tests that catch the bug class (schema version
       # + migrate round-trip) which has been the most common cause of
       # green-locally-red-on-main failures. ~10s on a warm cache.
