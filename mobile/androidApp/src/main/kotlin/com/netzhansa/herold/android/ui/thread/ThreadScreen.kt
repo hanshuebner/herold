@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -80,6 +81,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -451,6 +453,27 @@ fun ThreadScreen(
         Unit
     }
 
+    // A conversation with unread messages opens on its first unread one,
+    // aligned to the top of the list (issue #575). The decision is taken
+    // once per open, from the first snapshot the store delivers, before
+    // the effect above marks the newest unread message seen. The tail
+    // space is what lets a first unread message near the end of a short
+    // remainder reach the top instead of the scroll clamping short of it.
+    val listState = rememberLazyListState()
+    var alignedToUnread by remember(accountId, threadId) { mutableStateOf(false) }
+    var openScrollDecided by remember(accountId, threadId) { mutableStateOf(false) }
+    LaunchedEffect(accountId, threadId, conversation.isNotEmpty()) {
+        if (openScrollDecided || conversation.isEmpty()) return@LaunchedEffect
+        openScrollDecided = true
+        val firstUnread = conversation.indexOfFirst { it.isUnread }
+        if (firstUnread < 0) return@LaunchedEffect
+        alignedToUnread = true
+        // The tail item is composed on the next frame; the subject block
+        // is item 0, so message n is item n + 1.
+        withFrameNanos { }
+        listState.scrollToItem(firstUnread + 1)
+    }
+
     // A queued reply is the newest message in the conversation, so it is
     // the one the thread opens on (issue #380). It follows the effect
     // above, which opens the newest message the store holds.
@@ -696,6 +719,7 @@ fun ThreadScreen(
             )
         }
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize().testTag("thread-messages"),
         ) {
             item(key = "subject") {
@@ -786,6 +810,9 @@ fun ThreadScreen(
                     },
                 )
                 HorizontalDivider()
+            }
+            if (alignedToUnread) {
+                item(key = "tail-space") { Spacer(Modifier.fillParentMaxHeight()) }
             }
         }
         }
