@@ -963,8 +963,16 @@
    * membership has loaded, matching `rowSubject`'s fallback above.
    */
   function folderThreadMembers(email: Email): Email[] {
-    const members = mail.threadEmails(email.threadId);
-    const pool = members.length > 0 ? members : [email];
+    // Raw copies, not the Message-ID-merged view: the merge unions
+    // keywords truthy-wins and so hides an unread Inbox copy behind a
+    // read Sent copy of the same message (re #581).
+    const rawIds = mail.threads?.get(email.threadId)?.emailIds ?? [];
+    const raw: Email[] = [];
+    for (const id of rawIds) {
+      const e = mail.emails.get(id);
+      if (e && !e.keywords.$draft) raw.push(e);
+    }
+    const pool = raw.length > 0 ? raw : [email];
     const mailboxId = mail.listMailboxId;
     if (!mailboxId) return pool;
     return pool.filter((m) => Boolean(m.mailboxIds[mailboxId]));
