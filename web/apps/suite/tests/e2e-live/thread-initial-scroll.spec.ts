@@ -34,7 +34,6 @@ import { login, clearMailbox, jmapSession, jmapCall, ALICE } from './live-helper
 
 const SMTP_ADDR = process.env.SMTP_ADDR;
 const MESSAGE_COUNT = 10;
-const UNREAD_TAIL = 2;
 
 /** Minimal SMTP client: EHLO, MAIL FROM, RCPT TO, DATA, QUIT. `headers` are
  *  appended verbatim so a caller can thread deliveries via
@@ -148,14 +147,19 @@ async function markSeen(
 test.describe('Thread initial scroll (issue #525)', () => {
   test.skip(!SMTP_ADDR, 'SMTP_ADDR not set -- run against scripts/dev-instance.sh');
 
-  test('opening a thread scrolls the first unread message into view, leaving the first message out of the viewport', async ({
+  // The unread tail length matters: with a single short unread message at
+  // the end, the content below the target is shorter than the viewport, so
+  // a bare scrollIntoView clamps at the scroll maximum and leaves the
+  // message at the BOTTOM of the viewport (the prod symptom).
+  for (const UNREAD_TAIL of [1, 2]) {
+  test(`opening a thread aligns the first unread message to the top of the scroll container (${UNREAD_TAIL} unread at the end)`, async ({
     page,
     request,
   }) => {
     await login(page);
     await clearMailbox(page, request);
 
-    const subject = await seedThread(MESSAGE_COUNT, 'Issue525');
+    const subject = await seedThread(MESSAGE_COUNT, `Issue525u${UNREAD_TAIL}x`);
 
     const { cookieHeader, mailAccountId, apiUrl } = await jmapSession(page, request);
     // The FTS index that backs the `subject` filter lags SMTP delivery
@@ -212,31 +216,24 @@ test.describe('Thread initial scroll (issue #525)', () => {
     const firstUnreadBox = page.locator(`[data-email-id="${firstUnreadId}"]`);
     await expect(firstUnreadBox).toBeVisible({ timeout: 15_000 });
 
-    // The scroll runs after two animation frames; give the browser a
-    // moment to settle, then assert the visibility split via the DOM's
-    // own geometry rather than Playwright's isIntersectingViewport (which
-    // measures the browser viewport, not the inner `.scroll` container).
-    await expect
-      .poll(
-        async () =>
-          page.evaluate((id) => {
-            const container = document.querySelector<HTMLElement>('.scroll');
-            const el = document.querySelector<HTMLElement>(`[data-email-id="${id}"]`);
-            if (!container || !el) return null;
-            const top = el.offsetTop;
-            return top >= container.scrollTop && top < container.scrollTop + container.clientHeight;
-          }, firstUnreadId),
-        { timeout: 10_000 },
-      )
-      .toBe(true);
-
-    const firstMessageVisible = await page.evaluate((id) => {
-      const container = document.querySelector<HTMLElement>('.scroll');
-      const el = document.querySelector<HTMLElement>(`[data-email-id="${id}"]`);
-      if (!container || !el) return null;
-      const top = el.offsetTop;
-      return top >= container.scrollTop && top < container.scrollTop + container.clientHeight;
-    }, firstMessageId);
-    expect(firstMessageVisible).toBe(false);
+    // Geometry is measured against the `.scroll` container's own top edge:
+    // the first unread message must sit at the top of the container, not
+    // merely somewhere inside it. Poll until it settles, then hold for a
+    // while and re-measure to catch layout shifts after the scroll.
+    const topOffset = (id: string) =>
+      page.evaluate((emailId) => {
+        const container = document.querySelector<HTMLElement>('.scroll');
+        const el = document.querySelector<HTMLElement>(`[data-email-id="${emailId}"]`);
+        if (!container || !el) return null;
+        return Math.round(el.getBoundingClientRect().top - container.getBoundingClientRect().top);
+      }, id);
+    await expect.poll(() => topOffset(firstUnreadId), { timeout: 10_000 }).toBeLessThanOrEqual(2);
+    await page.waitForTimeout(1500);
+    const settled = await topOffset(firstUnreadId);
+    expect(settled).toBeGreaterThanOrEqual(-2);
+    expect(settled).toBeLessThanOrEqual(2);
+    const firstOffset = await topOffset(firstMessageId);
+    expect(firstOffset).toBeLessThan(0);
   });
+  }
 });

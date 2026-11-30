@@ -81,24 +81,71 @@
     target?.scrollIntoView({ block: 'start', behavior: 'smooth' });
   }
 
+  // Trailing spacer inside the scroll container. Its height is set
+  // imperatively (never reactive) so the initially-expanded message can
+  // reach the top of the container even when less than a viewport of
+  // content follows it; without it the browser clamps the scroll at the
+  // maximum offset and the message lands at the bottom of the viewport.
+  let tailSpacerEl = $state<HTMLDivElement | null>(null);
+  // Tears down the post-open alignment hold (observers + listeners).
+  let releaseInitialHold: (() => void) | null = null;
+
+  // How long after open the initial alignment is re-applied when layout
+  // shifts (message bodies and iframes settling their height).
+  const INITIAL_HOLD_MS = 3000;
+
   /**
-   * Scroll the first message of the initial expansion into view on thread
-   * open (re #525), aligned to the start of the scroll container. Uses the
-   * same two-animation-frame wait as `handleAccept`'s pending-arrival
-   * scroll: the first frame lets Svelte lay out the newly-expanded
-   * accordions, the second lets the browser settle that layout before the
-   * scroll measurement runs.
+   * Align the first message of the initial expansion to the top of the
+   * scroll container on thread open (re #525). Waits two animation frames
+   * (Svelte lays out the expanded accordions, the browser settles), then
+   * sizes the tail spacer so the target can reach the container's top and
+   * scrolls it there. For INITIAL_HOLD_MS the alignment is re-applied
+   * whenever the content resizes, until the user scrolls, presses a key or
+   * touches the pointer, so late body/iframe layout does not push the
+   * message away from the top and a user's own scrolling is never fought.
    */
   async function scrollToInitialExpansion(emailId: string): Promise<void> {
     await new Promise((r) => requestAnimationFrame(() => r(null)));
     await new Promise((r) => requestAnimationFrame(() => r(null)));
     const container = scrollContainerEl;
     if (!container) return;
-    const target = container.querySelector<HTMLElement>(
-      `[data-email-id="${CSS.escape(emailId)}"]`,
-    );
-    target?.scrollIntoView({ block: 'start' });
+    const align = (): void => {
+      const target = container.querySelector<HTMLElement>(
+        `[data-email-id="${CSS.escape(emailId)}"]`,
+      );
+      if (!target) return;
+      const spacer = tailSpacerEl;
+      if (spacer) spacer.style.height = '0px';
+      const targetTop =
+        target.getBoundingClientRect().top -
+        container.getBoundingClientRect().top +
+        container.scrollTop;
+      const contentBelow = container.scrollHeight - targetTop;
+      if (spacer) spacer.style.height = `${Math.max(0, container.clientHeight - contentBelow)}px`;
+      container.scrollTop = targetTop;
+    };
+    align();
+
+    releaseInitialHold?.();
+    const stop = (): void => {
+      ro.disconnect();
+      window.clearTimeout(timer);
+      for (const ev of ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const) {
+        container.removeEventListener(ev, stop);
+      }
+      if (releaseInitialHold === stop) releaseInitialHold = null;
+    };
+    const ro = new ResizeObserver(() => align());
+    const messages = container.querySelector('.messages');
+    if (messages) ro.observe(messages);
+    const timer = window.setTimeout(stop, INITIAL_HOLD_MS);
+    for (const ev of ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const) {
+      container.addEventListener(ev, stop, { passive: true });
+    }
+    releaseInitialHold = stop;
   }
+
+  $effect(() => () => releaseInitialHold?.());
 
   /**
    * Dismiss all pending arrivals for the current thread without inserting
@@ -389,6 +436,7 @@
            Rendered only when compose.inlineMode is true; the ThreadReplyBar
            hides itself while this is visible. -->
       <ThreadInlineComposer {threadId} />
+      <div class="tail-spacer" bind:this={tailSpacerEl} aria-hidden="true"></div>
     </div>
     <ThreadReplyBar target={latest} />
   {/if}
@@ -410,6 +458,10 @@
     flex: 1;
     overflow: auto;
     min-width: 0;
+  }
+  .tail-spacer {
+    height: 0;
+    flex-shrink: 0;
   }
   header {
     padding: var(--spacing-05);
