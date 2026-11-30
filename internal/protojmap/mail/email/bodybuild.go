@@ -730,9 +730,20 @@ func writeMultipartMixedWithRelated(ctx context.Context, meta store.Metadata, bl
 // to re-use the boundary produced by writeMultipartRelated.
 func extractFirstHeaderValue(raw []byte, name string) string {
 	prefix := strings.ToLower(name) + ":"
-	for _, line := range strings.Split(string(raw), "\r\n") {
+	lines := strings.Split(string(raw), "\r\n")
+	for i, line := range lines {
 		if strings.HasPrefix(strings.ToLower(line), prefix) {
-			return strings.TrimSpace(line[len(prefix):])
+			// Unfold continuation lines (RFC 5322 section 2.2.3): the
+			// header builder folds long values, so the value (e.g. the
+			// boundary= parameter) may span several physical lines.
+			val := line[len(prefix):]
+			for _, next := range lines[i+1:] {
+				if next == "" || (next[0] != ' ' && next[0] != '\t') {
+					break
+				}
+				val += next
+			}
+			return strings.TrimSpace(val)
 		}
 		if line == "" {
 			// End of headers.
