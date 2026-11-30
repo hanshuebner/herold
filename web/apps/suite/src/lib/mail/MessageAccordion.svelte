@@ -27,6 +27,7 @@
   import HtmlBody from './HtmlBody.svelte';
   import TextBody from './TextBody.svelte';
   import AttachmentList from './AttachmentList.svelte';
+  import InvitationCards from '../invite/InvitationCards.svelte';
   import Avatar from '../avatar/Avatar.svelte';
   import EmojiPicker from './EmojiPicker.svelte';
   import ReactionsStrip from './ReactionsStrip.svelte';
@@ -1042,6 +1043,8 @@
           <span>{t('msg.snoozeWoke.banner', { time: wokeForLabel })}</span>
         </div>
       {/if}
+      <!-- iMIP invitation card(s) above the prose (REQ-CAL-10, issue #574). -->
+      <InvitationCards {email} />
       <!-- Translation affordance: shown when the body language differs from
            the active locale; manages its own consent gate and translated
            body overlay (issue #84). -->

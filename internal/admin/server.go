@@ -61,6 +61,7 @@ import (
 	"github.com/hanshuebner/herold/internal/protoimg"
 	"github.com/hanshuebner/herold/internal/protojmap"
 	jmapappaction "github.com/hanshuebner/herold/internal/protojmap/appaction"
+	jmapcalendars "github.com/hanshuebner/herold/internal/protojmap/calendars"
 	"github.com/hanshuebner/herold/internal/protojmap/calendars/imip"
 	jmapchat "github.com/hanshuebner/herold/internal/protojmap/chat"
 	jmapcoach "github.com/hanshuebner/herold/internal/protojmap/coach"
@@ -3251,6 +3252,12 @@ func composeAdminAndUI(
 	// JMAP session's primaryAccounts map so the suite SPA can resolve a
 	// contacts accountId for Contact/set ("Add Contact") and Contact/get.
 	jmapcontacts.Register(jmapSrv.Registry(), st, logger.With("subsystem", "jmap-contacts"), clk)
+	// JMAP Calendars (REQ-PROTO-56): Calendar/* and CalendarEvent/*. The
+	// imip worker already materialises inbound invitations into the same
+	// store; registering the handlers advertises
+	// urn:ietf:params:jmap:calendars so the Suite's invitation card can
+	// look up, add, update and remove the event (REQ-CAL-31).
+	jmapcalendars.Register(jmapSrv.Registry(), st, logger.With("subsystem", "jmap-calendars"), clk)
 	// JMAP PushSubscription (REQ-PROTO-120..122). The VAPID key
 	// reference is operator-supplied; an unconfigured deployment
 	// still advertises the capability but omits applicationServerKey

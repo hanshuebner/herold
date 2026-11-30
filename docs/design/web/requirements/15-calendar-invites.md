@@ -49,7 +49,7 @@ The iMIP card appears inline at the top of the message body, above the prose.
 
 | ID | Requirement |
 |----|-------------|
-| REQ-CAL-30 | When the user accepts (or accepts-tentative) a REQUEST, the event is also added to their calendar. |
+| REQ-CAL-30 | The card offers an explicit "Add to calendar" action that creates the event in the user's calendar. Accept / Tentative / Decline only send the REPLY and update the PARTSTAT of an event already on the calendar; they do not create the entry. The card first looks the event up by UID, because the server's iMIP intake may already have stored it. Additional targets (e.g. Google Calendar) are offered as further "Add to ..." actions beside the herold one. |
 | REQ-CAL-31 | While the calendar app does not exist (`../00-scope.md` § "The suite"), the suite talks to herold's JMAP for Calendars directly to add the event. The capability `urn:ietf:params:jmap:calendars` must be advertised by herold; without it, RSVP buttons send the REPLY but do not write to a calendar (a footer note explains). |
 | REQ-CAL-32 | When the calendar app exists, the suite hands the event off via the Suite's cross-app mechanism (`../notes/open-questions.md` Q16). The mail app does not directly call calendar JMAP methods. |
 | REQ-CAL-33 | A CANCEL processed against an event on the user's calendar removes the event (via the calendar app when it exists, directly via JMAP for Calendars while it doesn't). |
