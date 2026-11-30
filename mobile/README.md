@@ -438,9 +438,8 @@ Run the class in its own invocation:
       com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
 
 Without `heroldBugReportsKey` the three server-side checks skip. The
-same key drives `bin/herold bug-fetch --server-url <backend-url>
---dry-run` with `$HEROLD_BUG_REPORTS_KEY`, which is how the posted
-reports are listed from the maintainer's side.
+same key lets the herold-triage panel list the posted reports
+from the maintainer's side.
 
 `BugReportMultiCaptureAcceptanceTest` drives a report that carries more
 than one screen (issue #424): a capture on a conversation, "Add another

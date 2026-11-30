@@ -28,7 +28,7 @@ import org.junit.runners.MethodSorters
 /**
  * The in-app bug reporter (issues #407, #417). A report raised from the
  * app reaches the server's bug-reports queue - `POST /api/v1/bug-reports`
- * on the account's bearer token - carrying the bundle `herold bug-fetch`
+ * on the account's bearer token - carrying the bundle the herold-triage panel
  * expands: `report.json` naming the route and the build, and the window
  * as a PNG. Nothing of it is filed in the user's mailboxes.
  *

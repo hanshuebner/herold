@@ -350,7 +350,7 @@ class OutboxDrainer(
     /**
      * A bug report (issue #417): the spooled bundle goes up as one
      * multipart `POST /api/v1/bug-reports` on the account's bearer
-     * token. The server keeps it for `herold bug-fetch`; nothing of it
+     * token. The server keeps it for the herold-triage panel; nothing of it
      * lands in the user's mailboxes, so there is no local row to take
      * back and the entry is simply done.
      */

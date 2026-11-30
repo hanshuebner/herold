@@ -75,7 +75,7 @@ const (
 	// reports are submitted by the reporting principal, not the
 	// maintainer's fetch credential). Issued only to an operator-minted
 	// API key (`herold api-key create --scope bug-reports`) used by
-	// `herold bug-fetch`; never carried by a session cookie or device
+	// the herold-triage panel; never carried by a session cookie or device
 	// token (issue #416).
 	ScopeBugReports Scope = "bug-reports"
 )

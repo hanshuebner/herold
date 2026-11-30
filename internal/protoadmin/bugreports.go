@@ -4,7 +4,7 @@ package protoadmin
 // REQ-ADM-320..324): POST /api/v1/bug-reports lets an authenticated
 // end-user principal (the Android in-app reporter, REQ-AND-SYS-51) upload
 // a report bundle; GET (list, by id) and DELETE let a bug-reports-scoped
-// or admin-scoped credential (the maintainer's `herold bug-fetch`)
+// or admin-scoped credential (the herold-triage panel)
 // retrieve and clear the queue. Each report is a directory drop under
 // Options.BugReportsDir named by its id, holding the bundle's files
 // verbatim plus a server-written meta.json.
@@ -153,12 +153,11 @@ type bugReportServerMeta struct {
 // bugReportPublicMeta is the subset of report.json the list view reads
 // (REQ-ADM-322). Field names mirror the Android reporter's bundle shape
 // (mobile/shared BugReport.kt reportJson) and the browser panel's public
-// meta (internal/admin/cmd_bugsink.go bugReportMeta).
+// meta (herold-triage).
 type bugReportPublicMeta struct {
 	// Title is the reporter-supplied name (issue #417): what the
 	// maintainer typed, or "<route> <timestamp>" for an undescribed
-	// one-tap report. Absent on older producers (the browser panel via
-	// `herold bug-sink`), which carry no top-level "title".
+	// one-tap report. Absent on older producers (the browser panel), which carry no top-level "title".
 	Title              string `json:"title"`
 	Sketch             string `json:"sketch"`
 	DescriptionEntered bool   `json:"descriptionEntered"`
@@ -450,7 +449,7 @@ type bugReportListItem struct {
 }
 
 // handleListBugReports implements GET /api/v1/bug-reports (REQ-ADM-322):
-// every stored report, newest first, with the fields `herold bug-fetch`
+// every stored report, newest first, with the fields the herold-triage panel
 // and /bug-inbox need to triage without downloading the full drop.
 func (s *Server) handleListBugReports(w http.ResponseWriter, r *http.Request) {
 	if !requireBugReportsScope(w, r) {
@@ -520,7 +519,7 @@ func (s *Server) readBugReportListItem(r *http.Request, id string) (bugReportLis
 			// "title" -- what the maintainer typed, or "<route>
 			// <timestamp>" for a one-tap report -- so an undescribed
 			// report still lists with a name. Older producers (the
-			// browser panel via `herold bug-sink`) carry no "title";
+			// browser panel) carry no "title";
 			// fall back to the sketch's first line as before.
 			if pub.Title != "" {
 				item.Title = pub.Title
@@ -557,7 +556,7 @@ func (s *Server) bugReportDir(id string) (string, bool) {
 
 // handleGetBugReport implements GET /api/v1/bug-reports/{id}
 // (REQ-ADM-323): the drop as a zip archive in the drop layout, ready for
-// `herold bug-fetch` to extract verbatim.
+// the herold-triage panel to extract verbatim.
 func (s *Server) handleGetBugReport(w http.ResponseWriter, r *http.Request) {
 	if !requireBugReportsScope(w, r) {
 		return
@@ -586,7 +585,7 @@ func (s *Server) handleGetBugReport(w http.ResponseWriter, r *http.Request) {
 	zw := zip.NewWriter(w)
 	// Walk recursively (not a flat os.ReadDir) so private/private.json is
 	// carried in the zip at its stored path, preserving the drop layout
-	// end to end: `herold bug-fetch` extracts this zip verbatim.
+	// end to end: the herold-triage panel extracts this zip verbatim.
 	walkErr := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -625,7 +624,7 @@ func (s *Server) handleGetBugReport(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleDeleteBugReport implements DELETE /api/v1/bug-reports/{id}
-// (REQ-ADM-324): removes the drop directory. `herold bug-fetch` calls
+// (REQ-ADM-324): removes the drop directory. the herold-triage panel calls
 // this once the drop is durably written to the maintainer's disk, unless
 // --keep was given.
 func (s *Server) handleDeleteBugReport(w http.ResponseWriter, r *http.Request) {

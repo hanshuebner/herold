@@ -354,31 +354,19 @@ Override the per-target budget with `FUZZTIME`:
 FUZZTIME=5s make fuzz-short
 ```
 
-## Bug-report tooling
+## Bug reports
 
-Bug reports reach the maintainer as drop directories under `~/herold-bugs/<id>/`
-(`report.json`, `report.md`, `logs.txt`, `screenshot-N.png`, `private/`,
-`STATUS`), which the `/bug-inbox` command in `.claude/commands/` turns into
-Forgejo tickets. Two subcommands of the `herold` binary feed that directory:
+Bug reports are filed from the herold-triage browser panel (repo
+`hanshuebner/bug-reporter`). The panel files each report as a Forgejo issue
+labelled `triage`: the description, an Environment line, the context and logs
+inside `<details>` blocks, and the screenshots. Hand-backs to the reporter
+arrive as comments on the issue. `/work-tickets` dedups the `triage` issues and
+rewrites them into house style before working them.
 
-- `herold bug-sink` serves a loopback-only `POST /report` endpoint for the
-  herold-triage browser extension and writes each bundle as a drop.
-- `herold bug-fetch` pulls the Android app's bug-report bundles off the
-  server's `POST /api/v1/bug-reports` queue, writes each one as a drop
-  directory named by its report id, and deletes it on the server. It
-  authenticates with a `bug-reports`-scoped API key
-  (`herold api-key create --scope bug-reports`) from
-  `~/.herold/bug-reports.toml` (`server_url`, `api_key`) or
-  `$HEROLD_BUG_REPORTS_KEY` plus `--server-url`.
-
-```bash
-bin/herold bug-fetch --dry-run                       # list queued reports, change nothing
-bin/herold bug-fetch --out ~/herold-bugs
-bin/herold bug-fetch --out ~/herold-bugs --keep       # fetch without deleting on the server
-```
-
-`scripts/herold-agents.sh` starts the sink together with the Claude sessions
-that drain drops (`/watch-drops`) and tickets (`/work-tickets`).
+Reports from the Android app reach the panel through the server's
+`/api/v1/bug-reports` queue (`bug-reports`-scoped API key, created with
+`herold api-key create --scope bug-reports`); the panel's Phone tab reads those
+reports, files them as `triage` issues, and deletes them from the queue.
 
 ## Where to go next
 

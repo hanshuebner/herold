@@ -157,12 +157,12 @@ endpoints on the public listener, all audit-logged (REQ-ADM-300):
   `screenshotCount`) so a triage tool can render a work list without
   downloading every drop.
 - **REQ-ADM-322** `GET /api/v1/bug-reports/{id}` returns the drop as a zip
-  archive (the stored files plus `meta.json`), ready for `herold bug-fetch`
+  archive (the stored files plus `meta.json`), ready for the herold-triage panel
   to extract verbatim into a local drop directory.
 - **REQ-ADM-323** `DELETE /api/v1/bug-reports/{id}` removes the drop.
 - **REQ-ADM-324** GET (list, by id) and DELETE require the `bug-reports` or
   `admin` scope (REQ-AUTH-SCOPE-01, REQ-AUTH-SCOPE-04); a credential with
-  neither is refused with 403. This is the surface `herold bug-fetch` drives
+  neither is refused with 403. This is the surface the herold-triage panel drives
   with an operator-minted `bug-reports`-scoped API key
   (`herold api-key create --scope bug-reports`), which the maintainer's
   machine uses to list, download, and delete reports without any other

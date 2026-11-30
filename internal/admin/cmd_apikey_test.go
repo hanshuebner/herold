@@ -65,7 +65,7 @@ func TestCLIAPIKeyCreate_ByEmail_ScopeBugReports(t *testing.T) {
 	seedPrincipal(t, env, "bugfetch@test.local")
 
 	out, stderr, err := env.run("api-key", "create", "bugfetch@test.local",
-		"--scope", "bug-reports", "--label", "bug-fetch", "--json")
+		"--scope", "bug-reports", "--label", "triage-panel", "--json")
 	if err != nil {
 		t.Fatalf("api-key create: %v\nstdout=%s\nstderr=%s", err, out, stderr)
 	}

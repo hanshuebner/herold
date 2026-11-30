@@ -45,7 +45,7 @@ object BugReportsApi {
         }
     }
 
-    /** The drop of one report, by filename, as `herold bug-fetch` expands it. */
+    /** The drop of one report, by filename, as the herold-triage panel expands it. */
     fun drop(baseUrl: String, key: String, id: String): Map<String, ByteArray> {
         val connection = open("GET", "$baseUrl/api/v1/bug-reports/$id", key)
         val status = connection.responseCode

@@ -16,7 +16,7 @@ data class BugReportPart(val name: String, val type: String, val bytes: ByteArra
  * The account server's bug-reports surface (`POST /api/v1/bug-reports`,
  * REQ-ADM-320, issue #416). The in-app reporter's bundle goes up as one
  * multipart request on the account's bearer token, and the server keeps
- * it for `herold bug-fetch` to collect.
+ * it for the herold-triage panel to collect.
  *
  * It is its own interface rather than part of [JmapApi] because it is a
  * REST endpoint of the same server rather than a JMAP method, and the

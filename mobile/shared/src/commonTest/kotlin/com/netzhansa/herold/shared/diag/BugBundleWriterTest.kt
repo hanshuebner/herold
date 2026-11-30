@@ -13,9 +13,9 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * The bundle a report becomes, in the layout `herold bug-fetch` expands
- * (`internal/admin/cmd_bugfetch.go`): the parts it places by name, and
- * the `report.json` fields `/bug-inbox` reads.
+ * The bundle a report becomes, in the layout the herold-triage panel expands
+ *: the parts it places by name, and
+ * the `report.json` fields the panel reads.
  */
 class BugBundleWriterTest {
 

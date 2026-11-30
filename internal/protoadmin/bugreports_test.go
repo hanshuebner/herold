@@ -546,7 +546,7 @@ func TestBugReports_Create_RejectsOversizedScreenshot(t *testing.T) {
 
 // TestBugReports_Create_RefusesBugReportsScopedKey proves POST requires
 // ScopeEndUser: a bug-reports-only key (which the maintainer's
-// bug-fetch uses to list/download/delete) cannot submit a report.
+// the triage panel uses to list/download/delete) cannot submit a report.
 func TestBugReports_Create_RefusesBugReportsScopedKey(t *testing.T) {
 	br := newBugReportsHarness(t)
 	h := br.h
@@ -592,7 +592,7 @@ func TestBugReports_List_RequiresBugReportsOrAdminScope(t *testing.T) {
 	}
 
 	// bug-reports-scoped key: allowed, and the row carries the fields
-	// /bug-inbox and bug-fetch read.
+	// the triage panel reads.
 	res, buf = h.doRequest("GET", "/api/v1/bug-reports", br.bugReportKey, nil)
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("list with bug-reports key: %d: %s", res.StatusCode, buf)
@@ -718,7 +718,7 @@ func TestBugReports_Get_ReturnsZip(t *testing.T) {
 	}
 	// private/private.json (not a flat private.json) carries the drop
 	// layout's repro-secrets subdirectory into the downloaded zip, so
-	// bug-fetch extracts it back to the same path. crash.txt (issue
+	// the triage panel extracts it back to the same path. crash.txt (issue
 	// #420) rides along flat, like report.json and logs.txt.
 	for _, want := range []string{"report.json", "screenshot-1.png", "crash.txt", "meta.json", "private/private.json"} {
 		if !names[want] {

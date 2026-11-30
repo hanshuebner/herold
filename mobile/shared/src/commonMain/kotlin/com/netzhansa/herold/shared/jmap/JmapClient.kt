@@ -493,7 +493,7 @@ class JmapClient(
      * `POST /api/v1/bug-reports` (REQ-ADM-320): the reporter's bundle as
      * one multipart request, each drop file its own part named and
      * filed under the name it carries in the drop, so the server writes
-     * the directory `herold bug-fetch` expands verbatim.
+     * the directory the herold-triage panel expands verbatim.
      */
     override suspend fun postBugReport(parts: List<BugReportPart>): String {
         val url = "${baseUrl.trimEnd('/')}$BUG_REPORTS_PATH"

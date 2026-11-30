@@ -415,7 +415,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// self-service surfaces use) so it is registered with auth1, not
 	// authAdmin. GET/DELETE require ScopeBugReports or ScopeAdmin, also
 	// checked inside the handler via requireBugReportsScope, so the
-	// maintainer's `herold bug-fetch` credential (scope bug-reports
+	// herold-triage panel credential (scope bug-reports
 	// only) can list, download, and delete without admin elevation.
 	mux.HandleFunc("POST /api/v1/bug-reports", auth1(s.handleCreateBugReport))
 	mux.HandleFunc("GET /api/v1/bug-reports", auth1(s.handleListBugReports))

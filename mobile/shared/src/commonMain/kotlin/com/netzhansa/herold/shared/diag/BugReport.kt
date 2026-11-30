@@ -195,7 +195,7 @@ data class BugBundle(
 }
 
 /**
- * Builds the drop `herold bug-fetch` expands (`internal/admin/cmd_bugfetch.go`):
+ * Builds the drop the herold-triage panel expands:
  * `report.json` in the browser panel's public-meta shape, `report.md`,
  * `logs.txt`, `screenshot-N.png`, and `private.json` when the maintainer
  * asked for the session details. They travel as the parts of one
@@ -305,7 +305,7 @@ object BugBundleWriter {
         put("createdAt", createdAt)
         put("kind", submission.kind.wire)
         // What the report is called, which is the row /bug-inbox and
-        // `herold bug-fetch` list it by.
+        // the herold-triage panel list it by.
         put("title", title(submission, capture, createdAt))
         // Whether the sketch is the maintainer's words or a blank the
         // desktop has to fill in (issue #408).
@@ -433,7 +433,7 @@ object BugBundleWriter {
     }
 
     /**
-     * `report.md`, in the sections `herold bug-sink` renders a browser
+     * `report.md`, in the sections the herold-triage panel renders a browser
      * drop into, so a phone report and a browser report read the same
      * way in a ticket.
      */
