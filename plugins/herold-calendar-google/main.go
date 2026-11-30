@@ -1,0 +1,295 @@
+// Command herold-calendar-google is the first-party calendar plugin for
+// Google Calendar. It implements calendar.upsert_event and
+// calendar.delete_event against the Calendar API v3: events.import creates an
+// event keyed by its iCalendar UID, events.patch updates one, and
+// events.delete removes one. The server owns the user's Google grant and
+// passes a fresh OAuth access token on every call; the plugin holds no
+// credentials.
+//
+// Failures are classified in the JSON-RPC error's data.kind: 401 and 403
+// become "unauthorized" (the grant needs re-consent), 404 and 410 become
+// "not_found", 5xx, 429, rate-limit 403s and network errors become
+// "transient", and other 4xx responses become "invalid".
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	plug "github.com/hanshuebner/herold/internal/plugin"
+	"github.com/hanshuebner/herold/plugins/sdk"
+)
+
+const (
+	pluginName            = "herold-calendar-google"
+	pluginVersion         = "0.1.0"
+	defaultAPIBaseURL     = "https://www.googleapis.com"
+	defaultCalendarID     = "primary"
+	defaultRequestTimeout = 30
+	maxResponseBytes      = 1 << 20
+)
+
+var knownOptions = map[string]struct{}{
+	"api_base_url":            {},
+	"request_timeout_seconds": {},
+}
+
+type options struct {
+	apiBaseURL     string
+	requestTimeout time.Duration
+}
+
+type handler struct {
+	mu     sync.RWMutex
+	opts   options
+	client *http.Client
+}
+
+func newHandler() *handler {
+	h := &handler{}
+	h.opts = options{apiBaseURL: defaultAPIBaseURL, requestTimeout: defaultRequestTimeout * time.Second}
+	h.client = &http.Client{}
+	return h
+}
+
+func (h *handler) OnConfigure(_ context.Context, raw map[string]any) error {
+	for k := range raw {
+		if _, ok := knownOptions[k]; !ok {
+			return fmt.Errorf("unknown option %q", k)
+		}
+	}
+	o := options{apiBaseURL: defaultAPIBaseURL, requestTimeout: defaultRequestTimeout * time.Second}
+	if v, ok := raw["api_base_url"]; ok {
+		s, isStr := v.(string)
+		if !isStr || strings.TrimSpace(s) == "" {
+			return errors.New("api_base_url must be a non-empty string")
+		}
+		u, err := url.Parse(strings.TrimSpace(s))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("api_base_url %q is not an http(s) URL", s)
+		}
+		o.apiBaseURL = strings.TrimRight(u.String(), "/")
+	}
+	if v, ok := raw["request_timeout_seconds"]; ok {
+		n, err := intOption(v)
+		if err != nil || n <= 0 {
+			return errors.New("request_timeout_seconds must be a positive integer")
+		}
+		o.requestTimeout = time.Duration(n) * time.Second
+	}
+	h.mu.Lock()
+	h.opts = o
+	h.mu.Unlock()
+	sdk.Logf("info", "%s configured api_base_url=%s", pluginName, o.apiBaseURL)
+	return nil
+}
+
+func intOption(v any) (int, error) {
+	switch t := v.(type) {
+	case float64:
+		return int(t), nil
+	case int:
+		return t, nil
+	case int64:
+		return int(t), nil
+	case string:
+		return strconv.Atoi(strings.TrimSpace(t))
+	}
+	return 0, fmt.Errorf("not an integer: %T", v)
+}
+
+func (h *handler) OnHealth(context.Context) error   { return nil }
+func (h *handler) OnShutdown(context.Context) error { return nil }
+
+func (h *handler) options() options {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.opts
+}
+
+func (h *handler) CalendarUpsertEvent(ctx context.Context, in sdk.CalendarUpsertEventParams) (sdk.CalendarUpsertEventResult, error) {
+	if in.AccessToken == "" {
+		return sdk.CalendarUpsertEventResult{}, sdk.NewKindError(sdk.KindUnauthorized, "no access token")
+	}
+	ev, err := icsToEvent(in.ICS)
+	if err != nil {
+		return sdk.CalendarUpsertEventResult{}, sdk.NewKindError(sdk.KindInvalid, "%v", err)
+	}
+	if in.ICalUID != "" {
+		ev.ICalUID = in.ICalUID
+	}
+	if in.Sequence > 0 {
+		ev.Sequence = in.Sequence
+	}
+	if ev.ICalUID == "" {
+		return sdk.CalendarUpsertEventResult{}, sdk.NewKindError(sdk.KindInvalid, "event has no UID")
+	}
+	cal := in.CalendarID
+	if cal == "" {
+		cal = defaultCalendarID
+	}
+	base := h.options().apiBaseURL + "/calendar/v3/calendars/" + url.PathEscape(cal) + "/events"
+
+	var (
+		method = http.MethodPost
+		target = base + "/import"
+		body   any
+	)
+	if in.RemoteEventID != "" {
+		method = http.MethodPatch
+		target = base + "/" + url.PathEscape(in.RemoteEventID)
+		body = ev.patchBody()
+	} else {
+		body = ev
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := h.do(ctx, method, target, in.AccessToken, body, &out); err != nil {
+		return sdk.CalendarUpsertEventResult{}, err
+	}
+	if out.ID == "" {
+		return sdk.CalendarUpsertEventResult{}, sdk.NewKindError(sdk.KindTransient, "calendar API returned no event id")
+	}
+	return sdk.CalendarUpsertEventResult{RemoteEventID: out.ID}, nil
+}
+
+func (h *handler) CalendarDeleteEvent(ctx context.Context, in sdk.CalendarDeleteEventParams) error {
+	if in.AccessToken == "" {
+		return sdk.NewKindError(sdk.KindUnauthorized, "no access token")
+	}
+	if in.RemoteEventID == "" {
+		return sdk.NewKindError(sdk.KindInvalid, "remote_event_id empty")
+	}
+	cal := in.CalendarID
+	if cal == "" {
+		cal = defaultCalendarID
+	}
+	target := h.options().apiBaseURL + "/calendar/v3/calendars/" + url.PathEscape(cal) + "/events/" + url.PathEscape(in.RemoteEventID)
+	err := h.do(ctx, http.MethodDelete, target, in.AccessToken, nil, nil)
+	var ke *sdk.KindError
+	if errors.As(err, &ke) && ke.Kind == sdk.KindNotFound {
+		return nil
+	}
+	return err
+}
+
+// do performs one Calendar API request and maps the outcome onto the
+// plugin's error kinds. A non-nil out receives the decoded JSON response.
+func (h *handler) do(ctx context.Context, method, target, token string, body, out any) error {
+	var rdr io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return sdk.NewKindError(sdk.KindInvalid, "encode request: %v", err)
+		}
+		rdr = bytes.NewReader(b)
+	}
+	ctx, cancel := context.WithTimeout(ctx, h.options().requestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, target, rdr)
+	if err != nil {
+		return sdk.NewKindError(sdk.KindInvalid, "build request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return sdk.NewKindError(sdk.KindTransient, "calendar API request: %v", err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	if err != nil {
+		return sdk.NewKindError(sdk.KindTransient, "read calendar API response: %v", err)
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if out != nil && len(data) > 0 {
+			if err := json.Unmarshal(data, out); err != nil {
+				return sdk.NewKindError(sdk.KindTransient, "decode calendar API response: %v", err)
+			}
+		}
+		return nil
+	}
+	return statusError(resp.StatusCode, data)
+}
+
+// statusError classifies a non-2xx Calendar API response.
+func statusError(status int, data []byte) error {
+	reason, message := apiErrorDetail(data)
+	desc := fmt.Sprintf("calendar API status %d", status)
+	if message != "" {
+		desc += ": " + message
+	}
+	switch {
+	case status == http.StatusUnauthorized:
+		return sdk.NewKindError(sdk.KindUnauthorized, "%s", desc)
+	case status == http.StatusForbidden:
+		switch reason {
+		case "rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded", "dailyLimitExceeded":
+			return sdk.NewKindError(sdk.KindTransient, "%s", desc)
+		}
+		return sdk.NewKindError(sdk.KindUnauthorized, "%s", desc)
+	case status == http.StatusNotFound || status == http.StatusGone:
+		return sdk.NewKindError(sdk.KindNotFound, "%s", desc)
+	case status == http.StatusTooManyRequests || status == http.StatusRequestTimeout || status >= 500:
+		return sdk.NewKindError(sdk.KindTransient, "%s", desc)
+	default:
+		return sdk.NewKindError(sdk.KindInvalid, "%s", desc)
+	}
+}
+
+// apiErrorDetail extracts the first error reason and the message from a
+// Google API error body.
+func apiErrorDetail(data []byte) (reason, message string) {
+	var e struct {
+		Error struct {
+			Message string `json:"message"`
+			Errors  []struct {
+				Reason string `json:"reason"`
+			} `json:"errors"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(data, &e) != nil {
+		return "", ""
+	}
+	if len(e.Error.Errors) > 0 {
+		reason = e.Error.Errors[0].Reason
+	}
+	return reason, e.Error.Message
+}
+
+func main() {
+	manifest := sdk.Manifest{
+		Name:                  pluginName,
+		Version:               pluginVersion,
+		Type:                  plug.TypeCalendar,
+		Lifecycle:             plug.LifecycleLongRunning,
+		MaxConcurrentRequests: 8,
+		ABIVersion:            plug.ABIVersion,
+		ShutdownGraceSec:      10,
+		HealthIntervalSec:     60,
+		Capabilities:          []string{sdk.MethodCalendarUpsertEvent, sdk.MethodCalendarDeleteEvent},
+		OptionsSchema: map[string]plug.OptionSchema{
+			"api_base_url":            {Type: "string", Default: defaultAPIBaseURL},
+			"request_timeout_seconds": {Type: "integer", Default: defaultRequestTimeout},
+		},
+	}
+	if err := sdk.Run(manifest, newHandler()); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", pluginName, err)
+		os.Exit(1)
+	}
+}
