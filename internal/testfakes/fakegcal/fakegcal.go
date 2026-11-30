@@ -1,0 +1,576 @@
+// Package fakegcal is a stand-in for the Google endpoints herold's calendar
+// integration talks to, for tests and development: the OAuth 2.0 authorize,
+// token and revoke endpoints, and the subset of the Calendar API v3 events
+// resource that plugins/herold-calendar-google uses (re #574).
+//
+// One server provides everything on a single origin:
+//
+//	GET  /o/oauth2/v2/auth   authorize; auto-consents and redirects to
+//	                         redirect_uri with code and state
+//	POST /token              authorization_code (PKCE S256 checked) and
+//	                         refresh_token grants
+//	POST /revoke             revokes a refresh or access token
+//	POST   /calendar/v3/calendars/{cal}/events/import
+//	PATCH  /calendar/v3/calendars/{cal}/events/{id}
+//	GET    /calendar/v3/calendars/{cal}/events/{id}
+//	DELETE /calendar/v3/calendars/{cal}/events/{id}
+//	GET    /_events          inspection: JSON array of stored events
+//	DELETE /_events          clears stored events
+//	POST   /_inject          {"status":503,"count":1}: fail the next Calendar
+//	                         API calls with that status
+//
+// Calendar API calls require a live access token minted by the token
+// endpoint (or by NewAccessToken); anything else gets 401.
+//
+// For tests use New, which registers cleanup on testing.TB. For standalone
+// dev tooling use NewServer and call Close.
+package fakegcal
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// Options configures a Server. The zero value is usable and accepts any
+// OAuth client.
+type Options struct {
+	// ClientID and ClientSecret, when set, are enforced on the authorize
+	// and token endpoints.
+	ClientID     string
+	ClientSecret string
+	// UserEmail is the identity the fake consents as. Defaults to
+	// "user@gmail.example".
+	UserEmail string
+}
+
+// Event is one stored calendar event.
+type Event struct {
+	CalendarID string `json:"calendar_id"`
+	ID         string `json:"id"`
+	// Body is the event resource as the Calendar API returns it: the
+	// fields last written by import or patch plus id and iCalUID.
+	Body map[string]any `json:"body"`
+}
+
+type authCode struct {
+	challenge   string
+	redirectURI string
+	scope       string
+	offline     bool
+	clientID    string
+}
+
+type tokenInfo struct {
+	refresh string
+	expires time.Time
+}
+
+// Server is a running fake Google endpoint.
+type Server struct {
+	ln   net.Listener
+	srv  *http.Server
+	opts Options
+
+	mu       sync.Mutex
+	codes    map[string]authCode
+	refresh  map[string]string    // refresh token -> scope
+	access   map[string]tokenInfo // access token -> info
+	events   []*Event
+	deleted  map[string]bool // calendar+"/"+id of deleted events
+	nextID   int
+	failures []int // queued injected statuses
+}
+
+// NewServer starts a fake Google server on 127.0.0.1 at a kernel-picked port.
+func NewServer(opts Options) (*Server, error) {
+	if opts.UserEmail == "" {
+		opts.UserEmail = "user@gmail.example"
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("fakegcal: listen: %w", err)
+	}
+	s := &Server{
+		ln:      ln,
+		opts:    opts,
+		codes:   map[string]authCode{},
+		refresh: map[string]string{},
+		access:  map[string]tokenInfo{},
+		deleted: map[string]bool{},
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/o/oauth2/v2/auth", s.handleAuthorize)
+	mux.HandleFunc("/token", s.handleToken)
+	mux.HandleFunc("/revoke", s.handleRevoke)
+	mux.HandleFunc("/calendar/v3/calendars/", s.handleCalendar)
+	mux.HandleFunc("/_events", s.handleEvents)
+	mux.HandleFunc("/_inject", s.handleInject)
+	s.srv = &http.Server{Handler: mux}
+	go func() { _ = s.srv.Serve(ln) }()
+	return s, nil
+}
+
+// New starts a server and registers cleanup on t.
+func New(t testing.TB, opts Options) *Server {
+	t.Helper()
+	s, err := NewServer(opts)
+	if err != nil {
+		t.Fatalf("fakegcal.New: %v", err)
+	}
+	t.Cleanup(s.Close)
+	return s
+}
+
+// Close stops the server.
+func (s *Server) Close() { _ = s.srv.Close() }
+
+// Addr is the "host:port" the server listens on.
+func (s *Server) Addr() string { return s.ln.Addr().String() }
+
+// Port is the listening TCP port.
+func (s *Server) Port() int { return s.ln.Addr().(*net.TCPAddr).Port }
+
+// BaseURL is the origin to configure as the plugin's api_base_url.
+func (s *Server) BaseURL() string { return "http://" + s.Addr() }
+
+// AuthURL is the OAuth authorize endpoint.
+func (s *Server) AuthURL() string { return s.BaseURL() + "/o/oauth2/v2/auth" }
+
+// TokenURL is the OAuth token endpoint.
+func (s *Server) TokenURL() string { return s.BaseURL() + "/token" }
+
+// RevokeURL is the OAuth revoke endpoint.
+func (s *Server) RevokeURL() string { return s.BaseURL() + "/revoke" }
+
+// EventsURL is the inspection endpoint listing stored events.
+func (s *Server) EventsURL() string { return s.BaseURL() + "/_events" }
+
+// Events returns a snapshot of the stored events.
+func (s *Server) Events() []Event {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Event, 0, len(s.events))
+	for _, e := range s.events {
+		out = append(out, Event{CalendarID: e.CalendarID, ID: e.ID, Body: cloneMap(e.Body)})
+	}
+	return out
+}
+
+// NewAccessToken mints a valid access token (with a backing refresh token)
+// without going through the authorize flow.
+func (s *Server) NewAccessToken() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rt := "rt-" + randHex(8)
+	s.refresh[rt] = ""
+	return s.mintAccessLocked(rt)
+}
+
+// RevokeAll invalidates every refresh and access token.
+func (s *Server) RevokeAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refresh = map[string]string{}
+	s.access = map[string]tokenInfo{}
+}
+
+func (s *Server) mintAccessLocked(refresh string) string {
+	at := "ya29." + randHex(12)
+	s.access[at] = tokenInfo{refresh: refresh, expires: time.Now().Add(time.Hour)}
+	return at
+}
+
+func randHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	redirect := q.Get("redirect_uri")
+	if redirect == "" {
+		http.Error(w, "redirect_uri required", http.StatusBadRequest)
+		return
+	}
+	if q.Get("response_type") != "code" {
+		http.Error(w, "response_type must be code", http.StatusBadRequest)
+		return
+	}
+	if s.opts.ClientID != "" && q.Get("client_id") != s.opts.ClientID {
+		http.Error(w, "unknown client_id", http.StatusBadRequest)
+		return
+	}
+	if q.Get("code_challenge") != "" && q.Get("code_challenge_method") != "S256" {
+		http.Error(w, "code_challenge_method must be S256", http.StatusBadRequest)
+		return
+	}
+	code := "4/" + randHex(10)
+	s.mu.Lock()
+	s.codes[code] = authCode{
+		challenge:   q.Get("code_challenge"),
+		redirectURI: redirect,
+		scope:       q.Get("scope"),
+		offline:     q.Get("access_type") == "offline",
+		clientID:    q.Get("client_id"),
+	}
+	s.mu.Unlock()
+	u, err := url.Parse(redirect)
+	if err != nil {
+		http.Error(w, "bad redirect_uri", http.StatusBadRequest)
+		return
+	}
+	rq := u.Query()
+	rq.Set("code", code)
+	if st := q.Get("state"); st != "" {
+		rq.Set("state", st)
+	}
+	u.RawQuery = rq.Encode()
+	http.Redirect(w, r, u.String(), http.StatusFound)
+}
+
+func oauthError(w http.ResponseWriter, status int, code, desc string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": code, "error_description": desc})
+}
+
+func (s *Server) clientCreds(r *http.Request) (id, secret string) {
+	if u, p, ok := r.BasicAuth(); ok {
+		return u, p
+	}
+	return r.PostForm.Get("client_id"), r.PostForm.Get("client_secret")
+}
+
+func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		oauthError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	id, secret := s.clientCreds(r)
+	if s.opts.ClientID != "" && (id != s.opts.ClientID || secret != s.opts.ClientSecret) {
+		oauthError(w, http.StatusUnauthorized, "invalid_client", "unauthorized")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch r.PostForm.Get("grant_type") {
+	case "authorization_code":
+		code := r.PostForm.Get("code")
+		ac, ok := s.codes[code]
+		if !ok {
+			oauthError(w, http.StatusBadRequest, "invalid_grant", "bad code")
+			return
+		}
+		delete(s.codes, code) // single use
+		if r.PostForm.Get("redirect_uri") != ac.redirectURI {
+			oauthError(w, http.StatusBadRequest, "invalid_grant", "redirect_uri mismatch")
+			return
+		}
+		if ac.challenge != "" {
+			sum := sha256.Sum256([]byte(r.PostForm.Get("code_verifier")))
+			if base64.RawURLEncoding.EncodeToString(sum[:]) != ac.challenge {
+				oauthError(w, http.StatusBadRequest, "invalid_grant", "PKCE verification failed")
+				return
+			}
+		}
+		resp := map[string]any{"token_type": "Bearer", "expires_in": 3599, "scope": ac.scope}
+		rt := ""
+		if ac.offline {
+			rt = "1//" + randHex(12)
+			s.refresh[rt] = ac.scope
+			resp["refresh_token"] = rt
+		}
+		resp["access_token"] = s.mintAccessLocked(rt)
+		writeJSON(w, http.StatusOK, resp)
+	case "refresh_token":
+		rt := r.PostForm.Get("refresh_token")
+		scope, ok := s.refresh[rt]
+		if !ok {
+			oauthError(w, http.StatusBadRequest, "invalid_grant", "Token has been expired or revoked.")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"access_token": s.mintAccessLocked(rt),
+			"token_type":   "Bearer",
+			"expires_in":   3599,
+			"scope":        scope,
+		})
+	default:
+		oauthError(w, http.StatusBadRequest, "unsupported_grant_type", "unsupported grant_type")
+	}
+}
+
+func (s *Server) handleRevoke(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		oauthError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	tok := r.Form.Get("token")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.refresh[tok]; ok {
+		delete(s.refresh, tok)
+		for at, info := range s.access {
+			if info.refresh == tok {
+				delete(s.access, at)
+			}
+		}
+	} else if info, ok := s.access[tok]; ok {
+		delete(s.access, tok)
+		if info.refresh != "" {
+			delete(s.refresh, info.refresh)
+		}
+	} else {
+		oauthError(w, http.StatusBadRequest, "invalid_token", "Token expired or revoked")
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func apiError(w http.ResponseWriter, status int, reason, msg string) {
+	writeJSON(w, status, map[string]any{"error": map[string]any{
+		"code":    status,
+		"message": msg,
+		"errors":  []map[string]string{{"reason": reason, "message": msg}},
+	}})
+}
+
+// authorized checks the bearer token and applies queued failure injection.
+// It reports false after writing the error response.
+func (s *Server) authorized(w http.ResponseWriter, r *http.Request) bool {
+	h := r.Header.Get("Authorization")
+	tok := strings.TrimPrefix(h, "Bearer ")
+	s.mu.Lock()
+	info, ok := s.access[tok]
+	if ok && time.Now().After(info.expires) {
+		ok = false
+	}
+	var inject int
+	if ok && len(s.failures) > 0 {
+		inject, s.failures = s.failures[0], s.failures[1:]
+	}
+	s.mu.Unlock()
+	if !strings.HasPrefix(h, "Bearer ") || !ok {
+		apiError(w, http.StatusUnauthorized, "authError", "Invalid Credentials")
+		return false
+	}
+	if inject != 0 {
+		apiError(w, inject, "backendError", "injected failure")
+		return false
+	}
+	return true
+}
+
+// handleCalendar serves /calendar/v3/calendars/{cal}/events/...
+func (s *Server) handleCalendar(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(w, r) {
+		return
+	}
+	rest := strings.TrimPrefix(r.URL.EscapedPath(), "/calendar/v3/calendars/")
+	parts := strings.Split(rest, "/")
+	if len(parts) < 2 || parts[1] != "events" {
+		http.NotFound(w, r)
+		return
+	}
+	cal, err := url.PathUnescape(parts[0])
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	switch {
+	case len(parts) == 3 && parts[2] == "import" && r.Method == http.MethodPost:
+		s.importEvent(w, r, cal)
+	case len(parts) == 3 && parts[2] != "":
+		id, err := url.PathUnescape(parts[2])
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			s.getEvent(w, cal, id)
+		case http.MethodPatch:
+			s.patchEvent(w, r, cal, id)
+		case http.MethodDelete:
+			s.deleteEvent(w, cal, id)
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (s *Server) findLocked(cal, id string) *Event {
+	for _, e := range s.events {
+		if e.CalendarID == cal && e.ID == id {
+			return e
+		}
+	}
+	return nil
+}
+
+func (s *Server) importEvent(w http.ResponseWriter, r *http.Request, cal string) {
+	var body map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		apiError(w, http.StatusBadRequest, "parseError", err.Error())
+		return
+	}
+	uid, _ := body["iCalUID"].(string)
+	if uid == "" {
+		apiError(w, http.StatusBadRequest, "required", "Missing iCalUID")
+		return
+	}
+	if body["start"] == nil || body["end"] == nil {
+		apiError(w, http.StatusBadRequest, "required", "Missing start or end")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.events {
+		if e.CalendarID == cal && e.Body["iCalUID"] == uid {
+			// Import of a known iCalUID replaces the stored event.
+			body["id"] = e.ID
+			e.Body = body
+			writeJSON(w, http.StatusOK, cloneMap(e.Body))
+			return
+		}
+	}
+	s.nextID++
+	id := fmt.Sprintf("evt%04d%s", s.nextID, randHex(3))
+	body["id"] = id
+	e := &Event{CalendarID: cal, ID: id, Body: body}
+	s.events = append(s.events, e)
+	writeJSON(w, http.StatusOK, cloneMap(e.Body))
+}
+
+func (s *Server) missing(w http.ResponseWriter, cal, id string) {
+	if s.deleted[cal+"/"+id] {
+		apiError(w, http.StatusGone, "deleted", "Resource has been deleted")
+		return
+	}
+	apiError(w, http.StatusNotFound, "notFound", "Not Found")
+}
+
+func (s *Server) getEvent(w http.ResponseWriter, cal, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.findLocked(cal, id)
+	if e == nil {
+		s.missing(w, cal, id)
+		return
+	}
+	writeJSON(w, http.StatusOK, cloneMap(e.Body))
+}
+
+func (s *Server) patchEvent(w http.ResponseWriter, r *http.Request, cal, id string) {
+	var patch map[string]any
+	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+		apiError(w, http.StatusBadRequest, "parseError", err.Error())
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.findLocked(cal, id)
+	if e == nil {
+		s.missing(w, cal, id)
+		return
+	}
+	for k, v := range patch {
+		if k == "id" || k == "iCalUID" {
+			continue
+		}
+		if v == nil {
+			delete(e.Body, k) // JSON null clears the field
+			continue
+		}
+		e.Body[k] = v
+	}
+	writeJSON(w, http.StatusOK, cloneMap(e.Body))
+}
+
+func (s *Server) deleteEvent(w http.ResponseWriter, cal, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, e := range s.events {
+		if e.CalendarID == cal && e.ID == id {
+			s.events = append(s.events[:i], s.events[i+1:]...)
+			s.deleted[cal+"/"+id] = true
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+	s.missing(w, cal, id)
+}
+
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, s.Events())
+	case http.MethodDelete:
+		s.mu.Lock()
+		s.events = nil
+		s.deleted = map[string]bool{}
+		s.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleInject(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var in struct {
+		Status int `json:"status"`
+		Count  int `json:"count"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Status < 400 || in.Status > 599 {
+		http.Error(w, "need {status:4xx|5xx,count:N}", http.StatusBadRequest)
+		return
+	}
+	if in.Count <= 0 {
+		in.Count = 1
+	}
+	s.mu.Lock()
+	for i := 0; i < in.Count; i++ {
+		s.failures = append(s.failures, in.Status)
+	}
+	s.mu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func cloneMap(m map[string]any) map[string]any {
+	b, _ := json.Marshal(m)
+	var out map[string]any
+	_ = json.Unmarshal(b, &out)
+	return out
+}
