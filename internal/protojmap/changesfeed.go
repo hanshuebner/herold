@@ -16,10 +16,16 @@ const changeFeedPage = 1000
 // later destroyed within the same window disappears from both; an id
 // created and later updated stays "created"; an id updated and later
 // destroyed reports only as "destroyed".
-func foldChangeEntry(op store.ChangeOp, id uint64, created, updated, destroyed map[uint64]struct{}) {
+//
+// vanished, when non-nil, collects ids created and then destroyed inside
+// the window: they are reported in none of the three sets (RFC 8620 5.2),
+// but a handler whose destroy rows can name a single membership needs them
+// to tell a message that is gone from one that survives elsewhere.
+func foldChangeEntry(op store.ChangeOp, id uint64, created, updated, destroyed, vanished map[uint64]struct{}) {
 	switch op {
 	case store.ChangeOpCreated:
 		delete(destroyed, id)
+		delete(vanished, id)
 		created[id] = struct{}{}
 	case store.ChangeOpUpdated:
 		if _, ok := created[id]; ok {
@@ -32,6 +38,9 @@ func foldChangeEntry(op store.ChangeOp, id uint64, created, updated, destroyed m
 	case store.ChangeOpDestroyed:
 		if _, ok := created[id]; ok {
 			delete(created, id)
+			if vanished != nil {
+				vanished[id] = struct{}{}
+			}
 			return
 		}
 		delete(updated, id)
@@ -78,6 +87,22 @@ func WalkChangesBySeq(
 	sinceSeq store.ChangeSeq,
 	maxChanges int,
 ) (created, updated, destroyed map[uint64]struct{}, cutoff store.ChangeSeq, hasMore bool, err error) {
+	created, updated, destroyed, _, cutoff, hasMore, err = WalkChangesBySeqVanished(ctx, meta, pid, kind, sinceSeq, maxChanges)
+	return created, updated, destroyed, cutoff, hasMore, err
+}
+
+// WalkChangesBySeqVanished is WalkChangesBySeq that also returns the ids
+// created and destroyed inside the window, which the three reported sets
+// omit.
+func WalkChangesBySeqVanished(
+	ctx context.Context,
+	meta store.Metadata,
+	pid store.PrincipalID,
+	kind store.EntityKind,
+	sinceSeq store.ChangeSeq,
+	maxChanges int,
+) (created, updated, destroyed, vanished map[uint64]struct{}, cutoff store.ChangeSeq, hasMore bool, err error) {
+	vanished = map[uint64]struct{}{}
 	created = map[uint64]struct{}{}
 	updated = map[uint64]struct{}{}
 	destroyed = map[uint64]struct{}{}
@@ -86,11 +111,11 @@ func WalkChangesBySeq(
 outer:
 	for {
 		if cerr := ctx.Err(); cerr != nil {
-			return nil, nil, nil, 0, false, cerr
+			return nil, nil, nil, nil, 0, false, cerr
 		}
 		batch, ferr := meta.ReadChangeFeed(ctx, pid, cursor, changeFeedPage)
 		if ferr != nil {
-			return nil, nil, nil, 0, false, ferr
+			return nil, nil, nil, nil, 0, false, ferr
 		}
 		for _, entry := range batch {
 			if entry.Kind == kind {
@@ -99,7 +124,7 @@ outer:
 					hasMore = true
 					break outer
 				}
-				foldChangeEntry(entry.Op, entry.EntityID, created, updated, destroyed)
+				foldChangeEntry(entry.Op, entry.EntityID, created, updated, destroyed, vanished)
 				cutoff = entry.Seq
 			}
 			cursor = entry.Seq
@@ -108,7 +133,7 @@ outer:
 			break
 		}
 	}
-	return created, updated, destroyed, cutoff, hasMore, nil
+	return created, updated, destroyed, vanished, cutoff, hasMore, nil
 }
 
 // WalkChangesByOrdinal folds a principal's change-feed entries of the
@@ -165,7 +190,7 @@ outer:
 						hasMore = true
 						break outer
 					}
-					foldChangeEntry(entry.Op, entry.EntityID, created, updated, destroyed)
+					foldChangeEntry(entry.Op, entry.EntityID, created, updated, destroyed, nil)
 					cutoff = ordinal
 				}
 			}

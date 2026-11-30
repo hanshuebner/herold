@@ -3,6 +3,7 @@ package email
 import (
 	"context"
 	"encoding/json"
+	"sort"
 
 	"github.com/hanshuebner/herold/internal/protojmap"
 	"github.com/hanshuebner/herold/internal/store"
@@ -82,7 +83,7 @@ func (c *changesHandler) Execute(ctx context.Context, args json.RawMessage) (any
 	if req.MaxChanges != nil && *req.MaxChanges > 0 {
 		maxChanges = *req.MaxChanges
 	}
-	createdRaw, updatedRaw, destroyedRaw, cutoff, hasMore, ferr := protojmap.WalkChangesBySeq(
+	createdRaw, updatedRaw, destroyedRaw, vanishedRaw, cutoff, hasMore, ferr := protojmap.WalkChangesBySeqVanished(
 		ctx, c.h.store.Meta(), ownerPID, store.EntityKindEmail, since, maxChanges)
 	if ferr != nil {
 		return nil, serverFail(ferr)
@@ -122,28 +123,63 @@ func (c *changesHandler) Execute(ctx context.Context, args json.RawMessage) (any
 		// message that in fact lives in her sub-account, and vice versa.
 		return m.PrincipalID == ownerPID
 	}
-	for id := range created {
-		if keep(id) {
-			resp.Created = append(resp.Created, jmapIDFromMessage(id))
-		}
-	}
-	for id := range updated {
-		if keep(id) {
-			resp.Updated = append(resp.Updated, jmapIDFromMessage(id))
-		}
-	}
 	// A membership removal is journaled as a destroy row even when the
 	// message survives in another mailbox. RFC 8620 5.2 reserves
 	// "destroyed" for ids that no longer exist, so a message that is
 	// still readable is reported as updated and the client re-fetches
-	// it rather than deleting its local row.
+	// it rather than deleting its local row. A message created and
+	// stripped of one membership inside the window folds to no entry at
+	// all; when it still exists it is reported as created, and when it
+	// is gone the client never knew it and nothing is reported.
+	survives := func(id store.MessageID) bool {
+		m, lerr := loadMessageForPrincipal(ctx, c.h.store.Meta(), callerPID, id)
+		return lerr == nil && m.PrincipalID == ownerPID
+	}
+	var createdIDs, updatedIDs, destroyedIDs []store.MessageID
+	for id := range created {
+		if keep(id) {
+			createdIDs = append(createdIDs, id)
+		}
+	}
+	for id := range updated {
+		if keep(id) {
+			updatedIDs = append(updatedIDs, id)
+		}
+	}
 	for id := range destroyed {
-		if m, lerr := loadMessageForPrincipal(ctx, c.h.store.Meta(), callerPID, id); lerr == nil && m.PrincipalID == ownerPID {
-			resp.Updated = append(resp.Updated, jmapIDFromMessage(id))
+		if survives(id) {
+			updatedIDs = append(updatedIDs, id)
+		} else {
+			destroyedIDs = append(destroyedIDs, id)
+		}
+	}
+	for raw := range vanishedRaw {
+		id := store.MessageID(raw)
+		if _, ok := created[id]; ok {
 			continue
 		}
-		resp.Destroyed = append(resp.Destroyed, jmapIDFromMessage(id))
+		if _, ok := updated[id]; ok {
+			continue
+		}
+		if _, ok := destroyed[id]; ok {
+			continue
+		}
+		if survives(id) {
+			createdIDs = append(createdIDs, id)
+		}
 	}
+	// Sorted so the answer is stable across calls.
+	toIDs := func(ids []store.MessageID) []jmapID {
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		out := make([]jmapID, 0, len(ids))
+		for _, id := range ids {
+			out = append(out, jmapIDFromMessage(id))
+		}
+		return out
+	}
+	resp.Created = toIDs(createdIDs)
+	resp.Updated = toIDs(updatedIDs)
+	resp.Destroyed = toIDs(destroyedIDs)
 
 	return resp, nil
 }
