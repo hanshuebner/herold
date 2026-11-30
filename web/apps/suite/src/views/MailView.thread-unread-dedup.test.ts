@@ -264,4 +264,15 @@ describe('MailView thread unread state ignores the Message-ID merge of a read Se
     render(MailView);
     expect(screen.getByLabelText('1 unread')).toBeInTheDocument();
   });
+
+  it('mark-read expands to the thread members in the folder without duplicates or the Sent copy', async () => {
+    mailMock.listSelectedIds = new Set<string>(['e-echo']);
+    mailMock.bulkSetSeen.mockClear();
+    render(MailView);
+    await fireEvent.click(screen.getByRole('button', { name: 'Mark read' }));
+    expect(mailMock.bulkSetSeen).toHaveBeenCalledTimes(1);
+    const idsArg = mailMock.bulkSetSeen.mock.calls[0]![0] as string[];
+    expect(idsArg.length).toBe(new Set(idsArg).size);
+    expect(new Set(idsArg)).toEqual(new Set(['e-echo', 'e-orig']));
+  });
 });
