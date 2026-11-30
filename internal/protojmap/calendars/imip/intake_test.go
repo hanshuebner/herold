@@ -27,6 +27,7 @@ type fixture struct {
 	mailbx store.MailboxID
 	intake *imip.Intake
 	clock  clock.Clock
+	fake   *clock.FakeClock
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -37,6 +38,13 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatalf("storesqlite.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = fs.Close() })
+	return newFixtureOn(t, fs, clk, nil)
+}
+
+// newFixtureOn builds the fixture on an already-open store. tune, when
+// non-nil, adjusts the worker options before the worker is built.
+func newFixtureOn(t *testing.T, fs store.Store, clk *clock.FakeClock, tune func(*imip.Options)) *fixture {
+	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 
 	ctx := context.Background()
@@ -55,15 +63,19 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatalf("insert mailbox: %v", err)
 	}
-	in := imip.New(imip.Options{
+	opts := imip.Options{
 		Store:        fs,
 		Logger:       logger,
 		Clock:        clk,
 		PollInterval: 5 * time.Millisecond,
 		CursorKey:    "calendars-imip-test-" + t.Name(),
-	})
+	}
+	if tune != nil {
+		tune(&opts)
+	}
+	in := imip.New(opts)
 	return &fixture{
-		store: fs, pid: p.ID, mailbx: mb.ID, intake: in, clock: clk,
+		store: fs, pid: p.ID, mailbx: mb.ID, intake: in, clock: clk, fake: clk,
 	}
 }
 

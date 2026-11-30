@@ -69,6 +69,9 @@ type Options struct {
 	// CursorKey overrides DefaultCursorKey. Tests use this to
 	// isolate concurrent runs against the same database.
 	CursorKey string
+	// GoogleSync enables Google Calendar auto-sync of applied REQUEST
+	// and CANCEL objects; nil leaves the feature off. See WithGoogleSync.
+	GoogleSync *GoogleSync
 }
 
 // Intake watches the global change feed for new EntityKindEmail rows
@@ -82,6 +85,11 @@ type Intake struct {
 
 	cursor  atomic.Uint64
 	running atomic.Bool
+
+	// gsRetry is the lowest change seq whose Google sync failed
+	// temporarily (0 = none); gsNextRetry spaces the retry passes.
+	gsRetry     atomic.Uint64
+	gsNextRetry time.Time
 }
 
 // New returns an Intake. The caller is responsible for keeping opts.Store
@@ -146,10 +154,17 @@ func (i *Intake) Run(ctx context.Context) error {
 		i.cursor.Store(seq)
 	}
 
+	if i.opts.GoogleSync != nil {
+		if seq, err := i.store.Meta().GetFTSCursor(ctx, i.opts.CursorKey+gsyncRetryKeySuffix); err == nil {
+			i.gsRetry.Store(seq)
+		}
+	}
+
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil
 		}
+		i.retryGoogleSync(ctx)
 		changes, err := i.store.FTS().ReadChangeFeedForFTS(ctx, i.cursor.Load(), i.opts.BatchSize)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -196,69 +211,22 @@ func (i *Intake) Run(ctx context.Context) error {
 
 // processChange fetches the message indicated by c, walks the MIME
 // tree for text/calendar parts, and dispatches each through the iMIP
-// state machine. Errors are logged at warn and absorbed.
+// state machine, then propagates applied REQUEST / CANCEL objects to
+// Google when auto-sync is configured. Errors are logged at warn and
+// absorbed; a temporary Google failure leaves a retry marker.
 func (i *Intake) processChange(ctx context.Context, c store.FTSChange) {
-	msgID := store.MessageID(c.EntityID)
-	msg, err := i.store.Meta().GetMessage(ctx, msgID)
-	if err != nil {
-		if !errors.Is(err, store.ErrNotFound) {
-			i.logger.WarnContext(ctx, "imip: get message",
-				slog.Uint64("message_id", uint64(msgID)),
-				slog.Any("err", err))
-		}
-		return
-	}
-	body, err := i.readBody(ctx, msg.Blob.Hash)
-	if err != nil {
-		i.logger.WarnContext(ctx, "imip: read body",
-			slog.Uint64("message_id", uint64(msgID)),
-			slog.String("blob_hash", msg.Blob.Hash),
-			slog.Any("err", err))
-		return
-	}
-	parts, err := extractCalendarParts(body)
-	if err != nil {
-		i.logger.WarnContext(ctx, "imip: extract calendar parts",
-			slog.Uint64("message_id", uint64(msgID)),
-			slog.Any("err", err))
-		return
-	}
-	if len(parts) == 0 {
-		return
-	}
 	pid := c.PrincipalID
-	// Some senders emit the same invitation twice (an unnamed
-	// text/calendar part plus invite.ics); each distinct scheduling
-	// object is applied once per message.
-	seen := map[string]bool{}
-	for _, p := range parts {
-		cal, perr := jscalendar.ParseICS(bytes.NewReader(p))
-		if perr != nil {
-			i.logger.WarnContext(ctx, "imip: parse ics",
-				slog.Uint64("message_id", uint64(msgID)),
-				slog.Any("err", perr))
+	for _, ev := range i.loadCalendarEvents(ctx, c) {
+		jev := ev.jev
+		if err := i.applyIMIP(ctx, pid, ev.method, &jev); err != nil {
+			i.logger.WarnContext(ctx, "imip: apply method",
+				slog.Uint64("message_id", c.EntityID),
+				slog.String("method", ev.method),
+				slog.Any("err", err))
 			continue
 		}
-		method := strings.ToUpper(cal.Method)
-		for _, vev := range cal.Events {
-			jev, jerr := vev.ToJSCalendarEvent(method)
-			if jerr != nil {
-				i.logger.WarnContext(ctx, "imip: bridge ics->jscalendar",
-					slog.Uint64("message_id", uint64(msgID)),
-					slog.Any("err", jerr))
-				continue
-			}
-			key := fmt.Sprintf("%s|%s|%d|%d", method, jev.UID, jev.Sequence, jev.Start.UnixNano())
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			if err := i.applyIMIP(ctx, pid, method, &jev); err != nil {
-				i.logger.WarnContext(ctx, "imip: apply method",
-					slog.Uint64("message_id", uint64(msgID)),
-					slog.String("method", method),
-					slog.Any("err", err))
-			}
+		if i.syncGoogle(ctx, pid, ev) {
+			i.markGoogleRetry(ctx, c.Seq)
 		}
 	}
 }
