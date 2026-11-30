@@ -132,7 +132,16 @@ func (c *changesHandler) Execute(ctx context.Context, args json.RawMessage) (any
 			resp.Updated = append(resp.Updated, jmapIDFromMessage(id))
 		}
 	}
+	// A membership removal is journaled as a destroy row even when the
+	// message survives in another mailbox. RFC 8620 5.2 reserves
+	// "destroyed" for ids that no longer exist, so a message that is
+	// still readable is reported as updated and the client re-fetches
+	// it rather than deleting its local row.
 	for id := range destroyed {
+		if m, lerr := loadMessageForPrincipal(ctx, c.h.store.Meta(), callerPID, id); lerr == nil && m.PrincipalID == ownerPID {
+			resp.Updated = append(resp.Updated, jmapIDFromMessage(id))
+			continue
+		}
 		resp.Destroyed = append(resp.Destroyed, jmapIDFromMessage(id))
 	}
 
