@@ -87,13 +87,19 @@ func runIntakeOnce(t *testing.T, f *fixture) {
 // then picks up.
 func deliverIMIP(t *testing.T, f *fixture, ics []byte) {
 	t.Helper()
-	body := []byte("From: organizer@example.test\r\n" +
-		"To: alice@example.test\r\n" +
-		"Subject: Meeting invite\r\n" +
-		"MIME-Version: 1.0\r\n" +
-		"Content-Type: text/calendar; method=REQUEST; charset=utf-8\r\n" +
-		"\r\n" +
-		string(ics))
+	deliverRaw(t, f, []byte("From: organizer@example.test\r\n"+
+		"To: alice@example.test\r\n"+
+		"Subject: Meeting invite\r\n"+
+		"MIME-Version: 1.0\r\n"+
+		"Content-Type: text/calendar; method=REQUEST; charset=utf-8\r\n"+
+		"\r\n"+
+		string(ics)))
+}
+
+// deliverRaw persists a complete RFC 5322 message onto the principal's
+// INBOX.
+func deliverRaw(t *testing.T, f *fixture, body []byte) {
+	t.Helper()
 	ctx := context.Background()
 	ref, err := f.store.Blobs().Put(ctx, strings.NewReader(string(body)))
 	if err != nil {

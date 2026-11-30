@@ -160,3 +160,18 @@ func latin1Reader(r io.Reader) (io.Reader, error) {
 	}
 	return strings.NewReader(sb.String()), nil
 }
+
+// DecodeBody decodes raw, the body of a MIME entity, per its
+// Content-Transfer-Encoding cte (base64, quoted-printable or identity) and
+// converts it from charset to UTF-8 (empty and unknown charsets pass
+// through). Malformed base64 or quoted-printable input is decoded leniently,
+// so a sloppy sender's body still yields its readable content. It is the
+// entry point for callers that walk MIME structure themselves and need the
+// same decoding rules as Parse.
+func DecodeBody(raw []byte, cte, charset string) []byte {
+	decoded, _, _ := decodeCTEBytes(raw, strings.ToLower(strings.TrimSpace(cte)), false, false, 0)
+	if conv, err := convertCharset(decoded, charset); err == nil {
+		return conv
+	}
+	return decoded
+}

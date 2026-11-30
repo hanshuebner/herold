@@ -17,6 +17,7 @@ import (
 
 	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/cursors"
+	"github.com/hanshuebner/herold/internal/mailparse"
 	"github.com/hanshuebner/herold/internal/protojmap/calendars/jscalendar"
 	"github.com/hanshuebner/herold/internal/store"
 )
@@ -226,6 +227,10 @@ func (i *Intake) processChange(ctx context.Context, c store.FTSChange) {
 		return
 	}
 	pid := c.PrincipalID
+	// Some senders emit the same invitation twice (an unnamed
+	// text/calendar part plus invite.ics); each distinct scheduling
+	// object is applied once per message.
+	seen := map[string]bool{}
 	for _, p := range parts {
 		cal, perr := jscalendar.ParseICS(bytes.NewReader(p))
 		if perr != nil {
@@ -243,6 +248,11 @@ func (i *Intake) processChange(ctx context.Context, c store.FTSChange) {
 					slog.Any("err", jerr))
 				continue
 			}
+			key := fmt.Sprintf("%s|%s|%d|%d", method, jev.UID, jev.Sequence, jev.Start.UnixNano())
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
 			if err := i.applyIMIP(ctx, pid, method, &jev); err != nil {
 				i.logger.WarnContext(ctx, "imip: apply method",
 					slog.Uint64("message_id", uint64(msgID)),
@@ -516,7 +526,7 @@ func extractCalendarParts(raw []byte) ([][]byte, error) {
 		return nil, fmt.Errorf("read body: %w", err)
 	}
 	budget.consume(int64(len(body)))
-	return collectCalendar(mt, params, body, 0, budget)
+	return collectCalendar(mt, params, msg.Header.Get("Content-Transfer-Encoding"), "", body, 0, budget)
 }
 
 // byteBudget tracks the running total of bytes a single intake pass is
@@ -551,13 +561,23 @@ func (b *byteBudget) consume(n int64) {
 // hostile sender cannot blow the stack with deeply-nested multiparts.
 // budget caps total bytes read across the whole walk so deeply-nested
 // multipart fan-outs cannot amplify the outer MaxBlobBytes cap.
-func collectCalendar(mt string, params map[string]string, body []byte, depth int, budget *byteBudget) ([][]byte, error) {
+//
+// cte is the entity's Content-Transfer-Encoding. filename is the
+// entity's attachment filename, used to recognise an .ics attachment
+// that carries a generic media type. A calendar part is returned
+// transfer-decoded and converted to UTF-8 per its charset parameter.
+func collectCalendar(mt string, params map[string]string, cte, filename string, body []byte, depth int, budget *byteBudget) ([][]byte, error) {
 	if depth > 4 {
 		return nil, nil
 	}
 	switch {
-	case mt == "text/calendar" || mt == "application/ics":
-		return [][]byte{body}, nil
+	case mt == "text/calendar" || mt == "application/ics" ||
+		(mt == "application/octet-stream" && strings.HasSuffix(strings.ToLower(filename), ".ics")):
+		decoded := mailparse.DecodeBody(body, cte, params["charset"])
+		if len(decoded) > MaxBlobBytes {
+			return nil, nil
+		}
+		return [][]byte{decoded}, nil
 	case strings.HasPrefix(mt, "multipart/"):
 		bound := params["boundary"]
 		if bound == "" {
@@ -592,7 +612,7 @@ func collectCalendar(mt string, params map[string]string, body []byte, depth int
 			if rerr != nil {
 				continue
 			}
-			sub, _ := collectCalendar(pmt, pparams, pb, depth+1, budget)
+			sub, _ := collectCalendar(pmt, pparams, p.Header.Get("Content-Transfer-Encoding"), p.FileName(), pb, depth+1, budget)
 			out = append(out, sub...)
 		}
 	}

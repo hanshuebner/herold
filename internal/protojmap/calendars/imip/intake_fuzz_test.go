@@ -62,6 +62,15 @@ func FuzzExtractCalendarParts(f *testing.F) {
 		}
 		f.Add([]byte(b.String()))
 	}
+	// Transfer-encoded calendar parts: base64 and quoted-printable, with
+	// and without a charset conversion, at top level and in a multipart.
+	f.Add([]byte("Content-Type: text/calendar; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+		"QkVHSU46VkNBTEVOREFSDQpFTkQ6VkNBTEVOREFSDQo=\r\n"))
+	f.Add([]byte("Content-Type: text/calendar; charset=iso-8859-1\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" +
+		"BEGIN:VCALENDAR\r\nSUMMARY:Caf=E9 =\r\nx\r\nEND:VCALENDAR\r\n"))
+	f.Add([]byte("Content-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: text/calendar; charset=shift_jis\r\n" +
+		"Content-Transfer-Encoding: base64\r\n\r\n!!not base64!!\r\n--B\r\nContent-Type: application/octet-stream; name=x.ics\r\n" +
+		"Content-Disposition: attachment; filename=x.ics\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n=ZZ=\r\n--B--\r\n"))
 	// Adversarial extras.
 	f.Add([]byte(""))
 	f.Add([]byte("not-a-message"))
