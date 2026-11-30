@@ -38,7 +38,12 @@ import {
   INTERNALIZE_PLACEHOLDER_PREFIX,
   isInternalizePlaceholder,
 } from './internalize-placeholder';
-import { isAttributionLine, SIG_DELIM_RE } from './quoted';
+import {
+  isAttributionLine,
+  OUTLOOK_SEPARATOR_LINE_RE,
+  SIG_DELIM_RE,
+  startsWithOutlookHeaderBlock,
+} from './quoted';
 import { LINKIFY_RE, isLinkable, linkHref,trimTrailingPunctuation } from './linkify';
 
 export interface SanitizeOptions {
@@ -1789,7 +1794,7 @@ function findOutlookMarker(root: ParentNode): Element | null {
  * the message, behind the quoted-history chip (re #547). A rule directly
  * above the block opens the quote with it.
  */
-function foldFromMarker(top: Element, root: ParentNode): void {
+function foldFromMarker(top: Node, root: ParentNode): void {
   const owner = top.ownerDocument!;
   const details = owner.createElement('details');
   details.setAttribute('class', 'herold-quoted');
@@ -1826,11 +1831,67 @@ function foldFromMarker(top: Element, root: ParentNode): void {
   }
 }
 
+/**
+ * The node that opens the quoted original in a reply that carries Outlook's
+ * plain separator line (`-----Ursprüngliche Nachricht-----` and its
+ * localized siblings) followed by a Von/Gesendet/An/Betreff header block, or
+ * null (re #547).
+ *
+ * The separator must be a line of its own (an element's text, or a line of
+ * a text node) and the header block must follow it; text of the sender's
+ * must precede it. A text node holding the sender's last lines and the
+ * separator is split at the separator line.
+ */
+function findOutlookSeparator(root: ParentNode): Node | null {
+  const walker = document.createTreeWalker(root as Node, NodeFilter.SHOW_TEXT);
+  let seenText = false;
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const value = n.nodeValue ?? '';
+    let offset = 0;
+    for (const line of value.split('\n')) {
+      const lineStart = offset;
+      offset += line.length + 1;
+      if (!OUTLOOK_SEPARATOR_LINE_RE.test(line)) {
+        if (line.trim()) seenText = true;
+        continue;
+      }
+      // The header block is read from the text that follows the line.
+      let rest = value.slice(offset);
+      const probe = document.createTreeWalker(root as Node, NodeFilter.SHOW_TEXT);
+      probe.currentNode = n;
+      for (let m = probe.nextNode(); m && rest.length < 1500; m = probe.nextNode()) {
+        rest += ' ' + (m.nodeValue ?? '');
+      }
+      if (!seenText || !startsWithOutlookHeaderBlock(rest)) {
+        continue;
+      }
+      let sepNode: Node = n;
+      if (lineStart > 0) sepNode = (n as Text).splitText(lineStart);
+      let top: Node = sepNode;
+      for (;;) {
+        const parent: Node | null = top.parentNode;
+        if (parent === null || parent === root) break;
+        let alone = true;
+        for (let b = top.previousSibling; b !== null; b = b.previousSibling) {
+          if (!isIgnorableNode(b)) {
+            alone = false;
+            break;
+          }
+        }
+        if (!alone) break;
+        top = parent;
+      }
+      return top;
+    }
+  }
+  return null;
+}
+
 function collapseQuotedRegions(root: ParentNode): void {
   // Outlook's own reply markup opens the quoted original (re #547). It folds
   // when no container-style quote region comes first; a region that holds or
   // precedes the marker is handled by the container logic below.
-  const outlookMarker = findOutlookMarker(root);
+  const outlookMarker: Node | null = findOutlookMarker(root) ?? findOutlookSeparator(root);
   if (outlookMarker !== null) {
     const firstRegion = findFirstQuotedRegion(root);
     const regionFirst =

@@ -64,6 +64,10 @@ export function splitQuotedText(body: string): BodySplit {
 
   const lines = body.split(/\r?\n/);
 
+  // Outlook's separator line and header block open the quoted original; the
+  // fold runs from the separator to the end of the message (re #547).
+  const sepStart = findOutlookSeparator(lines);
+
   // ── Step 1: locate trailing signature ──────────────────────────────────
   const sigStart = findSigDelimiter(lines);
   const bodyLines = sigStart >= 0 ? lines.slice(0, sigStart) : lines;
@@ -71,6 +75,14 @@ export function splitQuotedText(body: string): BodySplit {
   // ── Step 2: find the trailing citation within the body (before any
   // signature) ────────────────────────────────────────────────────────────
   const citationStart = findTrailingCitation(bodyLines);
+
+  if (sepStart >= 0 && (citationStart < 0 || sepStart < citationStart)) {
+    const head = lines.slice(0, sepStart);
+    while (head.length > 0 && head[head.length - 1]!.trim() === '') head.pop();
+    const rest = lines.slice(sepStart);
+    while (rest.length > 0 && rest[rest.length - 1]!.trim() === '') rest.pop();
+    return { head: head.join('\n'), collapsed: rest.join('\n'), tail: '' };
+  }
 
   if (citationStart < 0) {
     // No qualifying citation: render the full body verbatim, in order —
@@ -209,4 +221,79 @@ function findTrailingCitation(lines: string[]): number {
  */
 function isQuotedLine(line: string): boolean {
   return /^>+(\s|$)/.test(line.trim());
+}
+
+// ── Outlook separator line + header block (re #547) ──
+
+/** The localized "Original Message" wording Outlook writes between dashes. */
+const OUTLOOK_SEPARATOR_WORDS = [
+  'Original Message',
+  'Original Appointment',
+  'Ursprüngliche Nachricht',
+  'Urspruengliche Nachricht',
+  'Originalnachricht',
+  "Message d'origine",
+  'Message d’origine',
+  'Message original',
+  'Mensaje original',
+  'Messaggio originale',
+  'Oorspronkelijk bericht',
+  'Oorspronkelijk Bericht',
+  'Mensagem original',
+  'Ursprungligt meddelande',
+  'Oprindelig meddelelse',
+  'Opprinnelig melding',
+  'Alkuperäinen viesti',
+  'Oryginalna wiadomość',
+  'Wiadomość oryginalna',
+  'Původní zpráva',
+  'Eredeti üzenet',
+  'Исходное сообщение',
+  'Orijinal İleti',
+];
+
+/** A line holding only `-----<Original Message>-----` in some Outlook locale. */
+export const OUTLOOK_SEPARATOR_LINE_RE = new RegExp(
+  '^[ \\t\\u00a0]*[-\u2013\u2014]{3,}[ \\t\\u00a0]*(?:' +
+    OUTLOOK_SEPARATOR_WORDS.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') +
+    ')[ \\t\\u00a0]*[-\u2013\u2014]{3,}[ \\t\\u00a0]*$',
+  'i',
+);
+
+const HEADER_FROM = 'Von|From|De|Da|Van|Från|Fra|Od|Lähettäjä|От|Kimden|Feladó';
+const HEADER_OTHER = [
+  'Gesendet|Sent|Date|Datum|Enviado|Enviada|Fecha|Envoy[ée]|Inviato|Data|Verzonden|Skickat|Sendt|Odesláno|Wysłano|Elküldve|Отправлено|Gönderilen',
+  'An|To|Para|[ÀA]|Aan|Till|Til|Komu|Do|Címzett|Кому|Kime',
+  'Cc|Kopie|Kopia|Másolat|Копия',
+  'Betreff|Subject|Asunto|Objet|Oggetto|Onderwerp|Ämne|Emne|Předmět|Temat|Assunto|Tárgy|Тема|Konu',
+];
+
+/**
+ * True when `text` (what follows an Outlook separator line, whitespace in
+ * any form) opens with a header block: a From-label first, then at least two
+ * more of the sent / to / cc / subject labels.
+ */
+export function startsWithOutlookHeaderBlock(text: string): boolean {
+  const head = text.replace(/[\s\u00a0]+/g, ' ').trim().slice(0, 700);
+  if (!new RegExp(`^(?:${HEADER_FROM}) ?:`, 'i').test(head)) return false;
+  let hits = 0;
+  for (const group of HEADER_OTHER) {
+    if (new RegExp(`(?:^|\\s)(?:${group}) ?:(?:\\s|$)`, 'i').test(head)) hits++;
+  }
+  return hits >= 2;
+}
+
+/**
+ * Index of the Outlook separator line that opens the quoted original, or -1.
+ * The line must be followed by a header block and preceded by text of the
+ * sender's (a bare forward is not folded).
+ */
+function findOutlookSeparator(lines: string[]): number {
+  for (let i = 0; i < lines.length; i++) {
+    if (!OUTLOOK_SEPARATOR_LINE_RE.test(lines[i]!)) continue;
+    if (!startsWithOutlookHeaderBlock(lines.slice(i + 1, i + 12).join('\n'))) continue;
+    if (!lines.slice(0, i).some((l) => l.trim() !== '')) return -1;
+    return i;
+  }
+  return -1;
 }
