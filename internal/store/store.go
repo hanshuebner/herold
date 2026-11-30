@@ -3666,6 +3666,57 @@ type Metadata interface {
 	// RecordAppInvoked sets last_invoked_at of app id to at (REQ-APP-45).
 	// Returns ErrNotFound when the app does not exist.
 	RecordAppInvoked(ctx context.Context, id AppID, at time.Time) error
+	// -- Calendar provider grants (issue #574, migration 0123) --
+
+	// UpsertCalendarOAuthClient inserts or replaces the OAuth client row
+	// for c.Provider. CreatedAt is kept on replace; UpdatedAt is set to
+	// now. Returns ErrInvalidArgument when Provider is empty.
+	UpsertCalendarOAuthClient(ctx context.Context, c CalendarOAuthClient) error
+
+	// GetCalendarOAuthClient returns the client row for provider, or
+	// ErrNotFound.
+	GetCalendarOAuthClient(ctx context.Context, provider string) (CalendarOAuthClient, error)
+
+	// DeleteCalendarOAuthClient removes the client row for provider, or
+	// returns ErrNotFound.
+	DeleteCalendarOAuthClient(ctx context.Context, provider string) error
+
+	// UpsertCalendarGrant inserts or replaces the grant keyed by
+	// (g.PrincipalID, g.Provider). An empty Status is stored as
+	// "active"; any other value than "active" or "needs-consent" is
+	// ErrInvalidArgument. ConnectedAt and UpdatedAt are set to now.
+	// Returns ErrNotFound when the principal does not exist.
+	UpsertCalendarGrant(ctx context.Context, g CalendarGrant) error
+
+	// GetCalendarGrant returns the grant for (pid, provider), or
+	// ErrNotFound.
+	GetCalendarGrant(ctx context.Context, pid PrincipalID, provider string) (CalendarGrant, error)
+
+	// ListCalendarGrants returns every grant of pid ordered by provider.
+	ListCalendarGrants(ctx context.Context, pid PrincipalID) ([]CalendarGrant, error)
+
+	// SetCalendarGrantStatus sets the status of the grant for
+	// (pid, provider). ErrNotFound when the grant does not exist;
+	// ErrInvalidArgument for an unknown status.
+	SetCalendarGrantStatus(ctx context.Context, pid PrincipalID, provider, status string) error
+
+	// DeleteCalendarGrant removes the grant for (pid, provider) and every
+	// calendar event link of that principal and provider in one
+	// transaction. ErrNotFound when the grant does not exist.
+	DeleteCalendarGrant(ctx context.Context, pid PrincipalID, provider string) error
+
+	// UpsertCalendarEventLink inserts or replaces the link keyed by
+	// (l.PrincipalID, l.Provider, l.ICalUID); UpdatedAt is set to now.
+	// Returns ErrNotFound when the principal does not exist.
+	UpsertCalendarEventLink(ctx context.Context, l CalendarEventLink) error
+
+	// GetCalendarEventLink returns the link for (pid, provider, icalUID),
+	// or ErrNotFound.
+	GetCalendarEventLink(ctx context.Context, pid PrincipalID, provider, icalUID string) (CalendarEventLink, error)
+
+	// DeleteCalendarEventLink removes the link for (pid, provider,
+	// icalUID), or returns ErrNotFound.
+	DeleteCalendarEventLink(ctx context.Context, pid PrincipalID, provider, icalUID string) error
 }
 
 // BlobReader is a seekable, range-capable blob handle (REQ-STORE-14):

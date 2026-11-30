@@ -128,6 +128,12 @@ func (s *Store) TruncateAll(ctx context.Context) error {
 		// be enumerated explicitly or rows leak across subtests.
 		"app_principals",
 		"apps",
+		// Calendar provider tables (issue #574, migration 0123).
+		// calendar_oauth_clients has no FK; the other two cascade from
+		// principals but are listed so a TRUNCATE order never leaks them.
+		"calendar_event_links",
+		"calendar_grants",
+		"calendar_oauth_clients",
 		"oidc_links",
 		"oidc_providers",
 		"principals",

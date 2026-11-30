@@ -678,6 +678,10 @@ func Run(t *testing.T, f Factory) {
 		{"DescriptorEpochs", testDescriptorEpochs},
 		{"Apps_ApproveManifest", testApps_ApproveManifest},
 		{"Apps_PrincipalsAndOffering", testApps_PrincipalsAndOffering},
+		// -- Calendar provider grants (issue #574, migration 0123) --
+		{"Calendar_OAuthClient", testCalendar_OAuthClient},
+		{"Calendar_Grants", testCalendar_Grants},
+		{"Calendar_EventLinks", testCalendar_EventLinks},
 	}
 	for _, c := range cases {
 		tc := c

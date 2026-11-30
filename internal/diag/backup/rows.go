@@ -1526,3 +1526,41 @@ type AppPrincipalRow struct {
 	AppID       int64 `json:"app_id"`
 	PrincipalID int64 `json:"principal_id"`
 }
+
+// CalendarOAuthClientRow mirrors one row of calendar_oauth_clients
+// (issue #574, migration 0123). client_secret_sealed is the
+// secrets.Seal ciphertext, serialised as base64 by encoding/json.
+type CalendarOAuthClientRow struct {
+	Provider           string `json:"provider"`
+	ClientID           string `json:"client_id"`
+	ClientSecretSealed []byte `json:"client_secret_sealed"`
+	AuthURL            string `json:"auth_url"`
+	TokenURL           string `json:"token_url"`
+	RevokeURL          string `json:"revoke_url"`
+	Scope              string `json:"scope"`
+	CreatedAtUs        int64  `json:"created_at_us"`
+	UpdatedAtUs        int64  `json:"updated_at_us"`
+}
+
+// CalendarGrantRow mirrors one row of calendar_grants (issue #574,
+// migration 0123). PK is (principal_id, provider).
+type CalendarGrantRow struct {
+	PrincipalID        int64  `json:"principal_id"`
+	Provider           string `json:"provider"`
+	RefreshTokenSealed []byte `json:"refresh_token_sealed"`
+	Status             string `json:"status"`
+	Scope              string `json:"scope"`
+	ConnectedAtUs      int64  `json:"connected_at_us"`
+	UpdatedAtUs        int64  `json:"updated_at_us"`
+}
+
+// CalendarEventLinkRow mirrors one row of calendar_event_links (issue
+// #574, migration 0123). PK is (principal_id, provider, ical_uid).
+type CalendarEventLinkRow struct {
+	PrincipalID   int64  `json:"principal_id"`
+	Provider      string `json:"provider"`
+	ICalUID       string `json:"ical_uid"`
+	RemoteEventID string `json:"remote_event_id"`
+	Sequence      int64  `json:"sequence"`
+	UpdatedAtUs   int64  `json:"updated_at_us"`
+}

@@ -180,6 +180,9 @@ var tableReg = map[string]tableDesc{
 	"api_key_elevations":         {&APIKeyElevationRow{}, "api_key_id"},
 	"apps":                       {&AppRow{}, "id"},
 	"app_principals":             {&AppPrincipalRow{}, "app_id, principal_id"},
+	"calendar_oauth_clients":     {&CalendarOAuthClientRow{}, "provider"},
+	"calendar_grants":            {&CalendarGrantRow{}, "principal_id, provider"},
+	"calendar_event_links":       {&CalendarEventLinkRow{}, "principal_id, provider, ical_uid"},
 }
 
 // colName extracts the SQL column name from a struct field's json tag.

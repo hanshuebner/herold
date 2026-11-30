@@ -978,7 +978,18 @@ const CurrentBackupVersion = 1
 //	delivers an interactive submission to the submitter's own mailbox
 //	as read and every other row unread. No new table; QueueRow gains
 //	the one field.
-const CurrentSchemaVersion = 122
+//
+// 123 — 0123_calendar_google.sql (issue #574). Adds
+//
+//	calendar_oauth_clients (one admin-configured OAuth client per
+//	calendar provider, sealed client secret), calendar_grants (one
+//	per-principal grant per provider: sealed refresh token, status,
+//	scope, timestamps; FK to principals ON DELETE CASCADE) and
+//	calendar_event_links (principal, provider, iCalendar UID ->
+//	remote event id and last SEQUENCE; FK to principals ON DELETE
+//	CASCADE). New tables; CalendarOAuthClientRow, CalendarGrantRow
+//	and CalendarEventLinkRow.
+const CurrentSchemaVersion = 123
 
 // Manifest is the metadata block written to <bundle>/manifest.json. It
 // summarises the backup so operators (and the verify subcommand) can
@@ -1234,4 +1245,10 @@ var TableNames = []string{
 	// CASCADE; restored after both parents.
 	"apps",
 	"app_principals",
+	// Calendar provider OAuth client, per-principal grants and event
+	// links (issue #574, migration 0123). Grants and links FK to
+	// principals ON DELETE CASCADE; restored after principals.
+	"calendar_oauth_clients",
+	"calendar_grants",
+	"calendar_event_links",
 }

@@ -819,6 +819,24 @@ func seedFidelityRows(t *testing.T, db *sql.DB) {
 		binaryBlob, "pending_approval", 1, int64(4000000), int64(4000000), 0)
 	exec(`INSERT INTO app_principals (app_id, principal_id) VALUES (?, ?)`, 1, 1)
 
+	// calendar_oauth_clients, calendar_grants, calendar_event_links
+	// (issue #574, migration 0123). Sealed columns carry binary bytes.
+	exec(`INSERT INTO calendar_oauth_clients (provider, client_id, client_secret_sealed,
+	        auth_url, token_url, revoke_url, scope, created_at_us, updated_at_us)
+	      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		"google", "client-1", binaryBlob, "https://auth.example.test/o",
+		"https://auth.example.test/t", "https://auth.example.test/r",
+		"https://www.googleapis.com/auth/calendar.events", int64(1000000), int64(2000000))
+	exec(`INSERT INTO calendar_grants (principal_id, provider, refresh_token_sealed,
+	        status, scope, connected_at_us, updated_at_us)
+	      VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		1, "google", binaryBlob, "needs-consent",
+		"https://www.googleapis.com/auth/calendar.events", int64(3000000), int64(4000000))
+	exec(`INSERT INTO calendar_event_links (principal_id, provider, ical_uid,
+	        remote_event_id, sequence, updated_at_us)
+	      VALUES (?, ?, ?, ?, ?, ?)`,
+		1, "google", "uid-1@example.test", "gcal-evt-1", 3, int64(5000000))
+
 	// sessions — excluded from backup content by default (backup.go writes
 	// an empty JSONL regardless), but the engine must still round-trip it
 	// correctly since TestFidelity_AllTables drives EnumerateRows/Insert
