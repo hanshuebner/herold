@@ -276,6 +276,8 @@ export const en = {
   'thread.print': 'Print',
   'thread.subject.none': '(no subject)',
   'thread.back': 'Back to list',
+  'thread.prevUnread': 'Previous unread thread',
+  'thread.nextUnread': 'Next unread thread',
   // Thread-scope toolbar actions (re #60, re #98). Labels intentionally do
   // NOT repeat "thread" — the toolbar is the thread toolbar, the prefix is
   // redundant and noisy in the UI.

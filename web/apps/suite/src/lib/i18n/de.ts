@@ -277,6 +277,8 @@ export const de = {
   'thread.print': 'Drucken',
   'thread.subject.none': '(kein Betreff)',
   'thread.back': 'Zurück zur Liste',
+  'thread.prevUnread': 'Vorherige ungelesene Konversation',
+  'thread.nextUnread': 'Nächste ungelesene Konversation',
   // Thread-scope toolbar actions (re #60, re #98). Labels intentionally
   // do NOT repeat "Konversation" — the toolbar is the thread toolbar, the
   // prefix is redundant and noisy in the UI.

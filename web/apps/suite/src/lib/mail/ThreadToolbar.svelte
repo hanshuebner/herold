@@ -19,6 +19,7 @@
    */
   import { mail, isInAnyJunkMailbox } from './store.svelte';
   import { navigateBackFromThread } from './navigate-back';
+  import { unreadNeighbours, openThreadReplacing } from './thread-neighbours';
   import { movePicker } from './move-picker.svelte';
   import { labelPicker } from './label-picker.svelte';
   import { snoozePicker } from './snooze-picker.svelte';
@@ -90,6 +91,10 @@
     menuSections = [],
     expanded = new Set(),
   }: Props = $props();
+
+  // Previous / next unread thread in the list the thread was opened from
+  // (re #573); both null when that list is not available.
+  let neighbours = $derived(standalone ? { prev: null, next: null } : unreadNeighbours(threadId));
 
   let inboxId = $derived(mail.inbox?.id);
   let trashId = $derived(mail.trash?.id);
@@ -461,6 +466,33 @@
         <path d="M15.5 4 8 12l7.5 8 1.5-1.5L11 12l6-6.5z" />
       </svg>
     </button>
+
+    {#if neighbours.prev}
+      <button
+        type="button"
+        class="icon-btn prev-unread"
+        aria-label={t('thread.prevUnread')}
+        title={t('thread.prevUnread')}
+        onclick={() => openThreadReplacing(neighbours.prev!)}
+      >
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+          <path d="M12 8 5.5 14.5 7 16l5-5 5 5 1.5-1.5z" />
+        </svg>
+      </button>
+    {/if}
+    {#if neighbours.next}
+      <button
+        type="button"
+        class="icon-btn next-unread"
+        aria-label={t('thread.nextUnread')}
+        title={t('thread.nextUnread')}
+        onclick={() => openThreadReplacing(neighbours.next!)}
+      >
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+          <path d="M12 16 5.5 9.5 7 8l5 5 5-5 1.5 1.5z" />
+        </svg>
+      </button>
+    {/if}
 
     <span class="divider" aria-hidden="true"></span>
   {/if}
