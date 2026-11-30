@@ -40,7 +40,8 @@ you reached the end (last page shorter than a full page, or an empty page
 follows) before you trust the list — an under-fetched work-list makes the drain
 skip the oldest tickets, which are exactly the ones that have waited longest.
 
-Drop any issue carrying `waiting-for-feedback`, `decisions-required`,
+Run step 1b on every issue carrying `triage` before building the rest of the
+list. Then drop any issue carrying `waiting-for-feedback`, `decisions-required`,
 `deferred`, or `superseded` — the ball is not in your court on those. Also set
 aside any pure **tracking epic** (an umbrella issue with no buildable Work
 section of its own, whose real work lives in child tickets) — surface it in the
@@ -50,6 +51,39 @@ survivors ascending by number (oldest first; they have waited longest).
 Report the resulting work-list to me before processing: issue number, title,
 labels, and the class you assigned it in step 2. If the list is empty, say so
 and stop.
+
+## 1b. Triage raw reports (`triage` label)
+
+The herold-triage browser panel files each report straight to Forgejo as an
+issue labelled `triage` plus `bug` or `enhancement`. Its body is raw: the
+maintainer's description as typed, an Environment line, the captured context and
+logs in `<details>` blocks, and the screenshots. Phone reports arrive the same
+way. Turn each one into a house-style ticket before it enters the work-list,
+oldest first:
+
+1. **Dedup.** Search open issues (and recently closed ones, for a regression)
+   for the same problem. When one clearly matches, post a single comment on the
+   original carrying the new detail and the screenshot embeds from the raw
+   issue (reuse the attachment URLs), then close the raw issue with a one-line
+   comment `Duplicate of #N.` and remove `triage`. When the original carries
+   `waiting-for-feedback` and the fix shipped before the report's Environment
+   date, the report is a hand-back: say so in that comment ("Still failing --
+   handed back.") and remove `waiting-for-feedback` from the original.
+2. **Rewrite.** Otherwise dispatch the **ticket-clerk** agent to rewrite the
+   issue IN PLACE (`issue_edit`, same number): a lean house-style title and
+   description per the ticket standards, keeping the screenshot embeds, the
+   Environment line, and the `<details>` blocks a developer needs. It sets
+   exactly one type label and one area label and removes `triage`. A
+   description that is too thin to state the expected behaviour goes to
+   `decisions-required` with the open question, per 3c.
+3. **Personal data.** Reports are often pastes of a real mail. The rewrite
+   carries over only what the defect needs, describing messages by kind,
+   structure and identifiers (thread id, UID, Message-ID); a third party's
+   names, addresses, phone numbers or credentials do not survive it. A
+   screenshot showing a credential gets a redacted copy uploaded in its place
+   and the original asset deleted (`DELETE .../issues/{N}/assets/{id}`).
+
+A rewritten issue joins the work-list below like any other.
 
 ## 2. Classify before you dispatch
 
