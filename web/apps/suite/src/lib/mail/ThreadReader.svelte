@@ -116,10 +116,14 @@
       if (!target) return;
       const spacer = tailSpacerEl;
       if (spacer) spacer.style.height = '0px';
-      const targetTop =
-        target.getBoundingClientRect().top -
-        container.getBoundingClientRect().top +
-        container.scrollTop;
+      // The thread's first message has nothing above it but the subject
+      // header, so the reader opens at the very top with the header visible.
+      const isFirstMessage = target.parentElement?.firstElementChild === target;
+      const targetTop = isFirstMessage
+        ? 0
+        : target.getBoundingClientRect().top -
+          container.getBoundingClientRect().top +
+          container.scrollTop;
       const contentBelow = container.scrollHeight - targetTop;
       if (spacer) spacer.style.height = `${Math.max(0, container.clientHeight - contentBelow)}px`;
       container.scrollTop = targetTop;
