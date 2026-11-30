@@ -147,6 +147,7 @@ const (
 	TypeEvents     PluginType = "event-publisher"
 	TypeDirectory  PluginType = "directory"
 	TypeDelivery   PluginType = "delivery-hook"
+	TypeCalendar   PluginType = "calendar"
 	TypeEcho       PluginType = "echo"
 )
 
@@ -176,7 +177,7 @@ func (m Manifest) Validate() error {
 		return fmt.Errorf("%w: abi_version=%d, server=%d", ErrInvalidManifest, m.ABIVersion, ABIVersion)
 	}
 	switch m.Type {
-	case TypeDNS, TypeSpam, TypeClassifier, TypeEvents, TypeDirectory, TypeDelivery, TypeEcho:
+	case TypeDNS, TypeSpam, TypeClassifier, TypeEvents, TypeDirectory, TypeDelivery, TypeCalendar, TypeEcho:
 	default:
 		return fmt.Errorf("%w: unknown type %q", ErrInvalidManifest, m.Type)
 	}

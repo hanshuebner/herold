@@ -176,6 +176,45 @@ type DeliveryHandler interface {
 	DeliveryPost(ctx context.Context, in DeliveryPostParams) error
 }
 
+// CalendarHandler corresponds to the calendar.* methods (plugin type
+// "calendar"). Handlers report failures the server acts on by returning a
+// *KindError (see NewKindError); any other error is sent as an internal
+// error without a data.kind.
+type CalendarHandler interface {
+	CalendarUpsertEvent(ctx context.Context, in CalendarUpsertEventParams) (CalendarUpsertEventResult, error)
+	CalendarDeleteEvent(ctx context.Context, in CalendarDeleteEventParams) error
+}
+
+// Calendar param / result types are shared with the server-side typed client.
+type (
+	CalendarUpsertEventParams = plug.CalendarUpsertEventParams
+	CalendarUpsertEventResult = plug.CalendarUpsertEventResult
+	CalendarDeleteEventParams = plug.CalendarDeleteEventParams
+)
+
+// Calendar error kinds carried in the JSON-RPC error's data.kind.
+const (
+	KindUnauthorized = plug.CalendarKindUnauthorized
+	KindNotFound     = plug.CalendarKindNotFound
+	KindTransient    = plug.CalendarKindTransient
+	KindInvalid      = plug.CalendarKindInvalid
+)
+
+// KindError is a handler error that the SDK reports with a structured
+// data.kind member, so the server can branch on the failure class.
+type KindError struct {
+	Kind string
+	Msg  string
+}
+
+// NewKindError returns a *KindError of the given kind (KindUnauthorized,
+// KindNotFound or KindTransient).
+func NewKindError(kind, format string, args ...any) *KindError {
+	return &KindError{Kind: kind, Msg: fmt.Sprintf(format, args...)}
+}
+
+func (e *KindError) Error() string { return e.Kind + ": " + e.Msg }
+
 // CustomHandler lets a plugin declare arbitrary type-specific methods
 // beyond the fixed per-type RPCs. Return (nil, ErrMethodNotFound) for
 // methods the plugin does not recognise; the SDK translates that into a
@@ -500,6 +539,9 @@ const (
 
 	MethodDeliveryPre  = "delivery.pre"
 	MethodDeliveryPost = "delivery.post"
+
+	MethodCalendarUpsertEvent = plug.MethodCalendarUpsertEvent
+	MethodCalendarDeleteEvent = plug.MethodCalendarDeleteEvent
 )
 
 // writerMu guards every write to the outbound stream (responses and
@@ -960,6 +1002,39 @@ func dispatchTypeSpecific(ctx context.Context, req plug.Request, handler Handler
 			return
 		}
 		writeResult(req.ID, map[string]any{"ok": true})
+	case MethodCalendarUpsertEvent:
+		h, ok := handler.(CalendarHandler)
+		if !ok {
+			writeErr(req.ID, plug.ErrCodeMethodNotFound, "plugin does not implement calendar handler")
+			return
+		}
+		var p CalendarUpsertEventParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			writeErr(req.ID, plug.ErrCodeInvalidParams, err.Error())
+			return
+		}
+		res, err := h.CalendarUpsertEvent(ctx, p)
+		if err != nil {
+			writeHandlerErr(req.ID, err)
+			return
+		}
+		writeResult(req.ID, res)
+	case MethodCalendarDeleteEvent:
+		h, ok := handler.(CalendarHandler)
+		if !ok {
+			writeErr(req.ID, plug.ErrCodeMethodNotFound, "plugin does not implement calendar handler")
+			return
+		}
+		var p CalendarDeleteEventParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			writeErr(req.ID, plug.ErrCodeInvalidParams, err.Error())
+			return
+		}
+		if err := h.CalendarDeleteEvent(ctx, p); err != nil {
+			writeHandlerErr(req.ID, err)
+			return
+		}
+		writeResult(req.ID, map[string]any{})
 	default:
 		// Arbitrary custom method: defer to CustomHandler if the plugin
 		// opts in. Plugins like herold-echo use this for echo.Ping /
@@ -1041,4 +1116,19 @@ func writeErr(id json.RawMessage, code int, msg string) {
 		ID:      id,
 		Error:   &plug.Error{Code: code, Message: msg},
 	})
+}
+
+// writeHandlerErr replies with an internal error; a *KindError additionally
+// carries its kind in the error's data member.
+func writeHandlerErr(id json.RawMessage, err error) {
+	if id == nil {
+		return
+	}
+	e := &plug.Error{Code: plug.ErrCodeInternalError, Message: err.Error()}
+	var ke *KindError
+	if errors.As(err, &ke) {
+		e.Message = ke.Msg
+		e.Data = mustMarshal(plug.CalendarErrorData{Kind: ke.Kind})
+	}
+	_ = writeFrame(plug.Response{JSONRPC: plug.JSONRPCVersion, ID: id, Error: e})
 }

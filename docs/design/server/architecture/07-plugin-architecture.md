@@ -115,6 +115,22 @@ Event publisher:
 
 The server-side event dispatcher owns a bounded in-process channel per plugin (default 1000). Events beyond capacity are dropped with a counter + warning log. Dispatch is non-blocking from the hot path.
 
+Calendar (plugin type `calendar`): writes events into a user's external calendar. The server owns the user's grant and passes a fresh access token on every call; the plugin holds no credentials.
+```json
+{"jsonrpc":"2.0","method":"calendar.upsert_event","id":7,
+ "params":{"access_token":"ya29...","calendar_id":"primary","ical_uid":"uid-1@example.org",
+           "sequence":2,"ics":"BEGIN:VCALENDAR...","remote_event_id":"abc123"}}
+
+// response; remote_event_id in params means update, absent means create
+{"jsonrpc":"2.0","id":7,"result":{"remote_event_id":"abc123"}}
+
+{"jsonrpc":"2.0","method":"calendar.delete_event","id":8,
+ "params":{"access_token":"ya29...","calendar_id":"primary","remote_event_id":"abc123"}}
+// response; an already-deleted event is success
+{"jsonrpc":"2.0","id":8,"result":{}}
+```
+Failures carry `error.data.kind`: `unauthorized` (the grant needs re-consent), `not_found`, `transient` (retry later) or `invalid` (the request itself was refused). The server-side typed client is `plugin.Manager.CalendarClient(name)`; it maps these kinds to `ErrCalendarUnauthorized`, `ErrCalendarNotFound`, `ErrCalendarTransient` and `ErrCalendarInvalid`. The first-party plugin is `herold-calendar-google` (Google Calendar API v3; option `api_base_url`).
+
 ### Plugin-to-server calls
 
 Plugins can call back:
