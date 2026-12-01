@@ -327,6 +327,29 @@ func TestCalendarGoogle_ConsentAddUpdateCancel(t *testing.T) {
 			t.Fatalf("link = %+v err=%v", link, err)
 		}
 
+		// Adding the linked third-party invitation again updates Google's copy
+		// through import (events.patch is refused for a non-organizer) and
+		// leaves the grant active.
+		res, buf = do(client, "POST", grantsPath+"/google/events", key, eventsBody)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("second add of the linked invitation: %d %s", res.StatusCode, buf)
+		}
+		var readded struct {
+			RemoteEventID string `json:"remote_event_id"`
+		}
+		if err := json.Unmarshal(buf, &readded); err != nil || readded.RemoteEventID != added.RemoteEventID {
+			t.Fatalf("second add response %s, want remote id %q", buf, added.RemoteEventID)
+		}
+		waitSummaries("Planning")
+		requireGrantStatus := func(want, when string) {
+			t.Helper()
+			gr, err := st.Meta().GetCalendarGrant(ctx, pid, store.CalendarProviderGoogle)
+			if err != nil || gr.Status != want {
+				t.Fatalf("grant %s = %+v err=%v, want status %s", when, gr, err, want)
+			}
+		}
+		requireGrantStatus(store.CalendarGrantStatusActive, "after the second add")
+
 		// A grant stored without the account address needs consent again.
 		legacy := g
 		legacy.AccountEmail = ""
@@ -360,6 +383,11 @@ func TestCalendarGoogle_ConsentAddUpdateCancel(t *testing.T) {
 				t.Fatalf("link after update = %+v err=%v", link, err)
 			}
 			time.Sleep(20 * time.Millisecond)
+		}
+
+		requireGrantStatus(store.CalendarGrantStatusActive, "after the update")
+		if evs := fake.Events(); len(evs) != 1 || evs[0].ID != added.RemoteEventID || evs[0].Body["sequence"].(float64) != 1 {
+			t.Fatalf("Google copy after the update = %+v", evs)
 		}
 
 		// Cancel: the event is deleted and the link removed.
@@ -396,7 +424,37 @@ func TestCalendarGoogle_ConsentAddUpdateCancel(t *testing.T) {
 			t.Fatalf("events refused by Google: %d %s", res.StatusCode, buf)
 		}
 
-		// A refusal by Google sends the grant to needs-consent.
+		// A 403 whose reason is not about the token is a 422 carrying
+		// Google's message; the grant stays active.
+		injRes, err = http.Post(fake.BaseURL()+"/_inject", "application/json",
+			strings.NewReader(`{"status":403,"count":1,"reason":"forbiddenForNonOrganizer"}`))
+		if err != nil {
+			t.Fatalf("inject: %v", err)
+		}
+		injRes.Body.Close()
+		res, buf = do(client, "POST", grantsPath+"/google/events", key, eventsBody)
+		refused.Type, refused.Detail = "", ""
+		if err := json.Unmarshal(buf, &refused); err != nil || res.StatusCode != http.StatusUnprocessableEntity ||
+			!strings.HasSuffix(refused.Type, "/invalid_invitation") ||
+			!strings.Contains(refused.Detail, "status 403") || !strings.Contains(refused.Detail, "forbiddenForNonOrganizer") ||
+			!strings.Contains(refused.Detail, "injected failure") {
+			t.Fatalf("events refused with a non-token 403: %d %s", res.StatusCode, buf)
+		}
+		requireGrantStatus(store.CalendarGrantStatusActive, "after a non-token 403")
+		requireAudit := func(action, wantInMessage string) {
+			t.Helper()
+			entries, err := st.Meta().ListAuditLog(ctx, store.AuditLogFilter{Action: action})
+			if err != nil || len(entries) == 0 {
+				t.Fatalf("audit %s: %v entries=%d", action, err, len(entries))
+			}
+			e := entries[0]
+			if !strings.Contains(e.Message, wantInMessage) || e.Metadata["email"] != wantInMessage || !strings.Contains(e.Metadata["detail"], "calendar API status 4") {
+				t.Fatalf("audit %s = %+v, want it to name %q", action, e, wantInMessage)
+			}
+		}
+		requireAudit("calendar.event.refused", fake.AccountEmail())
+
+		// A refusal of the token sends the grant to needs-consent.
 		fake.RevokeAll()
 		res, buf = do(client, "POST", grantsPath+"/google/events", key, eventsBody)
 		if res.StatusCode != http.StatusConflict || !strings.HasSuffix(problemType(t, buf), "/needs_consent") {
@@ -405,6 +463,7 @@ func TestCalendarGoogle_ConsentAddUpdateCancel(t *testing.T) {
 		if g, err = st.Meta().GetCalendarGrant(ctx, pid, store.CalendarProviderGoogle); err != nil || g.Status != store.CalendarGrantStatusNeedsConsent {
 			t.Fatalf("grant after refusal = %+v err=%v", g, err)
 		}
+		requireAudit("calendar.grant.needs_consent", fake.AccountEmail())
 
 		// Delete removes the grant.
 		res, buf = do(client, "DELETE", grantsPath+"/google", key, nil)
