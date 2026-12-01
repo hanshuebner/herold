@@ -17,11 +17,12 @@ vi.mock('./calendar', () => ({
   heroldCalendarTarget: { id: 'herold', labelKey: 'invite.action.add', available: () => hasCalendars() },
 }));
 
-const { loadGoogleGrantState, addToGoogle, connectGoogle, NeedsConsentError } = vi.hoisted(() => ({
+const { loadGoogleGrantState, addToGoogle, connectGoogle, NeedsConsentError, NotConfiguredError } = vi.hoisted(() => ({
   loadGoogleGrantState: vi.fn<() => Promise<string>>(async () => 'unavailable'),
   addToGoogle: vi.fn<(e: string, p: string) => Promise<string>>(async () => 'r1'),
   connectGoogle: vi.fn<() => Promise<void>>(async () => undefined),
   NeedsConsentError: class NeedsConsentError extends Error {},
+  NotConfiguredError: class NotConfiguredError extends Error {},
 }));
 
 vi.mock('./google', () => ({
@@ -29,6 +30,7 @@ vi.mock('./google', () => ({
   addToGoogle: (e: string, p: string) => addToGoogle(e, p),
   connectGoogle: () => connectGoogle(),
   NeedsConsentError,
+  NotConfiguredError,
 }));
 
 vi.mock('../mail/store.svelte', () => ({
@@ -114,6 +116,15 @@ describe('InvitationCard', () => {
       (await screen.findByTestId('invite-add-google')).click();
       expect(await screen.findByTestId('invite-connect-google')).toBeInTheDocument();
       expect(screen.queryByTestId('invite-error')).not.toBeInTheDocument();
+    });
+
+    it('hides the target when the add reports calendar_not_configured', async () => {
+      loadGoogleGrantState.mockResolvedValue('active');
+      addToGoogle.mockRejectedValue(new NotConfiguredError('x'));
+      renderReq();
+      (await screen.findByTestId('invite-add-google')).click();
+      await vi.waitFor(() => expect(screen.queryByTestId('invite-add-google')).not.toBeInTheDocument());
+      expect(screen.queryByTestId('invite-connect-google')).not.toBeInTheDocument();
     });
 
     it('shows an error when the add fails otherwise', async () => {

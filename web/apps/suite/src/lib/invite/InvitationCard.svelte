@@ -35,6 +35,7 @@
     connectGoogle,
     loadGoogleGrantState,
     NeedsConsentError,
+    NotConfiguredError,
     type GoogleGrantState,
   } from './google';
 
@@ -100,6 +101,8 @@
     } catch (err) {
       if (err instanceof NeedsConsentError) {
         googleState = 'needs-consent';
+      } else if (err instanceof NotConfiguredError) {
+        googleState = 'unavailable';
       } else {
         errorText = t('invite.error.google', { reason: errMessage(err) });
       }

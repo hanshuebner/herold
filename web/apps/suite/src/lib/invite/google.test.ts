@@ -58,6 +58,8 @@ describe('google target client', () => {
     post.mockResolvedValue({ redirect_url: 'http://fake/consent' });
     // Navigation itself is not observable in happy-dom; assert the request.
     await connectGoogle().catch(() => undefined);
-    expect(post).toHaveBeenCalledWith('/api/v1/principals/7/calendar-grants/google/begin', undefined);
+    expect(post).toHaveBeenCalledWith('/api/v1/principals/7/calendar-grants/google/begin', {
+      return_url: expect.stringMatching(/^\//),
+    });
   });
 });

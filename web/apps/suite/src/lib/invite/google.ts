@@ -49,6 +49,9 @@ export async function loadGoogleGrantState(): Promise<GoogleGrantState> {
 /** Thrown by addToGoogle when the grant needs re-consent (409 needs_consent). */
 export class NeedsConsentError extends Error {}
 
+/** Thrown by addToGoogle on 503 calendar_not_configured: the target is not usable. */
+export class NotConfiguredError extends Error {}
+
 /** Adds the invitation part to the user's Google calendar; returns the remote event id. */
 export async function addToGoogle(emailId: string, partId: string): Promise<string> {
   const b = base();
@@ -61,14 +64,22 @@ export async function addToGoogle(emailId: string, partId: string): Promise<stri
     return res?.remote_event_id ?? '';
   } catch (err) {
     if (err instanceof ApiError && err.status === 409) throw new NeedsConsentError(err.message);
+    if (err instanceof ApiError && err.status === 503) throw new NotConfiguredError(err.message);
     throw err;
   }
 }
 
-/** Starts the consent flow and navigates to Google (or the fake) to grant access. */
+/**
+ * Starts the consent flow and navigates to Google to grant access. The
+ * current route is passed as return_url so the callback lands the user back
+ * on the invitation.
+ */
 export async function connectGoogle(): Promise<void> {
   const b = base();
   if (!b) throw new Error('not signed in');
-  const res = await post<{ redirect_url: string }>(`${b}/google/begin`);
+  const l = window.location;
+  const res = await post<{ redirect_url: string }>(`${b}/google/begin`, {
+    return_url: l.pathname + l.search + l.hash,
+  });
   window.location.href = res.redirect_url;
 }
