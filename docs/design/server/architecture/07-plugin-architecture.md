@@ -119,7 +119,8 @@ Calendar (plugin type `calendar`): writes events into a user's external calendar
 ```json
 {"jsonrpc":"2.0","method":"calendar.upsert_event","id":7,
  "params":{"access_token":"ya29...","calendar_id":"primary","ical_uid":"uid-1@example.org",
-           "sequence":2,"ics":"BEGIN:VCALENDAR...","remote_event_id":"abc123"}}
+           "sequence":2,"ics":"BEGIN:VCALENDAR...","owner_email":"me@gmail.example",
+           "remote_event_id":"abc123"}}
 
 // response; remote_event_id in params means update, absent means create
 {"jsonrpc":"2.0","id":7,"result":{"remote_event_id":"abc123"}}
@@ -129,6 +130,10 @@ Calendar (plugin type `calendar`): writes events into a user's external calendar
 // response; an already-deleted event is success
 {"jsonrpc":"2.0","id":8,"result":{}}
 ```
+`owner_email` is the address of the account that owns the remote calendar; the plugin adds it as an attendee when the event names it neither as organizer nor as attendee (Google's `events.import` accepts an event only when the calendar owner is its organizer or an attendee, and invitations usually name the user's herold address instead).
+
+The grant stores that address. The consent request asks for the scope `openid email` in addition to the calendar scope, and the callback reads the `email` claim of the token response's `id_token`; a token response without a usable address is a failed consent and stores no grant. A grant without a stored address is reported as `needs-consent`, so the Suite offers "Connect Google Calendar" and the events endpoint answers 409 `needs_consent` for it. The server passes the grant's address as `owner_email` on every `calendar.upsert_event`, from the events endpoint and from the iMIP auto-sync alike.
+
 Failures carry `error.data.kind`: `unauthorized` (the grant needs re-consent), `not_found`, `transient` (retry later) or `invalid` (the request itself was refused). The server-side typed client is `plugin.Manager.CalendarClient(name)`; it maps these kinds to `ErrCalendarUnauthorized`, `ErrCalendarNotFound`, `ErrCalendarTransient` and `ErrCalendarInvalid`. The first-party plugin is `herold-calendar-google` (Google Calendar API v3; option `api_base_url`).
 
 ### Plugin-to-server calls
