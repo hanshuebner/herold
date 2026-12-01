@@ -20,14 +20,24 @@ func (stubCalendarPlugin) UpsertEvent(context.Context, plugin.CalendarUpsertEven
 	return plugin.CalendarUpsertEventResult{RemoteEventID: "remote-1"}, nil
 }
 
+func (stubCalendarPlugin) DeleteEvent(context.Context, plugin.CalendarDeleteEventParams) error {
+	return nil
+}
+
 func newCalendarHarness(t *testing.T) *harness {
 	t.Helper()
-	return newHarnessWithOpts(t, func(o *protoadmin.Options) {
-		o.CalendarGrants = protoadmin.CalendarGrantOptions{
-			Service: &calendargrant.Service{DataKey: bytes.Repeat([]byte{3}, 32)},
-			Plugin:  stubCalendarPlugin{},
-		}
+	return newCalendarHarnessWith(t, stubCalendarPlugin{})
+}
+
+func newCalendarHarnessWith(t *testing.T, p protoadmin.CalendarPlugin) *harness {
+	t.Helper()
+	svc := &calendargrant.Service{DataKey: bytes.Repeat([]byte{3}, 32)}
+	h := newHarnessWithOpts(t, func(o *protoadmin.Options) {
+		o.CalendarGrants = protoadmin.CalendarGrantOptions{Service: svc, Plugin: p}
 	})
+	// The service mints access tokens from the grants in the harness store.
+	svc.Store = h.h.Store
+	return h
 }
 
 func calendarClientBody() map[string]any {

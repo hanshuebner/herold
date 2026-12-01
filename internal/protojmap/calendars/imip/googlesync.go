@@ -222,13 +222,14 @@ func (i *Intake) googleDelete(ctx context.Context, g *GoogleSync, pid store.Prin
 
 func (i *Intake) googleUpsert(ctx context.Context, g *GoogleSync, pid store.PrincipalID, link store.CalendarEventLink, ev calEvent, token, ownerEmail string) bool {
 	params := plugin.CalendarUpsertEventParams{
-		AccessToken:   token,
-		CalendarID:    g.calendarID(),
-		ICalUID:       link.ICalUID,
-		Sequence:      ev.jev.Sequence,
-		ICS:           ev.ics,
-		OwnerEmail:    ownerEmail,
-		RemoteEventID: link.RemoteEventID,
+		AccessToken:    token,
+		CalendarID:     g.calendarID(),
+		ICalUID:        link.ICalUID,
+		Sequence:       ev.jev.Sequence,
+		ICS:            ev.ics,
+		OwnerEmail:     ownerEmail,
+		ResponseStatus: link.ResponseStatus,
+		RemoteEventID:  link.RemoteEventID,
 	}
 	res, err := g.Calendar.UpsertEvent(ctx, params)
 	if errors.Is(err, plugin.ErrCalendarNotFound) {

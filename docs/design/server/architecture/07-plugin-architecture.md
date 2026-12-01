@@ -120,7 +120,7 @@ Calendar (plugin type `calendar`): writes events into a user's external calendar
 {"jsonrpc":"2.0","method":"calendar.upsert_event","id":7,
  "params":{"access_token":"ya29...","calendar_id":"primary","ical_uid":"uid-1@example.org",
            "sequence":2,"ics":"BEGIN:VCALENDAR...","owner_email":"me@gmail.example",
-           "remote_event_id":"abc123"}}
+           "response_status":"accepted","remote_event_id":"abc123"}}
 
 // response; remote_event_id in params means update, absent means create
 {"jsonrpc":"2.0","id":7,"result":{"remote_event_id":"abc123"}}
@@ -131,6 +131,8 @@ Calendar (plugin type `calendar`): writes events into a user's external calendar
 {"jsonrpc":"2.0","id":8,"result":{}}
 ```
 `owner_email` is the address of the account that owns the remote calendar; the plugin adds it as an attendee when the event names it neither as organizer nor as attendee (Google's `events.import` accepts an event only when the calendar owner is its organizer or an attendee, and invitations usually name the user's herold address instead).
+
+`response_status` (`accepted`, `tentative` or `needsAction`) is the Google `responseStatus` of the owner attendee, whether the invitation already names `owner_email` or the plugin adds it; an absent value adds the owner as `needsAction` and leaves a named owner's invitation status in place. Any other value is refused as `invalid`. The events endpoint of `POST /api/v1/principals/{pid}/calendar-grants/google/events` takes the same answer as `response_status` (`accepted`, `tentative` or `declined`): `accepted` and `tentative` write the event (updating the linked copy) and store the status on the event link, and `declined` calls `calendar.delete_event` for the linked copy and removes the link, answering `200 {}` (without a plugin call when no link exists). The iMIP auto-sync of a higher-SEQUENCE REQUEST passes the link's stored status, so an update keeps the user's answer.
 
 The grant stores that address. The consent request asks for the scope `openid email` in addition to the calendar scope, and the callback reads the `email` claim of the token response's `id_token`; a token response without a usable address is a failed consent and stores no grant. A grant without a stored address is reported as `needs-consent`, so the Suite offers "Connect Google Calendar" and the events endpoint answers 409 `needs_consent` for it. The server passes the grant's address as `owner_email` on every `calendar.upsert_event`, from the events endpoint and from the iMIP auto-sync alike.
 

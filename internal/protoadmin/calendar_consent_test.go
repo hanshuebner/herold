@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hanshuebner/herold/internal/protoadmin"
 	"github.com/hanshuebner/herold/internal/store"
 )
 
@@ -37,6 +38,11 @@ type calendarConsentEnv struct {
 
 func newCalendarConsentEnv(t *testing.T, storedScope string) *calendarConsentEnv {
 	t.Helper()
+	return newCalendarConsentEnvWith(t, storedScope, stubCalendarPlugin{})
+}
+
+func newCalendarConsentEnvWith(t *testing.T, storedScope string, p protoadmin.CalendarPlugin) *calendarConsentEnv {
+	t.Helper()
 	e := &calendarConsentEnv{idToken: new(string)}
 	tok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		resp := map[string]any{
@@ -50,7 +56,7 @@ func newCalendarConsentEnv(t *testing.T, storedScope string) *calendarConsentEnv
 		_ = json.NewEncoder(w).Encode(resp)
 	}))
 	t.Cleanup(tok.Close)
-	e.h = newCalendarHarness(t)
+	e.h = newCalendarHarnessWith(t, p)
 	e.pid, e.key = e.h.bootstrap("sa@example.com")
 	body := calendarClientBody()
 	body["token_url"] = tok.URL

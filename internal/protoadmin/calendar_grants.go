@@ -46,6 +46,7 @@ import (
 // concrete implementation is *plugin.CalendarClient.
 type CalendarPlugin interface {
 	UpsertEvent(ctx context.Context, in plugin.CalendarUpsertEventParams) (plugin.CalendarUpsertEventResult, error)
+	DeleteEvent(ctx context.Context, in plugin.CalendarDeleteEventParams) error
 }
 
 // CalendarGrantOptions wires the Google Calendar grant endpoints. A nil
@@ -581,7 +582,19 @@ func (s *Server) handleDeleteCalendarGrant(w http.ResponseWriter, r *http.Reques
 type addCalendarEventRequest struct {
 	EmailID string `json:"email_id"`
 	PartID  string `json:"part_id"`
+	// ResponseStatus is the user's answer to the invitation: "accepted" and
+	// "tentative" write the event with that status on the account's attendee
+	// entry, "declined" removes the linked copy. Omitted adds the event
+	// with the link's stored status (needsAction for a new copy).
+	ResponseStatus string `json:"response_status,omitempty"`
 }
+
+// Values of addCalendarEventRequest.ResponseStatus.
+const (
+	calendarRSVPAccepted  = "accepted"
+	calendarRSVPTentative = "tentative"
+	calendarRSVPDeclined  = "declined"
+)
 
 type addCalendarEventResponse struct {
 	RemoteEventID string `json:"remote_event_id"`
@@ -593,7 +606,10 @@ func (s *Server) needsConsent(w http.ResponseWriter, r *http.Request, detail str
 
 // handleAddCalendarEvent adds the invitation carried by (email_id, part_id) to
 // the principal's Google calendar, records the UID link used by the iMIP
-// worker's auto-sync and returns the remote event id.
+// worker's auto-sync and returns the remote event id. With response_status
+// the account's attendee entry carries the answer and the link stores it;
+// "declined" deletes the linked copy and the link instead, and answers {}
+// (also when no link exists, without calling the plugin).
 func (s *Server) handleAddCalendarEvent(w http.ResponseWriter, r *http.Request) {
 	pid, ok := parsePID(w, r)
 	if !ok {
@@ -624,28 +640,27 @@ func (s *Server) handleAddCalendarEvent(w http.ResponseWriter, r *http.Request) 
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
+	switch req.ResponseStatus {
+	case "", calendarRSVPAccepted, calendarRSVPTentative, calendarRSVPDeclined:
+	default:
+		writeProblem(w, r, http.StatusBadRequest, "validation_failed",
+			"response_status must be accepted, tentative or declined", "")
+		return
+	}
 	msgID, err := strconv.ParseUint(req.EmailID, 10, 64)
 	partIdx, perr := strconv.Atoi(req.PartID)
 	if req.EmailID == "" || err != nil || msgID == 0 || perr != nil || partIdx <= 0 {
 		writeProblem(w, r, http.StatusBadRequest, "validation_failed", "email_id and part_id are required", "")
 		return
 	}
-	// The grant's account address names the calendar owner on the imported
-	// event; a grant without one awaits re-consent.
-	grant, gerr := s.store.Meta().GetCalendarGrant(r.Context(), pid, provider)
-	if gerr != nil {
-		if errors.Is(gerr, store.ErrNotFound) {
-			s.needsConsent(w, r, "")
+	declining := req.ResponseStatus == calendarRSVPDeclined
+	var grant store.CalendarGrant
+	if !declining {
+		var gok bool
+		if grant, gok = s.calendarGrantWithEmail(w, r, pid, provider); !gok {
 			return
 		}
-		s.writeStoreError(w, r, gerr)
-		return
 	}
-	if grant.AccountEmail == "" {
-		s.needsConsent(w, r, "")
-		return
-	}
-
 	ics, ok := s.loadInvitationPart(w, r, pid, store.MessageID(msgID), partIdx)
 	if !ok {
 		return
@@ -657,6 +672,23 @@ func (s *Server) handleAddCalendarEvent(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ev := parsed.Events[0]
+
+	link, lerr := s.store.Meta().GetCalendarEventLink(r.Context(), pid, provider, ev.UID)
+	if lerr != nil && !errors.Is(lerr, store.ErrNotFound) {
+		s.writeStoreError(w, r, lerr)
+		return
+	}
+	if declining {
+		if lerr != nil {
+			// Nothing was added to Google, so there is nothing to remove.
+			writeJSON(w, http.StatusOK, struct{}{})
+			return
+		}
+		var gok bool
+		if grant, gok = s.calendarGrantWithEmail(w, r, pid, provider); !gok {
+			return
+		}
+	}
 
 	token, err := svc.AccessToken(r.Context(), pid, provider)
 	if err != nil {
@@ -679,15 +711,18 @@ func (s *Server) handleAddCalendarEvent(w http.ResponseWriter, r *http.Request) 
 	if calendarID == "" {
 		calendarID = imip.DefaultGoogleCalendarID
 	}
-	link, lerr := s.store.Meta().GetCalendarEventLink(r.Context(), pid, provider, ev.UID)
-	if lerr != nil && !errors.Is(lerr, store.ErrNotFound) {
-		s.writeStoreError(w, r, lerr)
+	if declining {
+		s.declineCalendarEvent(w, r, pid, provider, calendarID, token, grant.AccountEmail, link, cal, svc)
 		return
+	}
+	status := req.ResponseStatus
+	if status == "" {
+		status = link.ResponseStatus
 	}
 	params := plugin.CalendarUpsertEventParams{
 		AccessToken: token, CalendarID: calendarID, ICalUID: ev.UID,
 		Sequence: ev.Sequence, ICS: ics, OwnerEmail: grant.AccountEmail,
-		RemoteEventID: link.RemoteEventID,
+		ResponseStatus: status, RemoteEventID: link.RemoteEventID,
 	}
 	res, err := cal.UpsertEvent(r.Context(), params)
 	if errors.Is(err, plugin.ErrCalendarNotFound) && params.RemoteEventID != "" {
@@ -700,7 +735,7 @@ func (s *Server) handleAddCalendarEvent(w http.ResponseWriter, r *http.Request) 
 	}
 	if err := s.store.Meta().UpsertCalendarEventLink(r.Context(), store.CalendarEventLink{
 		PrincipalID: pid, Provider: provider, ICalUID: ev.UID,
-		RemoteEventID: res.RemoteEventID, Sequence: ev.Sequence,
+		RemoteEventID: res.RemoteEventID, Sequence: ev.Sequence, ResponseStatus: status,
 	}); err != nil {
 		s.writeStoreError(w, r, err)
 		return
@@ -708,6 +743,48 @@ func (s *Server) handleAddCalendarEvent(w http.ResponseWriter, r *http.Request) 
 	s.appendAudit(r.Context(), "calendar.event.add", fmt.Sprintf("principal:%d", pid),
 		store.OutcomeSuccess, "", map[string]string{"provider": provider, "email_id": req.EmailID, "email": grant.AccountEmail})
 	writeJSON(w, http.StatusOK, addCalendarEventResponse{RemoteEventID: res.RemoteEventID})
+}
+
+// calendarGrantWithEmail returns the principal's grant for provider. Its
+// account address names the calendar owner on the written event; a missing
+// grant or one without an address awaits (re-)consent. It has written the
+// response when ok is false.
+func (s *Server) calendarGrantWithEmail(w http.ResponseWriter, r *http.Request, pid store.PrincipalID, provider string) (store.CalendarGrant, bool) {
+	grant, err := s.store.Meta().GetCalendarGrant(r.Context(), pid, provider)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			s.needsConsent(w, r, "")
+			return store.CalendarGrant{}, false
+		}
+		s.writeStoreError(w, r, err)
+		return store.CalendarGrant{}, false
+	}
+	if grant.AccountEmail == "" {
+		s.needsConsent(w, r, "")
+		return store.CalendarGrant{}, false
+	}
+	return grant, true
+}
+
+// declineCalendarEvent deletes the linked Google copy of an invitation the
+// user declined and removes the link. An event Google no longer has counts as
+// deleted.
+func (s *Server) declineCalendarEvent(w http.ResponseWriter, r *http.Request, pid store.PrincipalID, provider, calendarID, token, email string, link store.CalendarEventLink, cal CalendarPlugin, svc *calendargrant.Service) {
+	err := cal.DeleteEvent(r.Context(), plugin.CalendarDeleteEventParams{
+		AccessToken: token, CalendarID: calendarID, RemoteEventID: link.RemoteEventID,
+	})
+	if err != nil {
+		s.writeCalendarPluginError(w, r, pid, provider, email, svc, err)
+		return
+	}
+	if err := s.store.Meta().DeleteCalendarEventLink(r.Context(), pid, provider, link.ICalUID); err != nil &&
+		!errors.Is(err, store.ErrNotFound) {
+		s.writeStoreError(w, r, err)
+		return
+	}
+	s.appendAudit(r.Context(), "calendar.event.remove", fmt.Sprintf("principal:%d", pid),
+		store.OutcomeSuccess, "", map[string]string{"provider": provider, "email": email})
+	writeJSON(w, http.StatusOK, struct{}{})
 }
 
 func (s *Server) writeCalendarPluginError(w http.ResponseWriter, r *http.Request, pid store.PrincipalID, provider, email string, svc *calendargrant.Service, err error) {
