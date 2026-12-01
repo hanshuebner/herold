@@ -46,6 +46,7 @@ vi.mock('../mail/store.svelte', () => ({
 }));
 
 import InvitationCard from './InvitationCard.svelte';
+import { router } from '../router/router.svelte';
 
 const ics = (method: string, extra = ''): string =>
   [
@@ -80,6 +81,48 @@ describe('InvitationCard', () => {
     addToGoogle.mockReset();
     addToGoogle.mockResolvedValue('r1');
     connectGoogle.mockReset();
+  });
+
+  describe('consent outcome on return', () => {
+    const renderReq = () =>
+      render(InvitationCard, { email, invite: parseIcs(ics('REQUEST')), partId: '2' });
+    const land = (outcome: string) => router.replace(`/mail/thread/t4?calendar_grant=${outcome}`);
+
+    it.each([
+      ['failed', /could not be connected/],
+      ['cancelled', /cancelled/],
+      ['no_refresh_token', /lasting access/],
+      ['no_account_email', /did not share the account's email address.*connect again and allow it/],
+      ['something_new', /\(something_new\)/],
+    ])('shows an error for %s and strips the parameter', async (outcome, re) => {
+      land(outcome);
+      renderReq();
+      expect(await screen.findByTestId('invite-error')).toHaveTextContent(re);
+      expect(router.current).toBe('/mail/thread/t4');
+      expect(router.getParam('calendar_grant')).toBeNull();
+    });
+
+    it('shows German text', async () => {
+      i18n.locale = 'de';
+      land('no_account_email');
+      renderReq();
+      expect(await screen.findByTestId('invite-error')).toHaveTextContent(/E-Mail-Adresse/);
+    });
+
+    it('shows nothing for connected and strips the parameter', async () => {
+      land('connected');
+      renderReq();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(screen.queryByTestId('invite-error')).not.toBeInTheDocument();
+      expect(router.current).toBe('/mail/thread/t4');
+    });
+
+    it('keeps other hash parameters', async () => {
+      router.replace('/mail/thread/t4?x=1&calendar_grant=failed');
+      renderReq();
+      await screen.findByTestId('invite-error');
+      expect(router.current).toBe('/mail/thread/t4?x=1');
+    });
   });
 
   describe('Google target', () => {

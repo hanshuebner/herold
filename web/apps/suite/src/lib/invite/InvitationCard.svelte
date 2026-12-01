@@ -11,6 +11,7 @@
   import { untrack } from 'svelte';
   import Button from '@herold/design-system/Button.svelte';
   import { t } from '../i18n/i18n.svelte';
+  import { router } from '../router/router.svelte';
   import { mail } from '../mail/store.svelte';
   import { buildSelfEmailSet } from '../mail/identity-match';
   import TextBody from '../mail/TextBody.svelte';
@@ -89,6 +90,21 @@
     return () => {
       live = false;
     };
+  });
+
+  // The consent callback returns here with ?calendar_grant=<outcome> in the
+  // hash route. Report a failed outcome on the card, then drop the parameter
+  // so a reload does not repeat the message.
+  $effect(() => {
+    const outcome = router.getParam('calendar_grant');
+    if (outcome === null) return;
+    untrack(() => {
+      router.replace(router.current.replace(/[?&]calendar_grant=[^&]*/, '').replace(/^([^?]*)&/, '$1?'));
+      if (outcome === 'connected') return;
+      const key = `invite.error.grant.${outcome}`;
+      const text = t(key);
+      errorText = text === key ? t('invite.error.grant.unknown', { outcome }) : text;
+    });
   });
 
   async function onAddGoogle(): Promise<void> {

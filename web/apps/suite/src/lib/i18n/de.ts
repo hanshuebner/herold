@@ -2361,6 +2361,13 @@ export const de = {
   'invite.action.googleAdded': 'Zu Google Kalender hinzugefügt',
   'invite.error.google': 'Der Termin konnte nicht zu Google Kalender hinzugefügt werden: {reason}',
   'invite.error.googleConnect': 'Google Kalender konnte nicht verbunden werden: {reason}',
+  'invite.error.grant.failed': 'Google Kalender konnte nicht verbunden werden. Bitte versuche es erneut.',
+  'invite.error.grant.cancelled': 'Die Verbindung mit Google Kalender wurde abgebrochen.',
+  'invite.error.grant.no_refresh_token':
+    'Google hat keinen dauerhaften Zugriff erteilt. Bitte verbinde erneut und erlaube den Zugriff, wenn du gefragt wirst.',
+  'invite.error.grant.no_account_email':
+    'Google hat die E-Mail-Adresse des Kontos nicht übermittelt, die herold zum Hinzufügen von Einladungen braucht. Bitte verbinde erneut und erlaube die Freigabe.',
+  'invite.error.grant.unknown': 'Google Kalender konnte nicht verbunden werden ({outcome}). Bitte versuche es erneut.',
   'invite.action.onCalendar': 'In deinem Kalender',
   'invite.action.remove': 'Aus dem Kalender entfernen',
   'invite.action.removing': 'Wird entfernt ...',

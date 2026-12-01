@@ -2332,6 +2332,13 @@ export const en = {
   'invite.action.googleAdded': 'Added to Google Calendar',
   'invite.error.google': 'The event could not be added to Google Calendar: {reason}',
   'invite.error.googleConnect': 'Google Calendar could not be connected: {reason}',
+  'invite.error.grant.failed': 'Google Calendar could not be connected. Please try again.',
+  'invite.error.grant.cancelled': 'Connecting Google Calendar was cancelled.',
+  'invite.error.grant.no_refresh_token':
+    'Google did not grant lasting access. Please connect again and allow access when asked.',
+  'invite.error.grant.no_account_email':
+    "Google did not share the account's email address, which herold needs to add invitations. Please connect again and allow it.",
+  'invite.error.grant.unknown': 'Google Calendar could not be connected ({outcome}). Please try again.',
   'invite.action.onCalendar': 'On your calendar',
   'invite.action.remove': 'Remove from calendar',
   'invite.action.removing': 'Removing...',
