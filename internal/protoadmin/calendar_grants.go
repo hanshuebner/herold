@@ -673,8 +673,13 @@ func (s *Server) writeCalendarPluginError(w http.ResponseWriter, r *http.Request
 			store.OutcomeFailure, "provider refused the access token", nil)
 		s.needsConsent(w, r, "")
 	case errors.Is(err, plugin.ErrCalendarInvalid), errors.Is(err, plugin.ErrCalendarNotFound):
+		// The plugin's error carries the calendar service's own status and
+		// message; the log keeps it for the operator and the detail shows it
+		// on the invitation card.
+		s.loggerFrom(r.Context()).Warn("protoadmin.calendar_event.refused",
+			"activity", observe.ActivityInternal, "principal_id", uint64(pid), "err", err)
 		writeProblem(w, r, http.StatusUnprocessableEntity, "invalid_invitation",
-			"the calendar service refused the event", "")
+			"the calendar service refused the event", err.Error())
 	default:
 		s.loggerFrom(r.Context()).Warn("protoadmin.calendar_event.plugin_failed",
 			"activity", observe.ActivityInternal, "principal_id", uint64(pid), "err", err)

@@ -330,6 +330,25 @@ func TestCalendarGoogle_ConsentAddUpdateCancel(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 
+		// Google refusing the event itself is a 422 whose detail carries
+		// Google's status and message, so the card can show why.
+		injRes, err := http.Post(fake.BaseURL()+"/_inject", "application/json",
+			strings.NewReader(`{"status":409,"count":1}`))
+		if err != nil {
+			t.Fatalf("inject: %v", err)
+		}
+		injRes.Body.Close()
+		res, buf = do(client, "POST", grantsPath+"/google/events", key, eventsBody)
+		var refused struct {
+			Type   string `json:"type"`
+			Detail string `json:"detail"`
+		}
+		if err := json.Unmarshal(buf, &refused); err != nil || res.StatusCode != http.StatusUnprocessableEntity ||
+			!strings.HasSuffix(refused.Type, "/invalid_invitation") ||
+			!strings.Contains(refused.Detail, "status 409") || !strings.Contains(refused.Detail, "injected failure") {
+			t.Fatalf("events refused by Google: %d %s", res.StatusCode, buf)
+		}
+
 		// A refusal by Google sends the grant to needs-consent.
 		fake.RevokeAll()
 		res, buf = do(client, "POST", grantsPath+"/google/events", key, eventsBody)
