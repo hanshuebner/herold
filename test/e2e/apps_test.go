@@ -195,6 +195,16 @@ func (f *appsFlow) seedThread() {
 	f.thread = fmt.Sprintf("t%d", key)
 }
 
+// sawExtension reports whether invs holds an invocation of ext.
+func sawExtension(invs []fakeapp.Invocation, ext string) bool {
+	for _, inv := range invs {
+		if inv.Extension == ext {
+			return true
+		}
+	}
+	return false
+}
+
 func sha(b []byte) string {
 	s := sha256.Sum256(b)
 	return hex.EncodeToString(s[:])
@@ -374,6 +384,16 @@ func TestApps_EndToEnd(t *testing.T) {
 		}
 		if d := time.Since(start); d > 8*time.Second {
 			t.Errorf("slow invocation took %s, want about the 1.5 s invoke timeout", d)
+		}
+		// The fake records the slow invocation when its handler returns,
+		// after the server has already timed out; wait for that record so
+		// it does not land inside the tooLarge count below.
+		waitSlow := time.Now().Add(10 * time.Second)
+		for !sawExtension(f.fake.Invocations(), fakeapp.ExtSlow) {
+			if time.Now().After(waitSlow) {
+				t.Fatalf("fake never recorded the slow invocation")
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
 		for _, inv := range f.fake.Invocations() {
 			if !inv.SignatureValid {
