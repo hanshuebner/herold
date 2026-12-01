@@ -52,6 +52,10 @@
 #           SMTP_ADDR=127.0.0.1:<port>
 #           SMTP_SUBMISSION_ADDR=127.0.0.1:<port>
 #           ADMIN_TOTP_SECRET=<base32>  (admin TOTP secret for step-up elevation)
+#           FAKEGCAL_URL=http://127.0.0.1:<port>  (fake Google OAuth + Calendar
+#               API, issue #574; GET <url>/_events lists the stored events;
+#               the calendar-google plugin and the Google Calendar OAuth
+#               client row already point at it)
 #           OAUTH2_CLIENT_ID=<client_id>  (the native-client OAuth2 registration
 #               the Android app signs in with; redirect
 #               com.netzhansa.herold:/oauth2/callback)
@@ -644,6 +648,97 @@ EOF
     log "appended [[plugin]] fakeclassify (type=classifier) to system.toml"
 }
 
+# ── Google Calendar target (issue #574) ──
+#
+# heroldfakegcal (internal/testfakes/fakegcal) is one HTTP server that
+# stands in for Google's OAuth authorize/token/revoke endpoints and the
+# Calendar v3 events subset the plugin uses. It auto-approves consent and
+# lists every stored event at GET <FAKEGCAL_URL>/_events (DELETE clears
+# them; POST /_inject queues failures). start_fake_gcal builds and starts
+# it; build_calendar_plugin builds plugins/herold-calendar-google and
+# appends a [[plugin]] block of type "calendar" whose api_base_url points
+# at the fake; register_fake_gcal_client stores the OAuth client row
+# (DB state, reached through the running admin REST API) so Settings can
+# connect Google Calendar and the invitation card can add events.
+FAKEGCAL_PID=""
+FAKEGCAL_URL=""
+FAKEGCAL_AUTH_URL=""
+FAKEGCAL_TOKEN_URL=""
+FAKEGCAL_REVOKE_URL=""
+FAKEGCAL_CLIENT_ID="herold-dev-gcal"
+FAKEGCAL_CLIENT_SECRET="herold-dev-gcal-secret"
+
+start_fake_gcal() {
+    local dir="$1"
+    local bin="$dir/bin/heroldfakegcal"
+    mkdir -p "$dir/bin"
+    log "building heroldfakegcal"
+    ( cd "$REPO_ROOT" && go build -o "$bin" ./cmd/heroldfakegcal ) \
+        >"$dir/logs/build-fakegcal.log" 2>&1 \
+        || { cat "$dir/logs/build-fakegcal.log" >&2; die "go build ./cmd/heroldfakegcal failed"; }
+
+    local report="$dir/fakegcal.report"
+    log "starting heroldfakegcal"
+    "$bin" --client-id "$FAKEGCAL_CLIENT_ID" --client-secret "$FAKEGCAL_CLIENT_SECRET" \
+        --report-file "$report" >>"$dir/logs/fakegcal.log" 2>&1 &
+    FAKEGCAL_PID=$!
+    if ! wait_for_file "$report" 10; then
+        kill "$FAKEGCAL_PID" 2>/dev/null || true
+        die "fake Google Calendar did not write report within 10s; see $dir/logs/fakegcal.log"
+    fi
+    FAKEGCAL_URL=$(read_report_key "$report" base_url)
+    FAKEGCAL_AUTH_URL=$(read_report_key "$report" auth_url)
+    FAKEGCAL_TOKEN_URL=$(read_report_key "$report" token_url)
+    FAKEGCAL_REVOKE_URL=$(read_report_key "$report" revoke_url)
+    log "fake Google Calendar running: $FAKEGCAL_URL (events: $FAKEGCAL_URL/_events)"
+}
+
+build_calendar_plugin() {
+    local dir="$1"
+    local bin="$dir/bin/herold-calendar-google"
+    mkdir -p "$dir/bin"
+    log "building herold-calendar-google"
+    ( cd "$REPO_ROOT" && go build -o "$bin" ./plugins/herold-calendar-google ) \
+        >"$dir/logs/build-calendar-google.log" 2>&1 \
+        || { cat "$dir/logs/build-calendar-google.log" >&2; die "go build ./plugins/herold-calendar-google failed"; }
+
+    cat >> "$dir/system.toml" <<EOF
+
+[[plugin]]
+name = "calendar-google"
+path = "$bin"
+type = "calendar"
+lifecycle = "long-running"
+options.api_base_url = "$FAKEGCAL_URL"
+EOF
+    log "appended [[plugin]] calendar-google (type=calendar, api_base_url=$FAKEGCAL_URL) to system.toml"
+}
+
+# register_fake_gcal_client DIR ADMIN_URL API_KEY — store the Google
+# Calendar OAuth client row pointing at heroldfakegcal.
+register_fake_gcal_client() {
+    local dir="$1" admin_url="$2" api_key="$3"
+    log "registering the fake Google Calendar OAuth client"
+    local body
+    body=$(jq -n \
+        --arg cid "$FAKEGCAL_CLIENT_ID" \
+        --arg secret "$FAKEGCAL_CLIENT_SECRET" \
+        --arg auth "$FAKEGCAL_AUTH_URL" \
+        --arg token "$FAKEGCAL_TOKEN_URL" \
+        --arg revoke "$FAKEGCAL_REVOKE_URL" \
+        '{provider: "google", client_id: $cid, client_secret: $secret,
+          auth_url: $auth, token_url: $token, revoke_url: $revoke}')
+    local status
+    status=$(curl -sS -o "$dir/logs/calendar-oauth-client.json" -w '%{http_code}' \
+        -X POST "$admin_url/api/v1/calendar/oauth-clients" \
+        -H "Authorization: Bearer $api_key" \
+        -H "Content-Type: application/json" \
+        -d "$body") \
+        || die "register calendar OAuth client: curl failed"
+    [ "$status" = "201" ] \
+        || { cat "$dir/logs/calendar-oauth-client.json" >&2; die "register calendar OAuth client: HTTP $status"; }
+}
+
 # ── OIDC first-login auto-provisioning fake IdP (REQ-AUTH-56, issue #230) ──
 #
 # Gated by HEROLD_DEV_OIDC_AUTOPROVISION so the default dev-instance
@@ -894,23 +989,27 @@ cmd_start() {
         >>"$dir/logs/cert.log" 2>&1 \
         || die "make-self-signed-cert.sh failed; see $dir/logs/cert.log"
 
-    # With the fake OIDC provider, the browser flows' redirect_uri is
-    # <public_base_url>/api/v1/oidc/callback, so public_base_url must be
-    # the origin the browser actually uses: the Vite dev server, whose
-    # port is therefore chosen here, before the config is written.
+    # The browser flows' redirect_uri (the fake OIDC provider's
+    # <public_base_url>/api/v1/oidc/callback, the Google Calendar consent
+    # callback) is built from public_base_url, so it must be the origin
+    # the browser actually uses: the Vite dev server, whose port is
+    # therefore chosen here, before the config is written.
     PUBLIC_BASE_URL_LINE=""
-    DEV_VITE_PORT=""
-    if [ -n "${HEROLD_DEV_OIDC_AUTOPROVISION:-}" ]; then
-        DEV_VITE_PORT=$(python3 -c "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1]); s.close()") \
-            || die "failed to pick a free port for vite"
-        PUBLIC_BASE_URL_LINE="public_base_url = \"http://localhost:$DEV_VITE_PORT\""
-    fi
+    DEV_VITE_PORT=$(python3 -c "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1]); s.close()") \
+        || die "failed to pick a free port for vite"
+    PUBLIC_BASE_URL_LINE="public_base_url = \"http://localhost:$DEV_VITE_PORT\""
     write_system_toml "$dir" "$external_images_mode"
 
     # Deterministic classifier plugin (re #364): built and configured
     # unconditionally, before bootstrap, so system.toml already names it
     # when the server starts.
     build_fake_classifier "$dir"
+
+    # Fake Google Calendar and the calendar plugin (re #574): started
+    # unconditionally so every dev instance offers the Google target; the
+    # plugin block must be in system.toml before the server starts.
+    start_fake_gcal "$dir"
+    build_calendar_plugin "$dir"
 
     # Fake FCM endpoint (re #334, re #200): started unconditionally so
     # every dev instance advertises FCM as configured, for the Android
@@ -1115,6 +1214,9 @@ EOF
     # table is DB state, only writable through the running server.
     register_fake_app "$dir" "$admin_url" "$api_key"
 
+    # Google Calendar OAuth client row pointing at the fake (re #574).
+    register_fake_gcal_client "$dir" "$admin_url" "$api_key"
+
     # Register the OIDC first-login auto-provisioning fake IdP now that
     # the admin REST API is reachable (oidc_providers is DB state, only
     # writable through the running server).
@@ -1175,6 +1277,8 @@ FAKE_UNSUBSCRIBE_URL=${FAKE_UNSUBSCRIBE_URL:-}
 FAKEOIDC_PID=${FAKEOIDC_PID:-}
 FAKEAPP_PID=${FAKEAPP_PID:-}
 FAKE_APP_ORIGIN=${FAKE_APP_ORIGIN:-}
+FAKEGCAL_PID=${FAKEGCAL_PID:-}
+FAKEGCAL_URL=${FAKEGCAL_URL:-}
 STATE_DIR=$dir
 BACKEND_URL=$backend_url
 ADMIN_URL=$admin_url
@@ -1229,6 +1333,11 @@ EOF
     # inspects/clears the invocations it received.
     echo "FAKE_APP_ORIGIN=$FAKE_APP_ORIGIN"
     echo "FAKE_APP_ID=$FAKE_APP_ID"
+    # Fake Google (issue #574): OAuth + Calendar API origin. GET
+    # <FAKEGCAL_URL>/_events lists the events stored in the fake Google
+    # calendar, DELETE clears them; the Google Calendar OAuth client row
+    # and the calendar-google plugin already point at it.
+    echo "FAKEGCAL_URL=$FAKEGCAL_URL"
     # issue #443: which [external_images] mode this instance is
     # actually running -- "internalize" unless --external-images-
     # passthrough was given. bob@$SEED_DOMAIN's INBOX carries one
@@ -1247,6 +1356,7 @@ EOF
         [ -n "${FAKEUNSUBSCRIBE_PID:-}" ] && disown_pids="$disown_pids $FAKEUNSUBSCRIBE_PID"
         [ -n "${FAKEOIDC_PID:-}" ] && disown_pids="$disown_pids $FAKEOIDC_PID"
         [ -n "${FAKEAPP_PID:-}" ] && disown_pids="$disown_pids $FAKEAPP_PID"
+        [ -n "${FAKEGCAL_PID:-}" ] && disown_pids="$disown_pids $FAKEGCAL_PID"
         # shellcheck disable=SC2086
         disown $disown_pids 2>/dev/null || true
         exit 0
@@ -1254,7 +1364,7 @@ EOF
 
     # Foreground mode: register cleanup, then block.
     # Capture fake PIDs into local vars so the cleanup closure sees them.
-    local _fakeidp_pid="${FAKEIDP_PID:-}" _fakesmtp_pid="${FAKESMTP_PID:-}" _fakefcm_pid="${FAKEFCM_PID:-}" _fakeunsubscribe_pid="${FAKEUNSUBSCRIBE_PID:-}" _fakeoidc_pid="${FAKEOIDC_PID:-}" _fakeapp_pid="${FAKEAPP_PID:-}"
+    local _fakeidp_pid="${FAKEIDP_PID:-}" _fakesmtp_pid="${FAKESMTP_PID:-}" _fakefcm_pid="${FAKEFCM_PID:-}" _fakeunsubscribe_pid="${FAKEUNSUBSCRIBE_PID:-}" _fakeoidc_pid="${FAKEOIDC_PID:-}" _fakeapp_pid="${FAKEAPP_PID:-}" _fakegcal_pid="${FAKEGCAL_PID:-}"
     cleanup() {
         log "tearing down instance $id"
         kill_tree "$vite_pid" TERM
@@ -1265,6 +1375,7 @@ EOF
         [ -n "$_fakeunsubscribe_pid" ] && kill_tree "$_fakeunsubscribe_pid" TERM
         [ -n "$_fakeoidc_pid" ] && kill_tree "$_fakeoidc_pid" TERM
         [ -n "$_fakeapp_pid" ] && kill_tree "$_fakeapp_pid" TERM
+        [ -n "$_fakegcal_pid" ] && kill_tree "$_fakegcal_pid" TERM
         sleep 1
         kill_tree "$vite_pid" KILL
         kill_tree "$herold_pid" KILL
@@ -1274,6 +1385,7 @@ EOF
         [ -n "$_fakeunsubscribe_pid" ] && kill_tree "$_fakeunsubscribe_pid" KILL
         [ -n "$_fakeoidc_pid" ] && kill_tree "$_fakeoidc_pid" KILL
         [ -n "$_fakeapp_pid" ] && kill_tree "$_fakeapp_pid" KILL
+        [ -n "$_fakegcal_pid" ] && kill_tree "$_fakegcal_pid" KILL
         rm -rf "$dir"
     }
     trap cleanup EXIT INT TERM
@@ -1288,6 +1400,7 @@ EOF
     [ -n "$_fakeunsubscribe_pid" ] && wait_pids="$wait_pids $_fakeunsubscribe_pid"
     [ -n "$_fakeoidc_pid" ] && wait_pids="$wait_pids $_fakeoidc_pid"
     [ -n "$_fakeapp_pid" ] && wait_pids="$wait_pids $_fakeapp_pid"
+    [ -n "$_fakegcal_pid" ] && wait_pids="$wait_pids $_fakegcal_pid"
     # shellcheck disable=SC2086
     wait $wait_pids
 }
@@ -1326,6 +1439,7 @@ cmd_stop() {
     [ -n "${FAKEUNSUBSCRIBE_PID:-}" ] && kill_tree "$FAKEUNSUBSCRIBE_PID" TERM
     [ -n "${FAKEOIDC_PID:-}" ] && kill_tree "$FAKEOIDC_PID" TERM
     [ -n "${FAKEAPP_PID:-}" ] && kill_tree "$FAKEAPP_PID" TERM
+    [ -n "${FAKEGCAL_PID:-}" ] && kill_tree "$FAKEGCAL_PID" TERM
     local deadline=$(( $(date +%s) + 5 ))
     while [ "$(date +%s)" -lt "$deadline" ]; do
         local all_dead=1
@@ -1337,6 +1451,7 @@ cmd_stop() {
         [ -n "${FAKEUNSUBSCRIBE_PID:-}" ] && kill -0 "$FAKEUNSUBSCRIBE_PID" 2>/dev/null && all_dead=0
         [ -n "${FAKEOIDC_PID:-}" ] && kill -0 "$FAKEOIDC_PID" 2>/dev/null && all_dead=0
         [ -n "${FAKEAPP_PID:-}" ] && kill -0 "$FAKEAPP_PID" 2>/dev/null && all_dead=0
+        [ -n "${FAKEGCAL_PID:-}" ] && kill -0 "$FAKEGCAL_PID" 2>/dev/null && all_dead=0
         [ "$all_dead" = "1" ] && break
         sleep 0.2
     done
@@ -1348,6 +1463,7 @@ cmd_stop() {
     [ -n "${FAKEUNSUBSCRIBE_PID:-}" ] && kill_tree "$FAKEUNSUBSCRIBE_PID" KILL
     [ -n "${FAKEOIDC_PID:-}" ] && kill_tree "$FAKEOIDC_PID" KILL
     [ -n "${FAKEAPP_PID:-}" ] && kill_tree "$FAKEAPP_PID" KILL
+    [ -n "${FAKEGCAL_PID:-}" ] && kill_tree "$FAKEGCAL_PID" KILL
     rm -rf "$dir"
 }
 
