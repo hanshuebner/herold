@@ -501,3 +501,17 @@ func (e *calendarEvent) ensureOwnerAttendee(ownerEmail string) {
 	}
 	e.Attendees = append(e.Attendees, eventAttendee{Email: owner, ResponseStatus: "needsAction"})
 }
+
+// organizedBy reports whether ownerEmail may update the event with
+// events.patch: it is the event's organizer, or the event names no organizer
+// (Google then treats the calendar's owner as the organizer).
+func (e calendarEvent) organizedBy(ownerEmail string) bool {
+	if e.Organizer == nil || strings.TrimSpace(e.Organizer.Email) == "" {
+		return true
+	}
+	owner := strings.TrimSpace(ownerEmail)
+	if len(owner) >= 7 && strings.EqualFold(owner[:7], "mailto:") {
+		owner = owner[7:]
+	}
+	return owner != "" && strings.EqualFold(e.Organizer.Email, owner)
+}

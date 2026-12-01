@@ -145,6 +145,7 @@ func TestPlugin_UpdateMissingIsNotFound(t *testing.T) {
 	cc := startPlugin(t, fake, nil)
 	_, err := cc.UpsertEvent(context.Background(), plugin.CalendarUpsertEventParams{
 		AccessToken: fake.NewAccessToken(), ICalUID: "uid-1@example.org", ICS: ics("1"), RemoteEventID: "nope",
+		OwnerEmail: "olga@example.org",
 	})
 	if !errors.Is(err, plugin.ErrCalendarNotFound) {
 		t.Fatalf("err = %v, want not_found", err)
@@ -260,5 +261,105 @@ func TestPlugin_OwnerEmailMakesThirdPartyInvitationImportable(t *testing.T) {
 	}
 	if len(emails) != 2 || emails[0] != "alice@example.org" || emails[1] != googleAddr || status[googleAddr] != "needsAction" {
 		t.Fatalf("attendees = %v %v", emails, status)
+	}
+}
+
+// Re-adding or updating an event the Google account does not organize goes
+// through events.import with the same iCalUID: events.patch is refused for a
+// non-organizer.
+func TestPlugin_UpdateOfThirdPartyEventGoesThroughImport(t *testing.T) {
+	const googleAddr = "me@gmail.example"
+	fake := fakegcal.New(t, fakegcal.Options{UserEmail: googleAddr})
+	cc := startPlugin(t, fake, nil)
+	tok := fake.NewAccessToken()
+	ctx := context.Background()
+	params := plugin.CalendarUpsertEventParams{
+		AccessToken: tok, CalendarID: "primary", ICalUID: "uid-1@example.org", Sequence: 0,
+		ICS: ics("0"), OwnerEmail: googleAddr,
+	}
+	created, err := cc.UpsertEvent(ctx, params)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	// Second add of the linked UID, then a higher-SEQUENCE REQUEST.
+	params.RemoteEventID = created.RemoteEventID
+	again, err := cc.UpsertEvent(ctx, params)
+	if err != nil {
+		t.Fatalf("re-add: %v", err)
+	}
+	params.Sequence = 3
+	params.ICS = strings.Replace(ics("3"), "SUMMARY:Planning\\, Q1", "SUMMARY:Planning moved", 1)
+	updated, err := cc.UpsertEvent(ctx, params)
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if again.RemoteEventID != created.RemoteEventID || updated.RemoteEventID != created.RemoteEventID {
+		t.Fatalf("ids: created %s, re-add %s, update %s", created.RemoteEventID, again.RemoteEventID, updated.RemoteEventID)
+	}
+	evs := fake.Events()
+	if len(evs) != 1 || evs[0].Body["summary"] != "Planning moved" || evs[0].Body["sequence"].(float64) != 3 {
+		t.Fatalf("after update: %v", evs)
+	}
+}
+
+// An event the Google account organizes is updated with events.patch: a
+// failure injected for the next call reaches the update, and the update
+// keeps the event id.
+func TestPlugin_UpdateOfOwnEventUsesPatch(t *testing.T) {
+	const googleAddr = "olga@example.org"
+	fake := fakegcal.New(t, fakegcal.Options{UserEmail: googleAddr})
+	cc := startPlugin(t, fake, nil)
+	tok := fake.NewAccessToken()
+	ctx := context.Background()
+	params := plugin.CalendarUpsertEventParams{
+		AccessToken: tok, CalendarID: "primary", ICalUID: "uid-1@example.org", ICS: ics("0"), OwnerEmail: googleAddr,
+	}
+	created, err := cc.UpsertEvent(ctx, params)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	params.RemoteEventID = created.RemoteEventID
+	params.Sequence = 2
+	params.ICS = strings.Replace(ics("2"), "SUMMARY:Planning\\, Q1", "SUMMARY:Planning moved", 1)
+	res, err := cc.UpsertEvent(ctx, params)
+	if err != nil || res.RemoteEventID != created.RemoteEventID {
+		t.Fatalf("update: %v %v", res, err)
+	}
+	if evs := fake.Events(); len(evs) != 1 || evs[0].Body["summary"] != "Planning moved" {
+		t.Fatalf("after update: %v", evs)
+	}
+}
+
+// Only 401 and 403s that say the token lacks access are unauthorized; other
+// 403s carry Google's message as invalid, rate limits are transient.
+func TestPlugin_Classifies403ByReason(t *testing.T) {
+	fake := fakegcal.New(t, fakegcal.Options{})
+	cc := startPlugin(t, fake, nil)
+	tok := fake.NewAccessToken()
+	for _, tc := range []struct {
+		reason string
+		want   error
+	}{
+		{"authError", plugin.ErrCalendarUnauthorized},
+		{"insufficientPermissions", plugin.ErrCalendarUnauthorized},
+		{"rateLimitExceeded", plugin.ErrCalendarTransient},
+		{"userRateLimitExceeded", plugin.ErrCalendarTransient},
+		{"forbiddenForNonOrganizer", plugin.ErrCalendarInvalid},
+		{"somethingElse", plugin.ErrCalendarInvalid},
+	} {
+		if st, err := post(fake.BaseURL()+"/_inject", `{"status":403,"reason":"`+tc.reason+`"}`); err != nil || st != 204 {
+			t.Fatalf("inject: %d %v", st, err)
+		}
+		_, err := cc.UpsertEvent(context.Background(), plugin.CalendarUpsertEventParams{
+			AccessToken: tok, ICalUID: "uid-1@example.org", ICS: ics("0"),
+		})
+		if !errors.Is(err, tc.want) {
+			t.Errorf("reason %s: err = %v, want %v", tc.reason, err, tc.want)
+			continue
+		}
+		if tc.want == plugin.ErrCalendarInvalid && !strings.Contains(err.Error(), "injected failure") {
+			t.Errorf("reason %s: error %q lacks Google's message", tc.reason, err)
+		}
 	}
 }

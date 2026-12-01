@@ -1,15 +1,19 @@
 // Command herold-calendar-google is the first-party calendar plugin for
 // Google Calendar. It implements calendar.upsert_event and
 // calendar.delete_event against the Calendar API v3: events.import creates an
-// event keyed by its iCalendar UID, events.patch updates one, and
+// event keyed by its iCalendar UID and, repeated with the same UID, updates
+// the existing copy (an event the Google account does not organize is always
+// written this way); events.patch updates an event the account organizes, and
 // events.delete removes one. The server owns the user's Google grant and
 // passes a fresh OAuth access token on every call; the plugin holds no
 // credentials.
 //
-// Failures are classified in the JSON-RPC error's data.kind: 401 and 403
-// become "unauthorized" (the grant needs re-consent), 404 and 410 become
-// "not_found", 5xx, 429, rate-limit 403s and network errors become
-// "transient", and other 4xx responses become "invalid".
+// Failures are classified in the JSON-RPC error's data.kind: 401 and the 403s
+// whose reason says the token lacks access (authError,
+// insufficientPermissions) become "unauthorized" (the grant needs
+// re-consent), 404 and 410 become "not_found", 5xx, 429, rate-limit 403s and
+// network errors become "transient", and every other 4xx response, including
+// any other 403, becomes "invalid" with Google's message.
 package main
 
 import (
@@ -147,7 +151,7 @@ func (h *handler) CalendarUpsertEvent(ctx context.Context, in sdk.CalendarUpsert
 		target = base + "/import"
 		body   any
 	)
-	if in.RemoteEventID != "" {
+	if in.RemoteEventID != "" && ev.organizedBy(in.OwnerEmail) {
 		method = http.MethodPatch
 		target = base + "/" + url.PathEscape(in.RemoteEventID)
 		body = ev.patchBody()
@@ -232,6 +236,9 @@ func (h *handler) do(ctx context.Context, method, target, token string, body, ou
 func statusError(status int, data []byte) error {
 	reason, message := apiErrorDetail(data)
 	desc := fmt.Sprintf("calendar API status %d", status)
+	if reason != "" {
+		desc += " (" + reason + ")"
+	}
 	if message != "" {
 		desc += ": " + message
 	}
@@ -242,8 +249,10 @@ func statusError(status int, data []byte) error {
 		switch reason {
 		case "rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded", "dailyLimitExceeded":
 			return sdk.NewKindError(sdk.KindTransient, "%s", desc)
+		case "authError", "insufficientPermissions":
+			return sdk.NewKindError(sdk.KindUnauthorized, "%s", desc)
 		}
-		return sdk.NewKindError(sdk.KindUnauthorized, "%s", desc)
+		return sdk.NewKindError(sdk.KindInvalid, "%s", desc)
 	case status == http.StatusNotFound || status == http.StatusGone:
 		return sdk.NewKindError(sdk.KindNotFound, "%s", desc)
 	case status == http.StatusTooManyRequests || status == http.StatusRequestTimeout || status >= 500:
