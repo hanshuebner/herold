@@ -995,7 +995,13 @@ const CurrentBackupVersion = 1
 //	calendar_grants.account_email (the provider account's address, empty
 //	for grants stored before it was collected). CalendarGrantRow gains
 //	the one field.
-const CurrentSchemaVersion = 124
+//
+// 125 — 0125_calendar_link_response_status.sql (issue #574). Adds
+//
+//	calendar_event_links.response_status (the owner's accepted /
+//	tentative answer carried to the provider, empty when none).
+//	CalendarEventLinkRow gains the one field.
+const CurrentSchemaVersion = 125
 
 // Manifest is the metadata block written to <bundle>/manifest.json. It
 // summarises the backup so operators (and the verify subcommand) can

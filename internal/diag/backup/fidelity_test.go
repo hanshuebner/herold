@@ -833,9 +833,9 @@ func seedFidelityRows(t *testing.T, db *sql.DB) {
 		1, "google", binaryBlob, "needs-consent",
 		"https://www.googleapis.com/auth/calendar.events", "alice@gmail.example.test", int64(3000000), int64(4000000))
 	exec(`INSERT INTO calendar_event_links (principal_id, provider, ical_uid,
-	        remote_event_id, sequence, updated_at_us)
-	      VALUES (?, ?, ?, ?, ?, ?)`,
-		1, "google", "uid-1@example.test", "gcal-evt-1", 3, int64(5000000))
+	        remote_event_id, sequence, response_status, updated_at_us)
+	      VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		1, "google", "uid-1@example.test", "gcal-evt-1", 3, "tentative", int64(5000000))
 
 	// sessions — excluded from backup content by default (backup.go writes
 	// an empty JSONL regardless), but the engine must still round-trip it

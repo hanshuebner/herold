@@ -61,5 +61,8 @@ type CalendarEventLink struct {
 	ICalUID       string
 	RemoteEventID string
 	Sequence      int
-	UpdatedAt     time.Time
+	// ResponseStatus is the owner's answer carried to the provider
+	// ("accepted" or "tentative"); empty means no answer was given.
+	ResponseStatus string
+	UpdatedAt      time.Time
 }

@@ -213,15 +213,15 @@ func testCalendar_EventLinks(t *testing.T, s store.Store) {
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if got.PrincipalID != pid || got.RemoteEventID != "evt-1" || got.Sequence != 1 || got.UpdatedAt.IsZero() {
+	if got.PrincipalID != pid || got.RemoteEventID != "evt-1" || got.Sequence != 1 || got.ResponseStatus != "" || got.UpdatedAt.IsZero() {
 		t.Fatalf("Get = %+v", got)
 	}
-	l.RemoteEventID, l.Sequence = "evt-2", 4
+	l.RemoteEventID, l.Sequence, l.ResponseStatus = "evt-2", 4, "tentative"
 	if err := meta.UpsertCalendarEventLink(ctx, l); err != nil {
 		t.Fatalf("Upsert (replace): %v", err)
 	}
 	got, _ = meta.GetCalendarEventLink(ctx, pid, "google", l.ICalUID)
-	if got.RemoteEventID != "evt-2" || got.Sequence != 4 {
+	if got.RemoteEventID != "evt-2" || got.Sequence != 4 || got.ResponseStatus != "tentative" {
 		t.Fatalf("replace not applied: %+v", got)
 	}
 	if err := meta.DeleteCalendarEventLink(ctx, pid, "google", l.ICalUID); err != nil {

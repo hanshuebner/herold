@@ -1558,10 +1558,11 @@ type CalendarGrantRow struct {
 // CalendarEventLinkRow mirrors one row of calendar_event_links (issue
 // #574, migration 0123). PK is (principal_id, provider, ical_uid).
 type CalendarEventLinkRow struct {
-	PrincipalID   int64  `json:"principal_id"`
-	Provider      string `json:"provider"`
-	ICalUID       string `json:"ical_uid"`
-	RemoteEventID string `json:"remote_event_id"`
-	Sequence      int64  `json:"sequence"`
-	UpdatedAtUs   int64  `json:"updated_at_us"`
+	PrincipalID    int64  `json:"principal_id"`
+	Provider       string `json:"provider"`
+	ICalUID        string `json:"ical_uid"`
+	RemoteEventID  string `json:"remote_event_id"`
+	Sequence       int64  `json:"sequence"`
+	ResponseStatus string `json:"response_status"`
+	UpdatedAtUs    int64  `json:"updated_at_us"`
 }

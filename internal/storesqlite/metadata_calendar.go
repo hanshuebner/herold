@@ -217,14 +217,15 @@ func (m *metadata) UpsertCalendarEventLink(ctx context.Context, l store.Calendar
 		}
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO calendar_event_links
-			  (principal_id, provider, ical_uid, remote_event_id, sequence, updated_at_us)
-			VALUES (?, ?, ?, ?, ?, ?)
+			  (principal_id, provider, ical_uid, remote_event_id, sequence, response_status, updated_at_us)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (principal_id, provider, ical_uid) DO UPDATE SET
 			  remote_event_id = excluded.remote_event_id,
 			  sequence = excluded.sequence,
+			  response_status = excluded.response_status,
 			  updated_at_us = excluded.updated_at_us`,
 			int64(l.PrincipalID), l.Provider, l.ICalUID, l.RemoteEventID,
-			int64(l.Sequence), nowUs)
+			int64(l.Sequence), l.ResponseStatus, nowUs)
 		return mapErr(err)
 	})
 }
@@ -236,11 +237,11 @@ func (m *metadata) GetCalendarEventLink(ctx context.Context, pid store.Principal
 		updatedUs int64
 	)
 	err := m.s.db.QueryRowContext(ctx, `
-		SELECT provider, ical_uid, remote_event_id, sequence, updated_at_us
+		SELECT provider, ical_uid, remote_event_id, sequence, response_status, updated_at_us
 		  FROM calendar_event_links
 		 WHERE principal_id = ? AND provider = ? AND ical_uid = ?`,
 		int64(pid), provider, icalUID).
-		Scan(&l.Provider, &l.ICalUID, &l.RemoteEventID, &seq, &updatedUs)
+		Scan(&l.Provider, &l.ICalUID, &l.RemoteEventID, &seq, &l.ResponseStatus, &updatedUs)
 	if err != nil {
 		return store.CalendarEventLink{}, mapErr(err)
 	}
