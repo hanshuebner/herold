@@ -17,6 +17,20 @@ vi.mock('./calendar', () => ({
   heroldCalendarTarget: { id: 'herold', labelKey: 'invite.action.add', available: () => hasCalendars() },
 }));
 
+const { loadGoogleGrantState, addToGoogle, connectGoogle, NeedsConsentError } = vi.hoisted(() => ({
+  loadGoogleGrantState: vi.fn<() => Promise<string>>(async () => 'unavailable'),
+  addToGoogle: vi.fn<(e: string, p: string) => Promise<string>>(async () => 'r1'),
+  connectGoogle: vi.fn<() => Promise<void>>(async () => undefined),
+  NeedsConsentError: class NeedsConsentError extends Error {},
+}));
+
+vi.mock('./google', () => ({
+  loadGoogleGrantState: () => loadGoogleGrantState(),
+  addToGoogle: (e: string, p: string) => addToGoogle(e, p),
+  connectGoogle: () => connectGoogle(),
+  NeedsConsentError,
+}));
+
 vi.mock('../mail/store.svelte', () => ({
   mail: {
     identities: new Map([
@@ -59,6 +73,63 @@ describe('InvitationCard', () => {
     hasCalendars.mockReturnValue(false);
     findEntry.mockReset();
     findEntry.mockResolvedValue(null);
+    loadGoogleGrantState.mockReset();
+    loadGoogleGrantState.mockResolvedValue('unavailable');
+    addToGoogle.mockReset();
+    addToGoogle.mockResolvedValue('r1');
+    connectGoogle.mockReset();
+  });
+
+  describe('Google target', () => {
+    const renderReq = () =>
+      render(InvitationCard, { email, invite: parseIcs(ics('REQUEST')), partId: '2' });
+
+    it('is hidden when the server has no Google client configured', async () => {
+      renderReq();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(screen.queryByTestId('invite-add-google')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('invite-connect-google')).not.toBeInTheDocument();
+    });
+
+    it('offers Connect Google Calendar when there is no active grant', async () => {
+      loadGoogleGrantState.mockResolvedValue('needs-consent');
+      renderReq();
+      (await screen.findByTestId('invite-connect-google')).click();
+      await vi.waitFor(() => expect(connectGoogle).toHaveBeenCalledOnce());
+    });
+
+    it('adds to Google with the email and part id and shows success', async () => {
+      loadGoogleGrantState.mockResolvedValue('active');
+      renderReq();
+      (await screen.findByTestId('invite-add-google')).click();
+      expect(await screen.findByTestId('invite-google-added')).toBeInTheDocument();
+      expect(addToGoogle).toHaveBeenCalledWith('e1', '2');
+      expect(screen.queryByTestId('invite-add-google')).not.toBeInTheDocument();
+    });
+
+    it('falls back to Connect when the add returns needs_consent', async () => {
+      loadGoogleGrantState.mockResolvedValue('active');
+      addToGoogle.mockRejectedValue(new NeedsConsentError('needs_consent'));
+      renderReq();
+      (await screen.findByTestId('invite-add-google')).click();
+      expect(await screen.findByTestId('invite-connect-google')).toBeInTheDocument();
+      expect(screen.queryByTestId('invite-error')).not.toBeInTheDocument();
+    });
+
+    it('shows an error when the add fails otherwise', async () => {
+      loadGoogleGrantState.mockResolvedValue('active');
+      addToGoogle.mockRejectedValue(new Error('boom'));
+      renderReq();
+      (await screen.findByTestId('invite-add-google')).click();
+      expect(await screen.findByTestId('invite-error')).toHaveTextContent('boom');
+    });
+
+    it('is not offered for a cancellation', async () => {
+      loadGoogleGrantState.mockResolvedValue('active');
+      render(InvitationCard, { email, invite: parseIcs(ics('CANCEL')), partId: '2' });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(screen.queryByTestId('invite-add-google')).not.toBeInTheDocument();
+    });
   });
 
   it('shows the details and RSVP buttons, plus the footer note without a calendar (REQ-CAL-31)', () => {

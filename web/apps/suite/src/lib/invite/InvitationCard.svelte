@@ -30,11 +30,21 @@
   import type { CalendarEntry } from './jscalendar';
   import { buildReplyMessage, sendReply, type ReplyPartstat } from './reply';
 
+  import {
+    addToGoogle,
+    connectGoogle,
+    loadGoogleGrantState,
+    NeedsConsentError,
+    type GoogleGrantState,
+  } from './google';
+
   interface Props {
     email: Email;
     invite: ParsedInvite;
+    /** JMAP part id of the invitation part; the Google target needs it. */
+    partId?: string | null;
   }
-  let { email, invite }: Props = $props();
+  let { email, invite, partId = null }: Props = $props();
 
   const targets: CalendarTarget[] = [heroldCalendarTarget];
 
@@ -62,6 +72,52 @@
   let responded = $state<ReplyPartstat | null>(null);
   let errorText = $state<string | null>(null);
   let showAttendees = $state(false);
+
+  let googleState = $state<GoogleGrantState>('unknown');
+  let googleAdding = $state(false);
+  let googleAdded = $state(false);
+  let connecting = $state(false);
+
+  // The Google target follows the server-side grant; the grants endpoint
+  // answers 404 / 503 when no Google OAuth client is configured.
+  $effect(() => {
+    let live = true;
+    void loadGoogleGrantState().then((s) => {
+      if (live) googleState = s;
+    });
+    return () => {
+      live = false;
+    };
+  });
+
+  async function onAddGoogle(): Promise<void> {
+    if (!partId) return;
+    googleAdding = true;
+    errorText = null;
+    try {
+      await addToGoogle(email.id, partId);
+      googleAdded = true;
+    } catch (err) {
+      if (err instanceof NeedsConsentError) {
+        googleState = 'needs-consent';
+      } else {
+        errorText = t('invite.error.google', { reason: errMessage(err) });
+      }
+    } finally {
+      googleAdding = false;
+    }
+  }
+
+  async function onConnectGoogle(): Promise<void> {
+    connecting = true;
+    errorText = null;
+    try {
+      await connectGoogle();
+    } catch (err) {
+      errorText = t('invite.error.googleConnect', { reason: errMessage(err) });
+      connecting = false;
+    }
+  }
 
   // Look the event up by UID so the card reflects what the imip worker
   // already stored.
@@ -360,6 +416,33 @@
           </Button>
         {/if}
       {/each}
+    {/if}
+    {#if showAdd && !cancelled}
+      {#if googleAdded}
+        <span class="on-calendar" role="status" data-testid="invite-google-added">
+          {t('invite.action.googleAdded')}
+        </span>
+      {:else if googleState === 'active' && partId}
+        <Button
+          variant="secondary"
+          compact
+          disabled={googleAdding}
+          testid="invite-add-google"
+          onclick={() => void onAddGoogle()}
+        >
+          {googleAdding ? t('invite.action.adding') : t('invite.action.addGoogle')}
+        </Button>
+      {:else if googleState === 'needs-consent' && partId}
+        <Button
+          variant="secondary"
+          compact
+          disabled={connecting}
+          testid="invite-connect-google"
+          onclick={() => void onConnectGoogle()}
+        >
+          {t('invite.action.connectGoogle')}
+        </Button>
+      {/if}
     {/if}
   </div>
 

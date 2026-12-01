@@ -1,0 +1,74 @@
+/**
+ * Google Calendar target for the invitation card (#574).
+ *
+ * The server owns the per-user Google grant: this module reads its status,
+ * starts the consent flow, and asks the server to push an invitation part
+ * to the user's Google calendar.
+ */
+
+import { get, post, ApiError } from '../api/client';
+import { auth } from '../auth/auth.svelte';
+
+export type GoogleGrantState =
+  /** Not yet known (grants request in flight). */
+  | 'unknown'
+  /** The server has no Google OAuth client configured; the target is hidden. */
+  | 'unavailable'
+  /** No grant, or the grant needs re-consent. */
+  | 'needs-consent'
+  | 'active';
+
+interface CalendarGrant {
+  provider: string;
+  status: 'active' | 'needs-consent';
+  connected_at?: string;
+}
+
+function base(): string | null {
+  const pid = auth.principalId;
+  return pid ? `/api/v1/principals/${encodeURIComponent(pid)}/calendar-grants` : null;
+}
+
+/**
+ * Reads the Google grant state. A 404 / 503 means Google is not configured;
+ * any other failure also hides the target so the card stays usable.
+ */
+export async function loadGoogleGrantState(): Promise<GoogleGrantState> {
+  const b = base();
+  if (!b) return 'unavailable';
+  try {
+    const grants = await get<CalendarGrant[]>(b);
+    const g = (grants ?? []).find((x) => x.provider === 'google');
+    if (!g) return 'needs-consent';
+    return g.status === 'active' ? 'active' : 'needs-consent';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+/** Thrown by addToGoogle when the grant needs re-consent (409 needs_consent). */
+export class NeedsConsentError extends Error {}
+
+/** Adds the invitation part to the user's Google calendar; returns the remote event id. */
+export async function addToGoogle(emailId: string, partId: string): Promise<string> {
+  const b = base();
+  if (!b) throw new Error('not signed in');
+  try {
+    const res = await post<{ remote_event_id?: string }>(`${b}/google/events`, {
+      email_id: emailId,
+      part_id: partId,
+    });
+    return res?.remote_event_id ?? '';
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 409) throw new NeedsConsentError(err.message);
+    throw err;
+  }
+}
+
+/** Starts the consent flow and navigates to Google (or the fake) to grant access. */
+export async function connectGoogle(): Promise<void> {
+  const b = base();
+  if (!b) throw new Error('not signed in');
+  const res = await post<{ redirect_url: string }>(`${b}/google/begin`);
+  window.location.href = res.redirect_url;
+}

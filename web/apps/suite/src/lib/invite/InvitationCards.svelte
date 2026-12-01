@@ -43,7 +43,7 @@
 
 {#if result}
   {#each result.invites as item (item.part.partId ?? item.part.blobId)}
-    <InvitationCard {email} invite={item.invite} />
+    <InvitationCard {email} invite={item.invite} partId={item.part.partId ?? null} />
   {/each}
   {#each result.failures as f (f.part.partId ?? f.part.blobId)}
     {@const url = accountId ? partDownloadUrl(accountId, f.part) : null}
