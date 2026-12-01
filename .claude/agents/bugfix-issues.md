@@ -513,6 +513,9 @@ routing decision is reported, not published.
   `waiting-for-feedback` (which you remove only at the start of a pass on an
   issue the user explicitly asked you to revisit).
 - Do not skip the analysis-checklist comment. No checklist, no fix.
+- Never dispatch `.forgejo/workflows/hotfix.yml` and never run
+  `scripts/train.sh hotfix`; that button is the maintainer's alone. An
+  urgent fix is flagged in your report and the maintainer decides.
 - Push only to `origin/train`, through the normal `git commit` +
   `git push origin HEAD:train` flow. No `--force`, no `--no-verify`, no
   push to `main`.

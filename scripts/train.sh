@@ -8,9 +8,10 @@
 # only. `train.sh verify` rebases the train onto origin/main, pushes, and
 # watches that CI run to completion; `train.sh ship` then fast-forwards
 # `main` to the verified tip. Because the train's CI run already proved
-# the batch, the CI run that fires on `main` right after a ship is the
-# run that produces the release and triggers the deploy -- it re-runs the
-# same suite, but nothing further is gated on it passing again.
+# the batch, the CI run that fires on `main` right after a ship finds that
+# successful train run for the same SHA (its `gate` job prints
+# "ci gate: mode=verified"), skips the suite, and goes straight to
+# binaries, docker and the release that triggers the deploy.
 #
 # Commands:
 #   open              reset `train` to origin/main (refuses while unshipped
@@ -26,6 +27,12 @@
 #   ship              fast-forward main to the verified commit (the train
 #                     may already carry newer, unverified commits)
 #   abort             drop the train's unshipped commits (needs --yes)
+#   hotfix            the maintainer's hotfix button from a terminal:
+#                     dispatch .forgejo/workflows/hotfix.yml on the train
+#                     tip, which ships it to main after fast gates only
+#                     (about 15 minutes to production) and runs the full
+#                     suite on main afterwards. Interactive terminals only;
+#                     agents never run it (CLAUDE.md, train rules).
 #
 # Environment:
 #   TRAIN_BRANCH      branch name (default: train)
@@ -73,7 +80,7 @@ ci_repo_name=herold
 ci_workflow_id=ci.yml
 
 usage() {
-    sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,56p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
 }
 
@@ -136,8 +143,8 @@ urlencode() {
 # request rather than a client-side scan of the (event_payload-heavy)
 # unfiltered listing.
 find_ci_run() {
-    local sha=$1 body id
-    body=$(api_get "/repos/${ci_repo_owner}/${ci_repo_name}/actions/runs?workflow_id=$(urlencode "$ci_workflow_id")&head_sha=$(urlencode "$sha")&ref=$(urlencode "refs/heads/$TRAIN")") || return 1
+    local sha=$1 workflow=${2:-$ci_workflow_id} body id
+    body=$(api_get "/repos/${ci_repo_owner}/${ci_repo_name}/actions/runs?workflow_id=$(urlencode "$workflow")&head_sha=$(urlencode "$sha")&ref=$(urlencode "refs/heads/$TRAIN")") || return 1
     id=$(printf '%s' "$body" | jq -r '.workflow_runs[0]?.id // empty')
     [ -n "$id" ] || return 1
     printf '%s\n' "$id"
@@ -412,6 +419,58 @@ cmd_ship() {
     fi
 }
 
+cmd_hotfix() {
+    [ -t 0 ] && [ -t 1 ] || die "hotfix is the maintainer's button: run it from an interactive terminal"
+    fetch
+    remote_train_exists || die "$REMOTE/$TRAIN does not exist"
+    local tip
+    tip=$(git rev-parse "$REMOTE/$TRAIN")
+    [ -n "$(unshipped)" ] || die "nothing to ship, train equals main"
+    git merge-base --is-ancestor "$REMOTE/main" "$tip" || die "main is not an ancestor of the train tip; run 'train.sh verify' to rebase the train first"
+    echo "train: hotfix would ship $(unshipped | wc -l | tr -d ' ') commit(s) to production, tip $(git rev-parse --short "$tip"):"
+    git log --oneline "$REMOTE/main..$tip"
+    local answer
+    read -r -p "type 'hotfix' to ship them after fast gates only: " answer
+    [ "$answer" = hotfix ] || die "aborted"
+    forgejo_token >/dev/null 2>&1 || die "no Forgejo API token: set \$FORGEJO_TOKEN (needs write access to Actions)"
+    local before run_id
+    before=$(find_ci_run "$tip" hotfix.yml 2>/dev/null || true)
+    curl -fsS --max-time 60 -X POST \
+        -H "Authorization: token $(forgejo_token)" -H "Content-Type: application/json" \
+        "${api_base}/repos/${ci_repo_owner}/${ci_repo_name}/actions/workflows/hotfix.yml/dispatches" \
+        -d "{\"ref\":\"$TRAIN\"}" || die "dispatching hotfix.yml failed"
+    echo "train: hotfix.yml dispatched on $TRAIN; locating the run..."
+    local tries=0
+    while :; do
+        run_id=$(find_ci_run "$tip" hotfix.yml 2>/dev/null || true)
+        if [ -n "$run_id" ] && [ "$run_id" != "$before" ]; then
+            break
+        fi
+        tries=$((tries + 1))
+        [ "$tries" -lt 20 ] || die "the hotfix run did not appear; check the Actions page"
+        sleep 3
+    done
+    local run_json status jobs_json
+    run_json=$(run_get_persistent "$run_id") || die "could not fetch run $run_id"
+    echo "train: watching $(printf '%s' "$run_json" | jq -r '.html_url')"
+    while :; do
+        status=$(printf '%s' "$run_json" | jq -r '.status')
+        jobs_json=$(run_jobs "$run_id") || jobs_json='[]'
+        echo "train: [$(date +%H:%M:%S)] hotfix run status: $status"
+        printf '%s' "$jobs_json" | jq -r '.[] | "  " + .status + "\t" + .name'
+        ci_run_in_progress "$status" || break
+        sleep "$poll_interval"
+        run_json=$(run_get_persistent "$run_id") || die "could not fetch run $run_id"
+    done
+    if [ "$status" = "success" ]; then
+        echo "train: main is at the hotfix tip; ci.yml on main publishes the release and deploy.yml follows"
+    else
+        echo "train: hotfix run ended with status $status" >&2
+        summarize_ci_failure "$jobs_json" >&2
+        exit 1
+    fi
+}
+
 cmd_abort() {
     [ "${1:-}" = "--yes" ] || die "abort drops every unshipped commit on $REMOTE/$TRAIN; re-run with --yes"
     fetch
@@ -430,5 +489,6 @@ case "$cmd" in
     verify) cmd_verify "$@" ;;
     ship) cmd_ship "$@" ;;
     abort) cmd_abort "$@" ;;
+    hotfix) cmd_hotfix "$@" ;;
     *) usage ;;
 esac

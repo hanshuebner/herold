@@ -237,6 +237,16 @@ drop the culprit back to its agent with the failure, and ship the rest. Label
 `waiting-for-feedback` only after the commit is on the train and verified; the
 report names the batch(es) shipped and the CI run that covered each.
 
+A ship needs no second suite run: the `ci.yml` run on `main` finds the green
+train run for the same SHA (its `gate` job logs `ci gate: mode=verified`) and
+goes straight to binaries and the release.
+
+The hotfix button (`.forgejo/workflows/hotfix.yml`, or `scripts/train.sh
+hotfix`) belongs to the maintainer alone. Neither the orchestrator nor any
+agent dispatches it or runs the CLI equivalent. When a ticket is urgent,
+say so in the report (the ticket, the commit on the train, why it cannot
+wait for the next batch) and the maintainer decides.
+
 ## 6. Report
 
 The report is where everything the tickets do not carry goes. When the queue is
