@@ -77,7 +77,7 @@ func startPlugin(t *testing.T, fake *fakegcal.Server, options map[string]any) *p
 }
 
 func TestPlugin_CreateUpdateDelete(t *testing.T) {
-	fake := fakegcal.New(t, fakegcal.Options{})
+	fake := fakegcal.New(t, fakegcal.Options{UserEmail: "alice@example.org"})
 	cc := startPlugin(t, fake, nil)
 	tok := fake.NewAccessToken()
 	ctx := context.Background()
@@ -220,5 +220,45 @@ func TestPlugin_ConfigureRejectsUnknownOption(t *testing.T) {
 	}
 	if got := h.options().apiBaseURL; got != "http://localhost:9" {
 		t.Fatalf("api_base_url = %q", got)
+	}
+}
+
+// A third-party invitation addressed only to a herold address is refused by
+// the Calendar API unless the Google account is on the event.
+func TestPlugin_OwnerEmailMakesThirdPartyInvitationImportable(t *testing.T) {
+	const googleAddr = "me@gmail.example"
+	fake := fakegcal.New(t, fakegcal.Options{UserEmail: googleAddr})
+	cc := startPlugin(t, fake, nil)
+	tok := fake.NewAccessToken()
+	ctx := context.Background()
+	params := plugin.CalendarUpsertEventParams{
+		AccessToken: tok, CalendarID: "primary", ICalUID: "uid-1@example.org", ICS: ics("0"),
+	}
+
+	_, err := cc.UpsertEvent(ctx, params)
+	if !errors.Is(err, plugin.ErrCalendarInvalid) || !strings.Contains(err.Error(), fakegcal.ImportOwnerMessage) {
+		t.Fatalf("without owner_email: err = %v, want invalid with Google's message", err)
+	}
+	if len(fake.Events()) != 0 {
+		t.Fatal("rejected event stored")
+	}
+
+	params.OwnerEmail = googleAddr
+	if _, err := cc.UpsertEvent(ctx, params); err != nil {
+		t.Fatalf("with owner_email: %v", err)
+	}
+	evs := fake.Events()
+	if len(evs) != 1 {
+		t.Fatalf("stored events = %d", len(evs))
+	}
+	var emails []string
+	status := map[string]any{}
+	for _, a := range evs[0].Body["attendees"].([]any) {
+		m := a.(map[string]any)
+		emails = append(emails, m["email"].(string))
+		status[m["email"].(string)] = m["responseStatus"]
+	}
+	if len(emails) != 2 || emails[0] != "alice@example.org" || emails[1] != googleAddr || status[googleAddr] != "needsAction" {
+		t.Fatalf("attendees = %v %v", emails, status)
 	}
 }

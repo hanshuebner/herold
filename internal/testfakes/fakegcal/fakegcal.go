@@ -22,6 +22,14 @@
 // Calendar API calls require a live access token minted by the token
 // endpoint (or by NewAccessToken); anything else gets 401.
 //
+// Every token belongs to one Google account whose address is
+// Options.UserEmail (AccountEmail reads it back). events.import enforces
+// Google's rule that the calendar owner must be the event's organizer or an
+// attendee: otherwise it answers 400 with ImportOwnerMessage. When the
+// requested scope includes openid, the token endpoint also returns an
+// id_token: an unsigned JWT (alg "none", empty signature) whose claims carry
+// iss, sub, aud, iat, exp, email and email_verified.
+//
 // For tests use New, which registers cleanup on testing.TB. For standalone
 // dev tooling use NewServer and call Close.
 package fakegcal
@@ -49,10 +57,14 @@ type Options struct {
 	// and token endpoints.
 	ClientID     string
 	ClientSecret string
-	// UserEmail is the identity the fake consents as. Defaults to
-	// "user@gmail.example".
+	// UserEmail is the address of the Google account the fake consents as
+	// and that every token belongs to. Defaults to "user@gmail.example".
 	UserEmail string
 }
+
+// ImportOwnerMessage is the error message events.import answers with when the
+// calendar owner is neither organizer nor attendee of the imported event.
+const ImportOwnerMessage = "The owner of the calendar must either be the organizer or an attendee of an event that is imported."
 
 // Event is one stored calendar event.
 type Event struct {
@@ -73,6 +85,7 @@ type authCode struct {
 
 type tokenInfo struct {
 	refresh string
+	email   string
 	expires time.Time
 }
 
@@ -85,6 +98,7 @@ type Server struct {
 	mu       sync.Mutex
 	codes    map[string]authCode
 	refresh  map[string]string    // refresh token -> scope
+	refEmail map[string]string    // refresh token -> account email, when not the default
 	access   map[string]tokenInfo // access token -> info
 	events   []*Event
 	deleted  map[string]bool // calendar+"/"+id of deleted events
@@ -102,12 +116,13 @@ func NewServer(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("fakegcal: listen: %w", err)
 	}
 	s := &Server{
-		ln:      ln,
-		opts:    opts,
-		codes:   map[string]authCode{},
-		refresh: map[string]string{},
-		access:  map[string]tokenInfo{},
-		deleted: map[string]bool{},
+		ln:       ln,
+		opts:     opts,
+		codes:    map[string]authCode{},
+		refresh:  map[string]string{},
+		refEmail: map[string]string{},
+		access:   map[string]tokenInfo{},
+		deleted:  map[string]bool{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/o/oauth2/v2/auth", s.handleAuthorize)
@@ -167,13 +182,24 @@ func (s *Server) Events() []Event {
 	return out
 }
 
+// AccountEmail is the address of the Google account the fake's tokens belong
+// to (Options.UserEmail, defaulted).
+func (s *Server) AccountEmail() string { return s.opts.UserEmail }
+
 // NewAccessToken mints a valid access token (with a backing refresh token)
-// without going through the authorize flow.
-func (s *Server) NewAccessToken() string {
+// for the AccountEmail account without going through the authorize flow.
+func (s *Server) NewAccessToken() string { return s.NewAccessTokenFor("") }
+
+// NewAccessTokenFor mints a valid access token for the account with the given
+// address; an empty address means AccountEmail.
+func (s *Server) NewAccessTokenFor(email string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rt := "rt-" + randHex(8)
 	s.refresh[rt] = ""
+	if email != "" {
+		s.refEmail[rt] = email
+	}
 	return s.mintAccessLocked(rt)
 }
 
@@ -182,13 +208,36 @@ func (s *Server) RevokeAll() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refresh = map[string]string{}
+	s.refEmail = map[string]string{}
 	s.access = map[string]tokenInfo{}
 }
 
 func (s *Server) mintAccessLocked(refresh string) string {
 	at := "ya29." + randHex(12)
-	s.access[at] = tokenInfo{refresh: refresh, expires: time.Now().Add(time.Hour)}
+	email := s.opts.UserEmail
+	if e, ok := s.refEmail[refresh]; ok {
+		email = e
+	}
+	s.access[at] = tokenInfo{refresh: refresh, email: email, expires: time.Now().Add(time.Hour)}
 	return at
+}
+
+// idToken builds the unsigned JWT the token endpoint returns for openid
+// scopes.
+func (s *Server) idToken(clientID string) string {
+	enc := base64.RawURLEncoding
+	hdr, _ := json.Marshal(map[string]string{"alg": "none", "typ": "JWT"})
+	now := time.Now()
+	claims, _ := json.Marshal(map[string]any{
+		"iss":            "https://accounts.google.com",
+		"sub":            "fakegcal-" + s.opts.UserEmail,
+		"aud":            clientID,
+		"iat":            now.Unix(),
+		"exp":            now.Add(time.Hour).Unix(),
+		"email":          s.opts.UserEmail,
+		"email_verified": true,
+	})
+	return enc.EncodeToString(hdr) + "." + enc.EncodeToString(claims) + "."
 }
 
 func randHex(n int) string {
@@ -297,6 +346,12 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 			resp["refresh_token"] = rt
 		}
 		resp["access_token"] = s.mintAccessLocked(rt)
+		for _, sc := range strings.Fields(ac.scope) {
+			if sc == "openid" {
+				resp["id_token"] = s.idToken(ac.clientID)
+				break
+			}
+		}
 		writeJSON(w, http.StatusOK, resp)
 	case "refresh_token":
 		rt := r.PostForm.Get("refresh_token")
@@ -330,6 +385,7 @@ func (s *Server) handleRevoke(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	if _, ok := s.refresh[tok]; ok {
 		delete(s.refresh, tok)
+		delete(s.refEmail, tok)
 		for at, info := range s.access {
 			if info.refresh == tok {
 				delete(s.access, at)
@@ -363,7 +419,8 @@ func apiError(w http.ResponseWriter, status int, reason, msg string) {
 
 // authorized checks the bearer token and applies queued failure injection.
 // It reports false after writing the error response.
-func (s *Server) authorized(w http.ResponseWriter, r *http.Request) bool {
+// On success it returns the account email the token belongs to.
+func (s *Server) authorized(w http.ResponseWriter, r *http.Request) (string, bool) {
 	h := r.Header.Get("Authorization")
 	tok := strings.TrimPrefix(h, "Bearer ")
 	s.mu.Lock()
@@ -378,18 +435,19 @@ func (s *Server) authorized(w http.ResponseWriter, r *http.Request) bool {
 	s.mu.Unlock()
 	if !strings.HasPrefix(h, "Bearer ") || !ok {
 		apiError(w, http.StatusUnauthorized, "authError", "Invalid Credentials")
-		return false
+		return "", false
 	}
 	if inject != 0 {
 		apiError(w, inject, "backendError", "injected failure")
-		return false
+		return "", false
 	}
-	return true
+	return info.email, true
 }
 
 // handleCalendar serves /calendar/v3/calendars/{cal}/events/...
 func (s *Server) handleCalendar(w http.ResponseWriter, r *http.Request) {
-	if !s.authorized(w, r) {
+	account, ok := s.authorized(w, r)
+	if !ok {
 		return
 	}
 	rest := strings.TrimPrefix(r.URL.EscapedPath(), "/calendar/v3/calendars/")
@@ -405,7 +463,7 @@ func (s *Server) handleCalendar(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case len(parts) == 3 && parts[2] == "import" && r.Method == http.MethodPost:
-		s.importEvent(w, r, cal)
+		s.importEvent(w, r, cal, account)
 	case len(parts) == 3 && parts[2] != "":
 		id, err := url.PathUnescape(parts[2])
 		if err != nil {
@@ -436,7 +494,7 @@ func (s *Server) findLocked(cal, id string) *Event {
 	return nil
 }
 
-func (s *Server) importEvent(w http.ResponseWriter, r *http.Request, cal string) {
+func (s *Server) importEvent(w http.ResponseWriter, r *http.Request, cal, account string) {
 	var body map[string]any
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		apiError(w, http.StatusBadRequest, "parseError", err.Error())
@@ -449,6 +507,10 @@ func (s *Server) importEvent(w http.ResponseWriter, r *http.Request, cal string)
 	}
 	if body["start"] == nil || body["end"] == nil {
 		apiError(w, http.StatusBadRequest, "required", "Missing start or end")
+		return
+	}
+	if !ownerInvolved(body, account) {
+		apiError(w, http.StatusBadRequest, "invalid", ImportOwnerMessage)
 		return
 	}
 	s.mu.Lock()
@@ -468,6 +530,34 @@ func (s *Server) importEvent(w http.ResponseWriter, r *http.Request, cal string)
 	e := &Event{CalendarID: cal, ID: id, Body: body}
 	s.events = append(s.events, e)
 	writeJSON(w, http.StatusOK, cloneMap(e.Body))
+}
+
+// ownerInvolved reports whether email is the organizer or an attendee of the
+// event body, comparing case-insensitively with any mailto: prefix removed.
+func ownerInvolved(body map[string]any, email string) bool {
+	norm := func(v any) string {
+		a, _ := v.(string)
+		a = strings.TrimSpace(a)
+		if len(a) >= 7 && strings.EqualFold(a[:7], "mailto:") {
+			a = a[7:]
+		}
+		return strings.ToLower(a)
+	}
+	want := norm(email)
+	if want == "" {
+		return false
+	}
+	if org, ok := body["organizer"].(map[string]any); ok && norm(org["email"]) == want {
+		return true
+	}
+	if atts, ok := body["attendees"].([]any); ok {
+		for _, a := range atts {
+			if m, ok := a.(map[string]any); ok && norm(m["email"]) == want {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Server) missing(w http.ResponseWriter, cal, id string) {

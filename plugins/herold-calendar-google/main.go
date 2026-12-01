@@ -135,6 +135,7 @@ func (h *handler) CalendarUpsertEvent(ctx context.Context, in sdk.CalendarUpsert
 	if ev.ICalUID == "" {
 		return sdk.CalendarUpsertEventResult{}, sdk.NewKindError(sdk.KindInvalid, "event has no UID")
 	}
+	ev.ensureOwnerAttendee(in.OwnerEmail)
 	cal := in.CalendarID
 	if cal == "" {
 		cal = defaultCalendarID

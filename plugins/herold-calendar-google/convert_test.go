@@ -122,3 +122,49 @@ func FuzzParseDuration(f *testing.F) {
 	f.Add("P1DT2H3M4S")
 	f.Fuzz(func(t *testing.T, in string) { _, _ = parseDuration(in) })
 }
+
+func TestEnsureOwnerAttendee(t *testing.T) {
+	base := func() calendarEvent {
+		return calendarEvent{
+			Organizer: &eventOrganizer{Email: "Olga@Example.org"},
+			Attendees: []eventAttendee{{Email: "alice@example.org", ResponseStatus: "accepted"}},
+		}
+	}
+	t.Run("added when absent", func(t *testing.T) {
+		e := base()
+		e.ensureOwnerAttendee("me@gmail.example")
+		if len(e.Attendees) != 2 || e.Attendees[1].Email != "me@gmail.example" || e.Attendees[1].ResponseStatus != "needsAction" {
+			t.Fatalf("attendees = %+v", e.Attendees)
+		}
+	})
+	t.Run("added to an event without attendees", func(t *testing.T) {
+		e := calendarEvent{}
+		e.ensureOwnerAttendee("me@gmail.example")
+		if len(e.Attendees) != 1 {
+			t.Fatalf("attendees = %+v", e.Attendees)
+		}
+	})
+	t.Run("not duplicated as attendee", func(t *testing.T) {
+		e := base()
+		e.ensureOwnerAttendee("mailto:ALICE@example.org")
+		if len(e.Attendees) != 1 || e.Attendees[0].ResponseStatus != "accepted" {
+			t.Fatalf("attendees = %+v", e.Attendees)
+		}
+	})
+	t.Run("not added as organizer", func(t *testing.T) {
+		e := base()
+		e.ensureOwnerAttendee("olga@example.org")
+		if len(e.Attendees) != 1 {
+			t.Fatalf("attendees = %+v", e.Attendees)
+		}
+	})
+	t.Run("untouched when empty", func(t *testing.T) {
+		for _, owner := range []string{"", "  ", "mailto:"} {
+			e := base()
+			e.ensureOwnerAttendee(owner)
+			if len(e.Attendees) != 1 {
+				t.Fatalf("owner %q: attendees = %+v", owner, e.Attendees)
+			}
+		}
+	})
+}

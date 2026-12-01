@@ -478,3 +478,26 @@ func parseDuration(s string) (time.Duration, error) {
 	}
 	return total, nil
 }
+
+// ensureOwnerAttendee adds ownerEmail to the event's attendees (response
+// status needsAction) when it is neither the organizer nor an attendee, so
+// the Calendar API accepts the import into the owner's calendar. An empty
+// ownerEmail leaves the event untouched.
+func (e *calendarEvent) ensureOwnerAttendee(ownerEmail string) {
+	owner := strings.TrimSpace(ownerEmail)
+	if len(owner) >= 7 && strings.EqualFold(owner[:7], "mailto:") {
+		owner = owner[7:]
+	}
+	if owner == "" {
+		return
+	}
+	if e.Organizer != nil && strings.EqualFold(e.Organizer.Email, owner) {
+		return
+	}
+	for _, a := range e.Attendees {
+		if strings.EqualFold(a.Email, owner) {
+			return
+		}
+	}
+	e.Attendees = append(e.Attendees, eventAttendee{Email: owner, ResponseStatus: "needsAction"})
+}

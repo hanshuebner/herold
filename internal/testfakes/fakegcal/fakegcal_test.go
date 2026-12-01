@@ -132,13 +132,13 @@ func TestEventsLifecycle(t *testing.T) {
 	if st, _ := api(t, "POST", ev+"/import", "bogus", `{}`); st != 401 {
 		t.Fatalf("bad token: %d", st)
 	}
-	st, m := api(t, "POST", ev+"/import", at, `{"iCalUID":"u1","summary":"A","start":{"date":"2026-12-01"},"end":{"date":"2026-12-02"}}`)
+	st, m := api(t, "POST", ev+"/import", at, `{"iCalUID":"u1","summary":"A","organizer":{"email":"USER@gmail.example"},"start":{"date":"2026-12-01"},"end":{"date":"2026-12-02"}}`)
 	if st != 200 {
 		t.Fatalf("import: %d %v", st, m)
 	}
 	id := m["id"].(string)
 	// Re-import of the same UID keeps the id.
-	_, m2 := api(t, "POST", ev+"/import", at, `{"iCalUID":"u1","summary":"A2","start":{"date":"2026-12-01"},"end":{"date":"2026-12-02"}}`)
+	_, m2 := api(t, "POST", ev+"/import", at, `{"iCalUID":"u1","summary":"A2","attendees":[{"email":"user@gmail.example"}],"start":{"date":"2026-12-01"},"end":{"date":"2026-12-02"}}`)
 	if m2["id"] != id || len(s.Events()) != 1 {
 		t.Fatalf("re-import: %v events=%d", m2, len(s.Events()))
 	}
@@ -173,5 +173,88 @@ func TestEventsLifecycle(t *testing.T) {
 	s.RevokeAll()
 	if st, _ := api(t, "GET", ev+"/x", at, ``); st != 401 {
 		t.Fatalf("after RevokeAll: %d", st)
+	}
+}
+
+func TestImportEnforcesOwnerRule(t *testing.T) {
+	s := fakegcal.New(t, fakegcal.Options{UserEmail: "Me@Gmail.example"})
+	if s.AccountEmail() != "Me@Gmail.example" {
+		t.Fatalf("AccountEmail = %q", s.AccountEmail())
+	}
+	at := s.NewAccessToken()
+	ev := s.BaseURL() + "/calendar/v3/calendars/primary/events/import"
+	times := `"start":{"date":"2026-12-01"},"end":{"date":"2026-12-02"}`
+
+	// Neither organizer nor attendee: Google's 400, in Google's error shape.
+	st, m := api(t, "POST", ev, at, `{"iCalUID":"u1","organizer":{"email":"o@example.org"},"attendees":[{"email":"alice@example.local"}],`+times+`}`)
+	if st != 400 {
+		t.Fatalf("status = %d %v", st, m)
+	}
+	e, _ := m["error"].(map[string]any)
+	if e["message"] != fakegcal.ImportOwnerMessage || e["code"].(float64) != 400 || e["errors"] == nil {
+		t.Fatalf("error body = %v", m)
+	}
+	if len(s.Events()) != 0 {
+		t.Fatal("rejected event stored")
+	}
+
+	// Attendee (case-insensitive, mailto: stripped) and organizer are accepted.
+	for i, body := range []string{
+		`{"iCalUID":"u2","attendees":[{"email":"mailto:me@gmail.EXAMPLE"}],` + times + `}`,
+		`{"iCalUID":"u3","organizer":{"email":"ME@gmail.example"},` + times + `}`,
+	} {
+		if st, m := api(t, "POST", ev, at, body); st != 200 {
+			t.Fatalf("case %d: %d %v", i, st, m)
+		}
+	}
+
+	// A token for another account is judged against that account.
+	other := s.NewAccessTokenFor("other@example.org")
+	if st, _ := api(t, "POST", ev, other, `{"iCalUID":"u4","attendees":[{"email":"me@gmail.example"}],`+times+`}`); st != 400 {
+		t.Fatalf("other account: %d", st)
+	}
+}
+
+func TestTokenEndpointIssuesIDTokenForOpenID(t *testing.T) {
+	s := fakegcal.New(t, fakegcal.Options{UserEmail: "me@gmail.example"})
+	exchange := func(scope string) map[string]any {
+		q := url.Values{
+			"client_id": {"cid"}, "redirect_uri": {"http://localhost/cb"}, "response_type": {"code"},
+			"scope": {scope}, "access_type": {"offline"},
+		}
+		resp, err := noRedirect().Get(s.AuthURL() + "?" + q.Encode())
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		loc, _ := url.Parse(resp.Header.Get("Location"))
+		st, m := tokenCall(t, s, url.Values{"grant_type": {"authorization_code"}, "code": {loc.Query().Get("code")},
+			"redirect_uri": {"http://localhost/cb"}, "client_id": {"cid"}})
+		if st != 200 {
+			t.Fatalf("exchange: %d %v", st, m)
+		}
+		return m
+	}
+
+	m := exchange("openid email https://www.googleapis.com/auth/calendar.events")
+	idt, _ := m["id_token"].(string)
+	parts := strings.Split(idt, ".")
+	if len(parts) != 3 || parts[2] != "" {
+		t.Fatalf("id_token = %q", idt)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims map[string]any
+	if err := json.Unmarshal(raw, &claims); err != nil {
+		t.Fatal(err)
+	}
+	if claims["email"] != "me@gmail.example" || claims["email_verified"] != true || claims["aud"] != "cid" {
+		t.Fatalf("claims = %v", claims)
+	}
+
+	if m := exchange("https://www.googleapis.com/auth/calendar.events"); m["id_token"] != nil {
+		t.Fatalf("id_token without openid scope: %v", m["id_token"])
 	}
 }

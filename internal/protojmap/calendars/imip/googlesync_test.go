@@ -173,7 +173,7 @@ func (e *gsyncEnv) seedLink(t *testing.T, seq int, summary string) string {
 	t.Helper()
 	res, err := e.cal.UpsertEvent(context.Background(), plugin.CalendarUpsertEventParams{
 		AccessToken: e.tokens.token, CalendarID: "primary", ICalUID: gsyncSeedUID,
-		Sequence: seq, ICS: gsyncICS("REQUEST", seq, summary),
+		Sequence: seq, ICS: gsyncICS("REQUEST", seq, summary), OwnerEmail: e.fake.AccountEmail(),
 	})
 	if err != nil {
 		t.Fatalf("seed upsert: %v", err)
