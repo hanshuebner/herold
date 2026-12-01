@@ -92,6 +92,16 @@ func storeOAuthState(entry oauthStateEntry) (string, error) {
 	return tok, nil
 }
 
+// newOAuthStateToken returns an opaque state token (base64url-encoded 16
+// random bytes) for flows that keep their own pending-state store.
+func newOAuthStateToken() (string, error) {
+	var b [16]byte
+	if _, err := io.ReadFull(rand.Reader, b[:]); err != nil {
+		return "", fmt.Errorf("oauth_state: generate: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b[:]), nil
+}
+
 // lookupOAuthState retrieves and removes a state entry. Returns an error
 // when the token is unknown or expired.
 func lookupOAuthState(tok string, now time.Time) (oauthStateEntry, error) {

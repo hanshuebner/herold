@@ -416,6 +416,11 @@ type Options struct {
 	// Apps configures the registered-apps endpoints under /api/v1/apps
 	// (REQ-APP-10..14). A nil Apps.DataKey makes them answer 503.
 	Apps AppsOptions
+
+	// CalendarGrants wires the per-principal Google Calendar grant
+	// endpoints (issue #574). A zero value answers them with 503
+	// calendar_not_configured.
+	CalendarGrants CalendarGrantOptions
 }
 
 // ClientlogOptions configures the client-log ingest pipeline parameters.

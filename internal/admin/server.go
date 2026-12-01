@@ -31,6 +31,7 @@ import (
 	"github.com/hanshuebner/herold/internal/authsession"
 	"github.com/hanshuebner/herold/internal/autodns"
 	"github.com/hanshuebner/herold/internal/bodymeta"
+	"github.com/hanshuebner/herold/internal/calendargrant"
 	"github.com/hanshuebner/herold/internal/categorise"
 	"github.com/hanshuebner/herold/internal/chatretention"
 	"github.com/hanshuebner/herold/internal/clock"
@@ -1153,6 +1154,26 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 		UserAgent:              "herold/" + adminServerOpts.ServerVersion,
 	})
 	adminServerOpts.Apps = protoadmin.AppsOptions{Client: appsClient, DataKey: imapImportDataKey}
+
+	// Google Calendar grants (issue #574). The grant service shares the
+	// deployment data key with the other sealed credentials; the calendar
+	// plugin is the first [[plugin]] of type "calendar". Without a data key
+	// the grant endpoints answer 503 and the iMIP auto-sync stays off.
+	var calendarGrants *calendargrant.Service
+	var calendarClient *plugin.CalendarClient
+	if len(imapImportDataKey) > 0 {
+		calendarGrants = &calendargrant.Service{Store: st, DataKey: imapImportDataKey, Clock: clk}
+		for _, pc := range cfg.Plugin {
+			if plugin.PluginType(pc.Type) == plugin.TypeCalendar {
+				calendarClient = pluginMgr.CalendarClient(pc.Name)
+				break
+			}
+		}
+		adminServerOpts.CalendarGrants = protoadmin.CalendarGrantOptions{Service: calendarGrants}
+		if calendarClient != nil {
+			adminServerOpts.CalendarGrants.Plugin = calendarClient
+		}
+	}
 	adminServer := protoadmin.NewServer(
 		st,
 		dir,
@@ -1775,11 +1796,15 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 	// scheduling METHOD (REQUEST / CANCEL / REPLY / COUNTER) to the
 	// recipient's calendar. Bounded by the lifecycle errgroup so
 	// shutdown drains it.
-	imipWorker := imip.New(imip.Options{
+	imipOpts := imip.Options{
 		Store:  st,
 		Logger: logger.With("subsystem", "imip"),
 		Clock:  clk,
-	})
+	}
+	if calendarGrants != nil && calendarClient != nil {
+		imipOpts = imip.WithGoogleSync(imipOpts, imip.GoogleSync{Tokens: calendarGrants, Calendar: calendarClient})
+	}
+	imipWorker := imip.New(imipOpts)
 	g.Go(func() error {
 		if err := imipWorker.Run(gctx); err != nil && !errors.Is(err, context.Canceled) {
 			logger.LogAttrs(context.Background(), slog.LevelWarn, "imip worker exited", slog.String("err", err.Error()))

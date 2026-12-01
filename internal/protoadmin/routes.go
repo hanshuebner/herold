@@ -122,6 +122,13 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/principals/{pid}/oidc-links/begin", auth1(s.handleBeginOIDCLink))
 	mux.HandleFunc("DELETE /api/v1/principals/{pid}/oidc-links/{provider_id}", auth1(s.handleUnlinkOIDC))
 
+	// Google Calendar grants (issue #574).
+	mux.HandleFunc("GET /api/v1/principals/{pid}/calendar-grants", auth1(s.handleListCalendarGrants))
+	mux.HandleFunc("POST /api/v1/principals/{pid}/calendar-grants/{provider}/begin", auth1(s.handleBeginCalendarGrant))
+	mux.HandleFunc("DELETE /api/v1/principals/{pid}/calendar-grants/{provider}", auth1(s.handleDeleteCalendarGrant))
+	mux.HandleFunc("POST /api/v1/principals/{pid}/calendar-grants/{provider}/events", auth1(s.handleAddCalendarEvent))
+	mux.HandleFunc("GET /api/v1/calendar-grants/google/callback", s.handleCalendarGrantCallback)
+
 	// Domains.
 	mux.HandleFunc("GET /api/v1/domains", authAdmin(s.handleListDomains))
 	mux.HandleFunc("POST /api/v1/domains", authAdmin(s.handleCreateDomain))
@@ -153,6 +160,12 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/oidc/providers", authAdmin(s.handleListOIDCProviders))
 	mux.HandleFunc("POST /api/v1/oidc/providers", authAdmin(s.handleCreateOIDCProvider))
 	mux.HandleFunc("DELETE /api/v1/oidc/providers/{id}", authAdmin(s.handleDeleteOIDCProvider))
+
+	// Google Calendar OAuth client row (issue #574).
+	mux.HandleFunc("GET /api/v1/calendar/oauth-clients", authAdmin(s.handleListCalendarOAuthClients))
+	mux.HandleFunc("POST /api/v1/calendar/oauth-clients", authAdmin(s.handleCreateCalendarOAuthClient))
+	mux.HandleFunc("GET /api/v1/calendar/oauth-clients/{provider}", authAdmin(s.handleGetCalendarOAuthClient))
+	mux.HandleFunc("DELETE /api/v1/calendar/oauth-clients/{provider}", authAdmin(s.handleDeleteCalendarOAuthClient))
 
 	// Server.
 	mux.HandleFunc("GET /api/v1/server/status", authAdmin(s.handleServerStatus))
@@ -483,6 +496,13 @@ func (s *Server) RegisterSelfServiceRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/principals/{pid}/oidc-links", auth1(s.handleListOIDCLinks))
 	mux.HandleFunc("POST /api/v1/principals/{pid}/oidc-links/begin", auth1(s.handleBeginOIDCLink))
 	mux.HandleFunc("DELETE /api/v1/principals/{pid}/oidc-links/{provider_id}", auth1(s.handleUnlinkOIDC))
+
+	// Google Calendar grants (issue #574).
+	mux.HandleFunc("GET /api/v1/principals/{pid}/calendar-grants", auth1(s.handleListCalendarGrants))
+	mux.HandleFunc("POST /api/v1/principals/{pid}/calendar-grants/{provider}/begin", auth1(s.handleBeginCalendarGrant))
+	mux.HandleFunc("DELETE /api/v1/principals/{pid}/calendar-grants/{provider}", auth1(s.handleDeleteCalendarGrant))
+	mux.HandleFunc("POST /api/v1/principals/{pid}/calendar-grants/{provider}/events", auth1(s.handleAddCalendarEvent))
+	mux.HandleFunc("GET /api/v1/calendar-grants/google/callback", s.handleCalendarGrantCallback)
 
 	// Per-user client-log telemetry opt-out (REQ-OPS-208, REQ-CLOG-06).
 	mux.HandleFunc("PUT /api/v1/me/clientlog/telemetry_enabled", auth1(s.handlePutTelemetryEnabled))
