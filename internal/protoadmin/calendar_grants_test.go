@@ -2,21 +2,30 @@ package protoadmin_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/hanshuebner/herold/internal/calendargrant"
+	"github.com/hanshuebner/herold/internal/plugin"
 	"github.com/hanshuebner/herold/internal/protoadmin"
 	"github.com/hanshuebner/herold/internal/store"
 )
+
+type stubCalendarPlugin struct{}
+
+func (stubCalendarPlugin) UpsertEvent(context.Context, plugin.CalendarUpsertEventParams) (plugin.CalendarUpsertEventResult, error) {
+	return plugin.CalendarUpsertEventResult{RemoteEventID: "remote-1"}, nil
+}
 
 func newCalendarHarness(t *testing.T) *harness {
 	t.Helper()
 	return newHarnessWithOpts(t, func(o *protoadmin.Options) {
 		o.CalendarGrants = protoadmin.CalendarGrantOptions{
 			Service: &calendargrant.Service{DataKey: bytes.Repeat([]byte{3}, 32)},
+			Plugin:  stubCalendarPlugin{},
 		}
 	})
 }
@@ -116,6 +125,9 @@ func TestCalendarGrants_PrincipalScope(t *testing.T) {
 	_, userKey := h.createScopedAPIKey(adminKey, victim, []string{"end-user"}, false)
 	other := h.createPrincipal(adminKey, "other@example.com")
 
+	if res, buf := h.doRequest("POST", "/api/v1/calendar/oauth-clients", adminKey, calendarClientBody()); res.StatusCode != http.StatusCreated {
+		t.Fatalf("create client = %d: %s", res.StatusCode, buf)
+	}
 	base := "/api/v1/principals/" + pidStr(victim) + "/calendar-grants"
 	if res, buf := h.doRequest("GET", base, userKey, nil); res.StatusCode != http.StatusOK {
 		t.Fatalf("own list = %d: %s", res.StatusCode, buf)
@@ -173,4 +185,61 @@ func TestCalendarGrantCallback_UnknownStateRedirectsExpired(t *testing.T) {
 	if res.StatusCode >= 500 {
 		t.Fatalf("callback with unknown state = %d", res.StatusCode)
 	}
+}
+
+// TestCalendarGrants_ListReportsConfiguration: the grants list is the Suite's
+// capability probe. It answers 503 calendar_not_configured while the server
+// cannot run the consent flow (no grant service, no plugin, or no OAuth
+// client row) and 200 with the grant list once all three exist. The client
+// row is read through store.Metadata, which both backends implement and
+// storetest covers.
+func TestCalendarGrants_ListReportsConfiguration(t *testing.T) {
+	notConfigured := func(t *testing.T, h *harness, key string, pid uint64, why string) {
+		t.Helper()
+		path := "/api/v1/principals/" + pidStr(pid) + "/calendar-grants"
+		res, buf := h.doRequest("GET", path, key, nil)
+		if res.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(buf), "calendar_not_configured") {
+			t.Fatalf("%s: list = %d: %s", why, res.StatusCode, buf)
+		}
+	}
+	putClient := func(t *testing.T, h *harness, key string) {
+		t.Helper()
+		if res, buf := h.doRequest("POST", "/api/v1/calendar/oauth-clients", key, calendarClientBody()); res.StatusCode != http.StatusCreated {
+			t.Fatalf("create client = %d: %s", res.StatusCode, buf)
+		}
+	}
+
+	t.Run("no grant service", func(t *testing.T) {
+		h := newHarness(t)
+		pid, key := h.bootstrap("sa@example.com")
+		notConfigured(t, h, key, pid, "no service")
+	})
+
+	t.Run("no client row", func(t *testing.T) {
+		h := newCalendarHarness(t)
+		pid, key := h.bootstrap("sa@example.com")
+		notConfigured(t, h, key, pid, "no client row")
+	})
+
+	t.Run("no plugin", func(t *testing.T) {
+		h := newHarnessWithOpts(t, func(o *protoadmin.Options) {
+			o.CalendarGrants = protoadmin.CalendarGrantOptions{
+				Service: &calendargrant.Service{DataKey: bytes.Repeat([]byte{3}, 32)},
+			}
+		})
+		pid, key := h.bootstrap("sa@example.com")
+		putClient(t, h, key)
+		notConfigured(t, h, key, pid, "no plugin")
+	})
+
+	t.Run("configured", func(t *testing.T) {
+		h := newCalendarHarness(t)
+		pid, key := h.bootstrap("sa@example.com")
+		putClient(t, h, key)
+		path := "/api/v1/principals/" + pidStr(pid) + "/calendar-grants"
+		res, buf := h.doRequest("GET", path, key, nil)
+		if res.StatusCode != http.StatusOK || strings.TrimSpace(string(buf)) != "[]" {
+			t.Fatalf("configured list = %d: %s", res.StatusCode, buf)
+		}
+	})
 }

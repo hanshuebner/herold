@@ -18,7 +18,7 @@ vi.mock('../api/client', () => ({
 }));
 vi.mock('../auth/auth.svelte', () => ({ auth: { principalId: '7' } }));
 
-import { addToGoogle, connectGoogle, loadGoogleGrantState, NeedsConsentError } from './google';
+import { addToGoogle, connectGoogle, loadGoogleGrantState, NeedsConsentError, NotConfiguredError } from './google';
 
 describe('google target client', () => {
   beforeEach(() => {
@@ -52,6 +52,11 @@ describe('google target client', () => {
     });
     post.mockRejectedValue(new ApiError(409, 'needs_consent'));
     await expect(addToGoogle('e1', '2')).rejects.toBeInstanceOf(NeedsConsentError);
+  });
+
+  it('maps a 503 from begin to NotConfiguredError', async () => {
+    post.mockRejectedValue(new ApiError(503, 'calendar_not_configured'));
+    await expect(connectGoogle()).rejects.toBeInstanceOf(NotConfiguredError);
   });
 
   it('requests the consent URL from begin', async () => {

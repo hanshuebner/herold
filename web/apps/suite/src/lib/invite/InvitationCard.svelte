@@ -117,7 +117,11 @@
     try {
       await connectGoogle();
     } catch (err) {
-      errorText = t('invite.error.googleConnect', { reason: errMessage(err) });
+      if (err instanceof NotConfiguredError) {
+        googleState = 'unavailable';
+      } else {
+        errorText = t('invite.error.googleConnect', { reason: errMessage(err) });
+      }
       connecting = false;
     }
   }

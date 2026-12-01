@@ -100,6 +100,15 @@ describe('InvitationCard', () => {
       await vi.waitFor(() => expect(connectGoogle).toHaveBeenCalledOnce());
     });
 
+    it('hides the target without an error line when Connect reports not configured', async () => {
+      loadGoogleGrantState.mockResolvedValue('needs-consent');
+      connectGoogle.mockRejectedValue(new NotConfiguredError('HTTP 503'));
+      renderReq();
+      (await screen.findByTestId('invite-connect-google')).click();
+      await vi.waitFor(() => expect(screen.queryByTestId('invite-connect-google')).not.toBeInTheDocument());
+      expect(screen.queryByTestId('invite-error')).not.toBeInTheDocument();
+    });
+
     it('adds to Google with the email and part id and shows success', async () => {
       loadGoogleGrantState.mockResolvedValue('active');
       renderReq();

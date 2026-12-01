@@ -78,8 +78,14 @@ export async function connectGoogle(): Promise<void> {
   const b = base();
   if (!b) throw new Error('not signed in');
   const l = window.location;
-  const res = await post<{ redirect_url: string }>(`${b}/google/begin`, {
-    return_url: l.pathname + l.search + l.hash,
-  });
+  let res: { redirect_url: string };
+  try {
+    res = await post<{ redirect_url: string }>(`${b}/google/begin`, {
+      return_url: l.pathname + l.search + l.hash,
+    });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 503) throw new NotConfiguredError(err.message);
+    throw err;
+  }
   window.location.href = res.redirect_url;
 }

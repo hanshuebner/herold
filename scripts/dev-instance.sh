@@ -55,7 +55,8 @@
 #           FAKEGCAL_URL=http://127.0.0.1:<port>  (fake Google OAuth + Calendar
 #               API, issue #574; GET <url>/_events lists the stored events;
 #               the calendar-google plugin and the Google Calendar OAuth
-#               client row already point at it)
+#               client row already point at it; HEROLD_DEV_NO_GCAL_CLIENT=1
+#               omits the client row to exercise the unconfigured state)
 #           OAUTH2_CLIENT_ID=<client_id>  (the native-client OAuth2 registration
 #               the Android app signs in with; redirect
 #               com.netzhansa.herold:/oauth2/callback)
@@ -1215,7 +1216,11 @@ EOF
     register_fake_app "$dir" "$admin_url" "$api_key"
 
     # Google Calendar OAuth client row pointing at the fake (re #574).
-    register_fake_gcal_client "$dir" "$admin_url" "$api_key"
+    # HEROLD_DEV_NO_GCAL_CLIENT=1 leaves the row out, the state of a
+    # deployment where Google Calendar is not set up.
+    if [ -z "${HEROLD_DEV_NO_GCAL_CLIENT:-}" ]; then
+        register_fake_gcal_client "$dir" "$admin_url" "$api_key"
+    fi
 
     # Register the OIDC first-login auto-provisioning fake IdP now that
     # the admin REST API is reachable (oidc_providers is DB state, only

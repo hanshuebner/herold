@@ -126,6 +126,30 @@ func (s *Server) calendarService(w http.ResponseWriter, r *http.Request) *calend
 	return svc
 }
 
+// requireCalendarConfigured writes 503 calendar_not_configured and returns
+// false unless the grant service, the calendar plugin and the Google OAuth
+// client row are all present.
+func (s *Server) requireCalendarConfigured(w http.ResponseWriter, r *http.Request) bool {
+	if s.calendarService(w, r) == nil {
+		return false
+	}
+	if s.opts.CalendarGrants.Plugin == nil {
+		writeProblem(w, r, http.StatusServiceUnavailable, "calendar_not_configured",
+			"no calendar plugin is configured", "")
+		return false
+	}
+	if _, err := s.store.Meta().GetCalendarOAuthClient(r.Context(), store.CalendarProviderGoogle); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeProblem(w, r, http.StatusServiceUnavailable, "calendar_not_configured",
+				"no Google Calendar OAuth client is configured", "")
+			return false
+		}
+		s.writeStoreError(w, r, err)
+		return false
+	}
+	return true
+}
+
 // ---- admin: OAuth client row ----
 
 type calendarOAuthClientDTO struct {
@@ -294,6 +318,12 @@ func (s *Server) handleListCalendarGrants(w http.ResponseWriter, r *http.Request
 	}
 	caller, _ := principalFrom(r.Context())
 	if !requireSelfOrAdmin(w, r, caller, pid) {
+		return
+	}
+	// The list doubles as the Suite's capability probe: it answers 503
+	// calendar_not_configured until the server can run the consent flow and
+	// add events, so the Suite offers the Google target only when it works.
+	if !s.requireCalendarConfigured(w, r) {
 		return
 	}
 	rows, err := s.store.Meta().ListCalendarGrants(r.Context(), pid)
