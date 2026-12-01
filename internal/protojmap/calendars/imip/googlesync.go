@@ -255,6 +255,10 @@ func (i *Intake) googleUpsert(ctx context.Context, g *GoogleSync, pid store.Prin
 func (i *Intake) googleFailure(ctx context.Context, g *GoogleSync, pid store.PrincipalID, uid string, err error) bool {
 	switch {
 	case errors.Is(err, plugin.ErrCalendarUnauthorized):
+		// err carries the calendar service's status, reason and message.
+		i.logger.WarnContext(ctx, "imip: google sync refused the access token, grant needs consent",
+			slog.Uint64("principal_id", uint64(pid)),
+			slog.String("uid", uid), slog.Any("err", err))
 		if merr := g.Tokens.MarkNeedsConsent(ctx, pid, g.provider()); merr != nil {
 			i.logger.WarnContext(ctx, "imip: mark calendar grant needs-consent",
 				slog.Any("err", merr))
@@ -266,6 +270,7 @@ func (i *Intake) googleFailure(ctx context.Context, g *GoogleSync, pid store.Pri
 		return true
 	default:
 		i.logger.WarnContext(ctx, "imip: google sync failed",
+			slog.Uint64("principal_id", uint64(pid)),
 			slog.String("uid", uid), slog.Any("err", err))
 		return false
 	}

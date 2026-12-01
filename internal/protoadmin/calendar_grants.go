@@ -695,7 +695,7 @@ func (s *Server) handleAddCalendarEvent(w http.ResponseWriter, r *http.Request) 
 		res, err = cal.UpsertEvent(r.Context(), params)
 	}
 	if err != nil {
-		s.writeCalendarPluginError(w, r, pid, provider, svc, err)
+		s.writeCalendarPluginError(w, r, pid, provider, grant.AccountEmail, svc, err)
 		return
 	}
 	if err := s.store.Meta().UpsertCalendarEventLink(r.Context(), store.CalendarEventLink{
@@ -706,26 +706,35 @@ func (s *Server) handleAddCalendarEvent(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.appendAudit(r.Context(), "calendar.event.add", fmt.Sprintf("principal:%d", pid),
-		store.OutcomeSuccess, "", map[string]string{"provider": provider, "email_id": req.EmailID})
+		store.OutcomeSuccess, "", map[string]string{"provider": provider, "email_id": req.EmailID, "email": grant.AccountEmail})
 	writeJSON(w, http.StatusOK, addCalendarEventResponse{RemoteEventID: res.RemoteEventID})
 }
 
-func (s *Server) writeCalendarPluginError(w http.ResponseWriter, r *http.Request, pid store.PrincipalID, provider string, svc *calendargrant.Service, err error) {
+func (s *Server) writeCalendarPluginError(w http.ResponseWriter, r *http.Request, pid store.PrincipalID, provider, email string, svc *calendargrant.Service, err error) {
 	switch {
 	case errors.Is(err, plugin.ErrCalendarUnauthorized):
+		// err carries Google's status, reason and message.
+		s.loggerFrom(r.Context()).Warn("protoadmin.calendar_event.unauthorized",
+			"activity", observe.ActivityInternal, "principal_id", uint64(pid),
+			"email", email, "err", err)
 		if merr := svc.MarkNeedsConsent(r.Context(), pid, provider); merr != nil {
 			s.loggerFrom(r.Context()).Warn("protoadmin.calendar_event.mark_needs_consent_failed",
 				"activity", observe.ActivityInternal, "principal_id", uint64(pid), "err", merr)
 		}
 		s.appendAudit(r.Context(), "calendar.grant.needs_consent", fmt.Sprintf("principal:%d", pid),
-			store.OutcomeFailure, "provider refused the access token", nil)
+			store.OutcomeFailure, "provider refused the access token of "+email,
+			map[string]string{"provider": provider, "email": email, "detail": err.Error()})
 		s.needsConsent(w, r, "")
 	case errors.Is(err, plugin.ErrCalendarInvalid), errors.Is(err, plugin.ErrCalendarNotFound):
 		// The plugin's error carries the calendar service's own status and
 		// message; the log keeps it for the operator and the detail shows it
 		// on the invitation card.
 		s.loggerFrom(r.Context()).Warn("protoadmin.calendar_event.refused",
-			"activity", observe.ActivityInternal, "principal_id", uint64(pid), "err", err)
+			"activity", observe.ActivityInternal, "principal_id", uint64(pid),
+			"email", email, "err", err)
+		s.appendAudit(r.Context(), "calendar.event.refused", fmt.Sprintf("principal:%d", pid),
+			store.OutcomeFailure, "the calendar service refused the event for "+email,
+			map[string]string{"provider": provider, "email": email, "detail": err.Error()})
 		writeProblem(w, r, http.StatusUnprocessableEntity, "invalid_invitation",
 			"the calendar service refused the event", err.Error())
 	default:
