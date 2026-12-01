@@ -310,3 +310,35 @@ func TestPatchRefusedForNonOrganizer(t *testing.T) {
 		t.Fatalf("injected: %d %v", st, m)
 	}
 }
+
+// Stored events keep every attendee's responseStatus through import and
+// patch, and the inspection endpoint exposes it.
+func TestAttendeeResponseStatusKeptAndExposed(t *testing.T) {
+	s := fakegcal.New(t, fakegcal.Options{UserEmail: "me@gmail.example"})
+	at := s.NewAccessToken()
+	base := s.BaseURL() + "/calendar/v3/calendars/primary/events"
+	times := `"start":{"date":"2026-12-01"},"end":{"date":"2026-12-02"}`
+	st, m := api(t, "POST", base+"/import", at, `{"iCalUID":"u1","attendees":[{"email":"me@gmail.example","responseStatus":"accepted"},{"email":"a@example.org","responseStatus":"needsAction"}],`+times+`}`)
+	if st != 200 {
+		t.Fatalf("import: %d %v", st, m)
+	}
+	if got, ok := s.Events()[0].AttendeeStatus("ME@gmail.example"); !ok || got != "accepted" {
+		t.Fatalf("after import: %q %v", got, ok)
+	}
+	id, _ := m["id"].(string)
+	if st, m := api(t, "PATCH", base+"/"+id, at, `{"attendees":[{"email":"me@gmail.example","responseStatus":"tentative"}]}`); st != 200 {
+		t.Fatalf("patch: %d %v", st, m)
+	}
+	if got, _ := s.Events()[0].AttendeeStatus("me@gmail.example"); got != "tentative" {
+		t.Fatalf("after patch: %q", got)
+	}
+	resp, err := http.Get(s.EventsURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(raw), `"responseStatus":"tentative"`) {
+		t.Fatalf("/_events lacks the status: %s", raw)
+	}
+}

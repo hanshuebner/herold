@@ -479,11 +479,13 @@ func parseDuration(s string) (time.Duration, error) {
 	return total, nil
 }
 
-// ensureOwnerAttendee adds ownerEmail to the event's attendees (response
-// status needsAction) when it is neither the organizer nor an attendee, so
-// the Calendar API accepts the import into the owner's calendar. An empty
-// ownerEmail leaves the event untouched.
-func (e *calendarEvent) ensureOwnerAttendee(ownerEmail string) {
+// ensureOwnerAttendee adds ownerEmail to the event's attendees when it is
+// neither the organizer nor an attendee, so the Calendar API accepts the
+// import into the owner's calendar. The owner attendee, added or already
+// named, carries status as its responseStatus; an empty status is
+// needsAction for an added attendee and leaves a named attendee's invitation
+// status in place. An empty ownerEmail leaves the event untouched.
+func (e *calendarEvent) ensureOwnerAttendee(ownerEmail, status string) {
 	owner := strings.TrimSpace(ownerEmail)
 	if len(owner) >= 7 && strings.EqualFold(owner[:7], "mailto:") {
 		owner = owner[7:]
@@ -491,15 +493,21 @@ func (e *calendarEvent) ensureOwnerAttendee(ownerEmail string) {
 	if owner == "" {
 		return
 	}
-	if e.Organizer != nil && strings.EqualFold(e.Organizer.Email, owner) {
-		return
-	}
-	for _, a := range e.Attendees {
-		if strings.EqualFold(a.Email, owner) {
+	for i := range e.Attendees {
+		if strings.EqualFold(e.Attendees[i].Email, owner) {
+			if status != "" {
+				e.Attendees[i].ResponseStatus = status
+			}
 			return
 		}
 	}
-	e.Attendees = append(e.Attendees, eventAttendee{Email: owner, ResponseStatus: "needsAction"})
+	if e.Organizer != nil && strings.EqualFold(e.Organizer.Email, owner) {
+		return
+	}
+	if status == "" {
+		status = "needsAction"
+	}
+	e.Attendees = append(e.Attendees, eventAttendee{Email: owner, ResponseStatus: status})
 }
 
 // organizedBy reports whether ownerEmail may update the event with

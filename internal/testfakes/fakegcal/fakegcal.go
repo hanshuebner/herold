@@ -84,6 +84,20 @@ type Event struct {
 	Body map[string]any `json:"body"`
 }
 
+// AttendeeStatus returns the responseStatus stored for the attendee with the
+// given address (compared case-insensitively, mailto: removed) and whether
+// the event lists that attendee.
+func (e Event) AttendeeStatus(email string) (string, bool) {
+	atts, _ := e.Body["attendees"].([]any)
+	for _, a := range atts {
+		if m, ok := a.(map[string]any); ok && normEmail(m["email"]) == normEmail(email) {
+			st, _ := m["responseStatus"].(string)
+			return st, true
+		}
+	}
+	return "", false
+}
+
 type injected struct {
 	status int
 	reason string

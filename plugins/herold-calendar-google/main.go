@@ -139,7 +139,12 @@ func (h *handler) CalendarUpsertEvent(ctx context.Context, in sdk.CalendarUpsert
 	if ev.ICalUID == "" {
 		return sdk.CalendarUpsertEventResult{}, sdk.NewKindError(sdk.KindInvalid, "event has no UID")
 	}
-	ev.ensureOwnerAttendee(in.OwnerEmail)
+	switch in.ResponseStatus {
+	case "", plug.CalendarResponseAccepted, plug.CalendarResponseTentative, plug.CalendarResponseNeedsAction:
+	default:
+		return sdk.CalendarUpsertEventResult{}, sdk.NewKindError(sdk.KindInvalid, "unknown response_status %q", in.ResponseStatus)
+	}
+	ev.ensureOwnerAttendee(in.OwnerEmail, in.ResponseStatus)
 	cal := in.CalendarID
 	if cal == "" {
 		cal = defaultCalendarID
