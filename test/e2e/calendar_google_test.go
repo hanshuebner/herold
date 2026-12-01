@@ -301,8 +301,18 @@ func TestCalendarGoogle_ConsentAddUpdateCancel(t *testing.T) {
 		// Update: a higher SEQUENCE reaches Google through the imip worker.
 		deliver("REQUEST", 1, "Planning (moved)")
 		waitSummaries("Planning (moved)")
-		if link, err = st.Meta().GetCalendarEventLink(ctx, pid, store.CalendarProviderGoogle, gcalUID); err != nil || link.Sequence != 1 {
-			t.Fatalf("link after update = %+v err=%v", link, err)
+		// The worker records the link after Google answers, so the fake shows
+		// the update before the link carries the new sequence.
+		updateDeadline := time.Now().Add(5 * time.Second)
+		for {
+			link, err = st.Meta().GetCalendarEventLink(ctx, pid, store.CalendarProviderGoogle, gcalUID)
+			if err == nil && link.Sequence == 1 {
+				break
+			}
+			if time.Now().After(updateDeadline) {
+				t.Fatalf("link after update = %+v err=%v", link, err)
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
 
 		// Cancel: the event is deleted and the link removed.
