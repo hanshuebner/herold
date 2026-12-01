@@ -5,17 +5,24 @@ on:
     branches: [main, train]
   pull_request:
   workflow_dispatch:
+    inputs:
+      # `publish: "false"` runs the full suite on main without producing
+      # artefacts: the follow-up suite run that hotfix.yml starts after it
+      # has already shipped a SHA. Any other dispatch publishes.
+      publish:
+        description: "publish artefacts (docker, binaries, release); \"false\" runs the suite only"
+        default: "true"
 
 permissions:
   contents: read
   packages: write
 
-# Grouped per ref, so a push to `train` only ever cancels an
-# in-flight run of `train` and a push to `main` only ever cancels an
-# in-flight run of `main` -- the two never share a group and never
-# cancel each other.
+# Grouped per ref and event, so a push to `train` only ever cancels an
+# in-flight run of `train`, a push to `main` only ever cancels an
+# in-flight push run of `main`, and the suite-only dispatch that follows a
+# hotfix never cancels the push run that is releasing that hotfix.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 env:
@@ -37,12 +44,81 @@ env:
   PNPM_VERSION: "10"
 
 jobs:
+  # gate decides how much of the suite this run executes and prints the
+  # decision on one line ("ci gate: mode=<mode> ..."):
+  #
+  #   verified  push to main of a SHA whose ci.yml run on `train` finished
+  #             with status success. That run executed this same suite on
+  #             this same commit (scripts/train.sh verify watches it), so
+  #             main goes straight to binaries + docker + release.
+  #   hotfix    push to main of a SHA that a hotfix.yml run shipped after
+  #             its fast gates (job `gates-passed`) succeeded. The full
+  #             suite runs afterwards through a `publish=false` dispatch of
+  #             this workflow, which does not block the release.
+  #   full      everything else: pushes to train, pull requests, every
+  #             workflow_dispatch, and a push to main of an unproven SHA.
+  #
+  # Every suite job carries `if: needs.gate.outputs.mode == 'full'`; the
+  # build-gate and suite-result jobs below turn "skipped because the SHA was
+  # already proven" into a pass and "failed" into a block, so the publish
+  # jobs keep one rule: they run only after every suite job that ran passed.
+  #
+  # The lookups use the job token (read access to the Actions API). If a
+  # lookup fails for any reason the gate falls back to `full`.
+  gate:
+    name: gate (full suite or already proven)
+    runs-on: [self-hosted, netzhansa, amd64]
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.decide.outputs.mode }}
+    steps:
+      - name: decide
+        id: decide
+        env:
+          TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -uo pipefail
+          api="${GITHUB_SERVER_URL}/api/v1/repos/${GITHUB_REPOSITORY}"
+          get() { curl -fsS --max-time 60 -H "Authorization: token ${TOKEN}" "${api}$1"; }
+          mode=full
+          why="not a push to main"
+          if [ "${EVENT}" = "push" ] && [ "${REF}" = "refs/heads/main" ]; then
+            why="no successful train or hotfix run for ${SHA}"
+            if runs=$(get "/actions/runs?workflow_id=ci.yml&head_sha=${SHA}&ref=refs%2Fheads%2Ftrain"); then
+              n=$(printf '%s' "${runs}" | jq --arg sha "${SHA}" '[.workflow_runs[]? | select(.commit_sha == $sha and .status == "success")] | length')
+              if [ "${n:-0}" -gt 0 ]; then
+                mode=verified
+                why="ci.yml on train succeeded for ${SHA}"
+              fi
+            else
+              why="train run lookup failed"
+            fi
+            if [ "${mode}" = full ] && runs=$(get "/actions/runs?workflow_id=hotfix.yml&head_sha=${SHA}&ref=refs%2Fheads%2Ftrain"); then
+              for id in $(printf '%s' "${runs}" | jq -r --arg sha "${SHA}" '.workflow_runs[]? | select(.commit_sha == $sha and (.status == "success" or .status == "running")) | .id'); do
+                if get "/actions/runs/${id}/jobs" | jq -e '[.[] | select(.name == "gates-passed" and .status == "success")] | length > 0' >/dev/null; then
+                  mode=hotfix
+                  why="hotfix.yml run ${id} passed its fast gates for ${SHA}"
+                  break
+                fi
+              done
+            fi
+          fi
+          echo "ci gate: mode=${mode} (${why})"
+          echo "mode=${mode}" >> "${GITHUB_OUTPUT}"
+
   # pre-commit job runs the full .pre-commit-config.yaml chain across all
   # files. Keeps .pre-commit-config.yaml and the rest of CI in lockstep:
   # any check available locally is enforced here, so `make install-hooks`
   # contributors see exactly what CI sees.
   pre-commit:
     name: pre-commit (run --all-files)
+    needs: gate
+    # Runs only when the gate chose the full suite; a SHA the train
+    # or a hotfix run already proved skips it (see the gate job).
+    if: needs.gate.outputs.mode == 'full'
     runs-on: [self-hosted, netzhansa, amd64]
     timeout-minutes: 20
     steps:
@@ -112,6 +188,10 @@ jobs:
 
   lint:
     name: lint
+    needs: gate
+    # Runs only when the gate chose the full suite; a SHA the train
+    # or a hotfix run already proved skips it (see the gate job).
+    if: needs.gate.outputs.mode == 'full'
     runs-on: [self-hosted, netzhansa, amd64]
     timeout-minutes: 20
     steps:
@@ -150,6 +230,10 @@ jobs:
   # operators run". Hard-fail blocks merge.
   confidence-x86:
     name: confidence (x86_64 sanity smoke)
+    needs: gate
+    # Runs only when the gate chose the full suite; a SHA the train
+    # or a hotfix run already proved skips it (see the gate job).
+    if: needs.gate.outputs.mode == 'full'
     runs-on: [self-hosted, netzhansa, amd64]
     timeout-minutes: 20
     # No `services:` block: act_runner host-mode does not start
@@ -233,6 +317,10 @@ jobs:
 
   web:
     name: web (build + check)
+    needs: gate
+    # Runs only when the gate chose the full suite; a SHA the train
+    # or a hotfix run already proved skips it (see the gate job).
+    if: needs.gate.outputs.mode == 'full'
     runs-on: [self-hosted, netzhansa, amd64]
     timeout-minutes: 15
     steps:
@@ -266,7 +354,10 @@ jobs:
     name: web-e2e (admin SPA Playwright)
     runs-on: [self-hosted, netzhansa, amd64]
     timeout-minutes: 15
-    needs: web
+    needs: [gate, web]
+    # Runs only when the gate chose the full suite; a SHA the train
+    # or a hotfix run already proved skips it (see the gate job).
+    if: needs.gate.outputs.mode == 'full'
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -333,7 +424,10 @@ jobs:
     # system deps, none of which overlap with the standard 15-minute
     # web-e2e budget.
     timeout-minutes: 20
-    needs: web
+    needs: [gate, web]
+    # Runs only when the gate chose the full suite; a SHA the train
+    # or a hotfix run already proved skips it (see the gate job).
+    if: needs.gate.outputs.mode == 'full'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -448,6 +542,10 @@ jobs:
 
   test:
     name: test (arm64 / ${{ matrix.store }})
+    needs: gate
+    # Runs only when the gate chose the full suite; a SHA the train
+    # or a hotfix run already proved skips it (see the gate job).
+    if: needs.gate.outputs.mode == 'full'
     runs-on: [self-hosted, netzhansa, amd64]
     # 60 min: the sqlite lane splits into a race-on subset
     # (test/race-packages.txt) and a no-race remainder so the detector
@@ -580,6 +678,10 @@ jobs:
 
   fuzz-short:
     name: fuzz (short)
+    needs: gate
+    # Runs only when the gate chose the full suite; a SHA the train
+    # or a hotfix run already proved skips it (see the gate job).
+    if: needs.gate.outputs.mode == 'full'
     runs-on: [self-hosted, netzhansa, amd64]
     timeout-minutes: 20
     steps:
@@ -594,6 +696,10 @@ jobs:
 
   conformance:
     name: conformance (imaptest + scripted-smtp + pigeonhole + mail-auth vectors)
+    needs: gate
+    # Runs only when the gate chose the full suite; a SHA the train
+    # or a hotfix run already proved skips it (see the gate job).
+    if: needs.gate.outputs.mode == 'full'
     runs-on: [self-hosted, netzhansa, amd64]
     timeout-minutes: 30
     steps:
@@ -608,11 +714,89 @@ jobs:
       - name: run conformance
         run: go test -count=1 ./test/interop/...
 
+  # build-gate and suite-result collapse the suite jobs into one verdict each.
+  # A suite job is `success` when it ran and passed, `skipped` when the gate
+  # chose `verified` or `hotfix`; anything else (failure, cancelled) fails the
+  # aggregate. `if: always()` makes the aggregate run when its needs were
+  # skipped, which a plain dependency would propagate as a skip.
+  #
+  # build-gate covers what binaries and docker have always waited on, so they
+  # start as soon as those pass; suite-result covers the whole suite and gates
+  # the release.
+  build-gate:
+    name: build-gate (pre-commit, lint, web, test)
+    runs-on: [self-hosted, netzhansa, amd64]
+    timeout-minutes: 5
+    needs: [gate, pre-commit, lint, web, test]
+    if: always()
+    steps:
+      - name: verdict
+        env:
+          RESULTS: ${{ needs.gate.result }} ${{ needs.pre-commit.result }} ${{ needs.lint.result }} ${{ needs.web.result }} ${{ needs.test.result }}
+          MODE: ${{ needs.gate.outputs.mode }}
+        run: |
+          echo "ci gate mode=${MODE}; results: ${RESULTS}"
+          set -- ${RESULTS}
+          [ "$1" = success ] || { echo "gate did not succeed" >&2; exit 1; }
+          shift
+          for r in "$@"; do
+            case "${r}" in
+              success) ;;
+              skipped)
+                if [ "${MODE}" = full ]; then
+                  echo "a suite job was skipped on a full run" >&2
+                  exit 1
+                fi
+                ;;
+              *) echo "a build job ended ${r}" >&2; exit 1 ;;
+            esac
+          done
+
+  suite-result:
+    name: suite-result (every suite job)
+    runs-on: [self-hosted, netzhansa, amd64]
+    timeout-minutes: 5
+    needs:
+      - gate
+      - pre-commit
+      - lint
+      - confidence-x86
+      - web
+      - web-e2e
+      - web-e2e-live
+      - test
+      - fuzz-short
+      - conformance
+      - jmaptest
+    if: always()
+    steps:
+      - name: verdict
+        env:
+          RESULTS: ${{ needs.gate.result }} ${{ needs.pre-commit.result }} ${{ needs.lint.result }} ${{ needs.confidence-x86.result }} ${{ needs.web.result }} ${{ needs.web-e2e.result }} ${{ needs.web-e2e-live.result }} ${{ needs.test.result }} ${{ needs.fuzz-short.result }} ${{ needs.conformance.result }} ${{ needs.jmaptest.result }}
+          MODE: ${{ needs.gate.outputs.mode }}
+        run: |
+          echo "ci gate mode=${MODE}; results: ${RESULTS}"
+          set -- ${RESULTS}
+          [ "$1" = success ] || { echo "gate did not succeed" >&2; exit 1; }
+          shift
+          for r in "$@"; do
+            case "${r}" in
+              success) ;;
+              skipped)
+                if [ "${MODE}" = full ]; then
+                  echo "a suite job was skipped on a full run" >&2
+                  exit 1
+                fi
+                ;;
+              *) echo "a suite job ended ${r}" >&2; exit 1 ;;
+            esac
+          done
+
   docker:
     name: docker (build + publish to code.netzhansa.com registry)
     runs-on: [self-hosted, netzhansa, amd64]
     timeout-minutes: 30
-    needs: [pre-commit, lint, web, test]
+    needs: [gate, build-gate]
     # On PRs we build both platforms (linux/amd64 and linux/arm64) without
     # pushing so that a broken amd64 leg fails CI before it reaches the
     # registry. On pushes to main and on git tags we additionally push a
@@ -622,7 +806,9 @@ jobs:
     # A push to `train` runs the rest of this workflow (the batch gate
     # for scripts/train.sh verify) but skips this job entirely: the
     # train never builds or publishes an image, only main does.
-    if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
+    if: >-
+      (github.ref == 'refs/heads/main' || github.event_name == 'pull_request')
+      && github.event.inputs.publish != 'false'
     permissions:
       contents: read
       packages: write
@@ -739,6 +925,10 @@ jobs:
 
   jmaptest:
     name: jmap conformance (jmapio/jmap-test-suite)
+    needs: gate
+    # Runs only when the gate chose the full suite; a SHA the train
+    # or a hotfix run already proved skips it (see the gate job).
+    if: needs.gate.outputs.mode == 'full'
     runs-on: [self-hosted, netzhansa, amd64]
     timeout-minutes: 25
     steps:
@@ -761,10 +951,12 @@ jobs:
     # and web jobs above; cross-compiling every PR commit doubles runner
     # load with no consumer. A push to `train` runs the batch gate but
     # never produces release artefacts -- only main does.
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      && github.event.inputs.publish != 'false'
     runs-on: [self-hosted, netzhansa, amd64]
     timeout-minutes: 30
-    needs: [pre-commit, lint, web, test]
+    needs: [gate, build-gate]
     strategy:
       fail-fast: false
       matrix:
@@ -851,24 +1043,18 @@ jobs:
     # advertised by no runner left this job perpetually unschedulable and
     # cancelled; use the same `netzhansa` pool every other job uses.
     runs-on: [self-hosted, netzhansa, amd64]
-    # Publish only after every build, lint, and test job has passed. A
-    # failure in any of them (web-e2e, conformance, jmaptest, docker, ...)
-    # blocks the release rather than shipping a binary the suite never
-    # validated. deploy.yml only ever deploys a published ci-<sha> release,
-    # so gating publication here is what makes "a failing commit is never
-    # deployed" hold.
+    # Publish only after every suite job that ran has passed and the build
+    # jobs succeeded. suite-result passes a job the gate skipped because the
+    # SHA was already proven (a successful train run, or a hotfix run past
+    # its fast gates) and fails on any real failure or cancellation, so a
+    # commit that failed its suite is never published. deploy.yml only ever
+    # deploys a published ci-<sha> release, so gating publication here is
+    # what makes "a failing commit is never deployed" hold: the suite
+    # proved the SHA on the train, in the hotfix fast gates, or in this run.
     needs:
-      - pre-commit
-      - lint
-      - confidence-x86
-      - web
-      - web-e2e
-      - web-e2e-live
-      - test
-      - fuzz-short
-      - conformance
+      - gate
+      - suite-result
       - docker
-      - jmaptest
       - binaries
     # Publish from the default branch only, never from PRs or tags. Manual
     # dispatch counts: re-dispatching ci.yml on main is how a release is
@@ -877,6 +1063,7 @@ jobs:
     if: >-
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
       && github.ref == 'refs/heads/main'
+      && github.event.inputs.publish != 'false'
     permissions:
       contents: write
     timeout-minutes: 10
