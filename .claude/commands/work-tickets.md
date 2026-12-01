@@ -117,6 +117,13 @@ below). Run at most two or three implementing agents at a time, each with
 `isolation: "worktree"`, one browser-driving agent and one emulator at a time;
 more than that saturates the host and the per-commit hooks start timing out.
 
+**Stay in the run until every dispatched agent has returned.** The drain runs
+unattended (`claude -p` from a systemd unit on brick), and the run ends when
+your turn ends: an agent still working at that point is stopped and its
+uncommitted work is lost. After dispatching, wait for each agent's completion
+notification, verify and label what it shipped, and only then end your turn. Do
+not end a turn with "I'll continue when they report back".
+
 ### 3a. Defect -> bugfix-issues
 
 Dispatch the **bugfix-issues** agent (`subagent_type: "bugfix-issues"`): "Work
@@ -247,3 +254,15 @@ Every processed issue now carries exactly one queue label: `waiting-for-feedback
 (work shipped or a question asked, ball in the maintainer's court) or
 `decisions-required` (blocked on a decision). Confirm the queue would come back
 empty on a re-run.
+
+End the report with exactly one of these as its last line:
+
+- `DRAIN: COMPLETE` -- every dispatched agent returned, every shipped commit was
+  verified and labelled, and the train is shipped (or empty).
+- `DRAIN: INCOMPLETE -- <reason>` -- anything else: a ticket built only in part,
+  a train held back from shipping, an agent that failed or was stopped.
+
+The unattended runner records the queue as handled only on `DRAIN: COMPLETE`;
+after `INCOMPLETE` it drains again on its next tick, so that run picks up the
+open work (rebuild the work-list, check `origin/train` for the ticket's `re #N`
+commits, and continue from there).
