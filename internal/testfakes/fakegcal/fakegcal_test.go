@@ -258,3 +258,55 @@ func TestTokenEndpointIssuesIDTokenForOpenID(t *testing.T) {
 		t.Fatalf("id_token without openid scope: %v", m["id_token"])
 	}
 }
+
+func TestPatchRefusedForNonOrganizer(t *testing.T) {
+	s := fakegcal.New(t, fakegcal.Options{UserEmail: "me@gmail.example"})
+	at := s.NewAccessToken()
+	ev := s.BaseURL() + "/calendar/v3/calendars/primary/events"
+	times := `"start":{"date":"2026-12-01"},"end":{"date":"2026-12-02"}`
+
+	st, m := api(t, "POST", ev+"/import", at, `{"iCalUID":"u1","summary":"A","organizer":{"email":"org@example.org"},"attendees":[{"email":"me@gmail.example"}],`+times+`}`)
+	if st != 200 {
+		t.Fatalf("import: %d %v", st, m)
+	}
+	id := m["id"].(string)
+
+	st, m = api(t, "PATCH", ev+"/"+id, at, `{"summary":"B"}`)
+	if st != 403 {
+		t.Fatalf("patch of a third-party event: %d %v", st, m)
+	}
+	e, _ := m["error"].(map[string]any)
+	errs, _ := e["errors"].([]any)
+	if e["message"] != fakegcal.NonOrganizerMessage || len(errs) != 1 ||
+		errs[0].(map[string]any)["reason"] != "forbiddenForNonOrganizer" {
+		t.Fatalf("error body = %v", m)
+	}
+	if got := s.Events()[0].Body["summary"]; got != "A" {
+		t.Fatalf("refused patch changed the event: %v", got)
+	}
+
+	// A repeated import of the iCalUID updates the same copy.
+	st, m = api(t, "POST", ev+"/import", at, `{"iCalUID":"u1","summary":"C","sequence":3,"organizer":{"email":"org@example.org"},"attendees":[{"email":"me@gmail.example"}],`+times+`}`)
+	if st != 200 || m["id"] != id || m["summary"] != "C" || len(s.Events()) != 1 {
+		t.Fatalf("re-import: %d %v events=%d", st, m, len(s.Events()))
+	}
+
+	// The organizer's own account may patch.
+	st, m = api(t, "POST", ev+"/import", at, `{"iCalUID":"u2","organizer":{"email":"ME@gmail.example"},`+times+`}`)
+	if st != 200 {
+		t.Fatalf("import own: %d %v", st, m)
+	}
+	if st, m := api(t, "PATCH", ev+"/"+m["id"].(string), at, `{"summary":"D"}`); st != 200 {
+		t.Fatalf("patch own: %d %v", st, m)
+	}
+
+	// Injection carries a caller-chosen reason.
+	if st, _ := api(t, "POST", s.BaseURL()+"/_inject", at, `{"status":403,"reason":"somethingElse"}`); st != 204 {
+		t.Fatal("inject")
+	}
+	st, m = api(t, "GET", ev+"/x", at, ``)
+	e, _ = m["error"].(map[string]any)
+	if st != 403 || e["errors"].([]any)[0].(map[string]any)["reason"] != "somethingElse" {
+		t.Fatalf("injected: %d %v", st, m)
+	}
+}

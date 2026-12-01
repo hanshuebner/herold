@@ -16,14 +16,19 @@
 //	DELETE /calendar/v3/calendars/{cal}/events/{id}
 //	GET    /_events          inspection: JSON array of stored events
 //	DELETE /_events          clears stored events
-//	POST   /_inject          {"status":503,"count":1}: fail the next Calendar
-//	                         API calls with that status
+//	POST /_inject          {"status":503,"count":1,"reason":"x"}: fail the
+//	                         next Calendar API calls with that status and
+//	                         error reason (default backendError)
 //
 // Calendar API calls require a live access token minted by the token
 // endpoint (or by NewAccessToken); anything else gets 401.
 //
 // Every token belongs to one Google account whose address is
-// Options.UserEmail (AccountEmail reads it back). events.import enforces
+// Options.UserEmail (AccountEmail reads it back). events.patch refuses an
+// event whose organizer is another account with 403 and reason
+// forbiddenForNonOrganizer (NonOrganizerMessage); an event without an
+// organizer belongs to the account. events.import of an iCalUID the calendar
+// already holds updates that copy and keeps its event id. events.import enforces
 // Google's rule that the calendar owner must be the event's organizer or an
 // attendee: otherwise it answers 400 with ImportOwnerMessage. When the
 // requested scope includes openid, the token endpoint also returns an
@@ -66,6 +71,10 @@ type Options struct {
 // calendar owner is neither organizer nor attendee of the imported event.
 const ImportOwnerMessage = "The owner of the calendar must either be the organizer or an attendee of an event that is imported."
 
+// NonOrganizerMessage is the error message events.patch answers with when the
+// token's account is not the organizer of the event.
+const NonOrganizerMessage = "You need to have organizer privileges to perform this action."
+
 // Event is one stored calendar event.
 type Event struct {
 	CalendarID string `json:"calendar_id"`
@@ -73,6 +82,11 @@ type Event struct {
 	// Body is the event resource as the Calendar API returns it: the
 	// fields last written by import or patch plus id and iCalUID.
 	Body map[string]any `json:"body"`
+}
+
+type injected struct {
+	status int
+	reason string
 }
 
 type authCode struct {
@@ -103,7 +117,7 @@ type Server struct {
 	events   []*Event
 	deleted  map[string]bool // calendar+"/"+id of deleted events
 	nextID   int
-	failures []int // queued injected statuses
+	failures []injected // queued injected failures
 }
 
 // NewServer starts a fake Google server on 127.0.0.1 at a kernel-picked port.
@@ -428,7 +442,7 @@ func (s *Server) authorized(w http.ResponseWriter, r *http.Request) (string, boo
 	if ok && time.Now().After(info.expires) {
 		ok = false
 	}
-	var inject int
+	var inject injected
 	if ok && len(s.failures) > 0 {
 		inject, s.failures = s.failures[0], s.failures[1:]
 	}
@@ -437,8 +451,8 @@ func (s *Server) authorized(w http.ResponseWriter, r *http.Request) (string, boo
 		apiError(w, http.StatusUnauthorized, "authError", "Invalid Credentials")
 		return "", false
 	}
-	if inject != 0 {
-		apiError(w, inject, "backendError", "injected failure")
+	if inject.status != 0 {
+		apiError(w, inject.status, inject.reason, "injected failure")
 		return "", false
 	}
 	return info.email, true
@@ -474,7 +488,7 @@ func (s *Server) handleCalendar(w http.ResponseWriter, r *http.Request) {
 		case http.MethodGet:
 			s.getEvent(w, cal, id)
 		case http.MethodPatch:
-			s.patchEvent(w, r, cal, id)
+			s.patchEvent(w, r, cal, id, account)
 		case http.MethodDelete:
 			s.deleteEvent(w, cal, id)
 		default:
@@ -532,17 +546,19 @@ func (s *Server) importEvent(w http.ResponseWriter, r *http.Request, cal, accoun
 	writeJSON(w, http.StatusOK, cloneMap(e.Body))
 }
 
+func normEmail(v any) string {
+	a, _ := v.(string)
+	a = strings.TrimSpace(a)
+	if len(a) >= 7 && strings.EqualFold(a[:7], "mailto:") {
+		a = a[7:]
+	}
+	return strings.ToLower(a)
+}
+
 // ownerInvolved reports whether email is the organizer or an attendee of the
 // event body, comparing case-insensitively with any mailto: prefix removed.
 func ownerInvolved(body map[string]any, email string) bool {
-	norm := func(v any) string {
-		a, _ := v.(string)
-		a = strings.TrimSpace(a)
-		if len(a) >= 7 && strings.EqualFold(a[:7], "mailto:") {
-			a = a[7:]
-		}
-		return strings.ToLower(a)
-	}
+	norm := normEmail
 	want := norm(email)
 	if want == "" {
 		return false
@@ -579,7 +595,7 @@ func (s *Server) getEvent(w http.ResponseWriter, cal, id string) {
 	writeJSON(w, http.StatusOK, cloneMap(e.Body))
 }
 
-func (s *Server) patchEvent(w http.ResponseWriter, r *http.Request, cal, id string) {
+func (s *Server) patchEvent(w http.ResponseWriter, r *http.Request, cal, id, account string) {
 	var patch map[string]any
 	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
 		apiError(w, http.StatusBadRequest, "parseError", err.Error())
@@ -590,6 +606,11 @@ func (s *Server) patchEvent(w http.ResponseWriter, r *http.Request, cal, id stri
 	e := s.findLocked(cal, id)
 	if e == nil {
 		s.missing(w, cal, id)
+		return
+	}
+	if org, ok := e.Body["organizer"].(map[string]any); ok && normEmail(org["email"]) != "" &&
+		normEmail(org["email"]) != normEmail(account) {
+		apiError(w, http.StatusForbidden, "forbiddenForNonOrganizer", NonOrganizerMessage)
 		return
 	}
 	for k, v := range patch {
@@ -640,8 +661,9 @@ func (s *Server) handleInject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Status int `json:"status"`
-		Count  int `json:"count"`
+		Status int    `json:"status"`
+		Count  int    `json:"count"`
+		Reason string `json:"reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Status < 400 || in.Status > 599 {
 		http.Error(w, "need {status:4xx|5xx,count:N}", http.StatusBadRequest)
@@ -650,9 +672,12 @@ func (s *Server) handleInject(w http.ResponseWriter, r *http.Request) {
 	if in.Count <= 0 {
 		in.Count = 1
 	}
+	if in.Reason == "" {
+		in.Reason = "backendError"
+	}
 	s.mu.Lock()
 	for i := 0; i < in.Count; i++ {
-		s.failures = append(s.failures, in.Status)
+		s.failures = append(s.failures, injected{status: in.Status, reason: in.Reason})
 	}
 	s.mu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
