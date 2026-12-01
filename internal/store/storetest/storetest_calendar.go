@@ -94,6 +94,7 @@ func testCalendar_Grants(t *testing.T, s store.Store) {
 		Provider:           "google",
 		RefreshTokenSealed: []byte{0, 1, 2, 0xfe},
 		Scope:              "scope-a",
+		AccountEmail:       "alice@gmail.example.test",
 	}
 	if err := meta.UpsertCalendarGrant(ctx, g); err != nil {
 		t.Fatalf("Upsert: %v", err)
@@ -103,7 +104,7 @@ func testCalendar_Grants(t *testing.T, s store.Store) {
 		t.Fatalf("Get: %v", err)
 	}
 	if got.Status != store.CalendarGrantStatusActive || !bytes.Equal(got.RefreshTokenSealed, g.RefreshTokenSealed) ||
-		got.Scope != "scope-a" || got.PrincipalID != alice || got.Provider != "google" ||
+		got.Scope != "scope-a" || got.AccountEmail != "alice@gmail.example.test" || got.PrincipalID != alice || got.Provider != "google" ||
 		got.ConnectedAt.IsZero() || got.UpdatedAt.IsZero() {
 		t.Fatalf("Get = %+v", got)
 	}
@@ -124,11 +125,13 @@ func testCalendar_Grants(t *testing.T, s store.Store) {
 
 	// Re-consent replaces the token and flips the status back to active.
 	g.RefreshTokenSealed = []byte("v1:new")
+	g.AccountEmail = "alice2@gmail.example.test"
 	if err := meta.UpsertCalendarGrant(ctx, g); err != nil {
 		t.Fatalf("Upsert (replace): %v", err)
 	}
 	got, _ = meta.GetCalendarGrant(ctx, alice, "google")
-	if got.Status != store.CalendarGrantStatusActive || string(got.RefreshTokenSealed) != "v1:new" {
+	if got.Status != store.CalendarGrantStatusActive || string(got.RefreshTokenSealed) != "v1:new" ||
+		got.AccountEmail != "alice2@gmail.example.test" {
 		t.Fatalf("replace not applied: %+v", got)
 	}
 

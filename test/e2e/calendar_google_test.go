@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -234,7 +235,7 @@ func TestCalendarGoogle_ConsentAddUpdateCancel(t *testing.T) {
 		if err != nil || !strings.HasPrefix(begin.RedirectURL, fake.AuthURL()) {
 			t.Fatalf("redirect_url = %q", begin.RedirectURL)
 		}
-		for k, want := range map[string]string{"access_type": "offline", "prompt": "consent", "code_challenge_method": "S256", "response_type": "code"} {
+		for k, want := range map[string]string{"scope": "openid email https://www.googleapis.com/auth/calendar.events", "access_type": "offline", "prompt": "consent", "code_challenge_method": "S256", "response_type": "code"} {
 			if got := bu.Query().Get(k); got != want {
 				t.Errorf("authorize param %s = %q, want %q", k, got, want)
 			}
@@ -265,6 +266,9 @@ func TestCalendarGoogle_ConsentAddUpdateCancel(t *testing.T) {
 		if err != nil {
 			t.Fatalf("grant not stored: %v", err)
 		}
+		if g.AccountEmail != fake.AccountEmail() {
+			t.Fatalf("grant account email = %q, want the fake's %q", g.AccountEmail, fake.AccountEmail())
+		}
 		if bytes.Contains(g.RefreshTokenSealed, []byte("1//")) {
 			t.Fatalf("refresh token stored unsealed")
 		}
@@ -293,9 +297,52 @@ func TestCalendarGoogle_ConsentAddUpdateCancel(t *testing.T) {
 		if evs := fake.Events(); evs[0].ID != added.RemoteEventID {
 			t.Fatalf("remote id = %q, want %q", evs[0].ID, added.RemoteEventID)
 		}
+		// The invitation names only the herold address and a third-party
+		// organizer; the stored event has the Google account as attendee.
+		attendees := func() []string {
+			var out []string
+			atts, _ := fake.Events()[0].Body["attendees"].([]any)
+			for _, a := range atts {
+				m, _ := a.(map[string]any)
+				if em, _ := m["email"].(string); em != "" {
+					out = append(out, em)
+				}
+			}
+			return out
+		}
+		if got := attendees(); !slices.Contains(got, fake.AccountEmail()) || !slices.Contains(got, "alice@example.test") {
+			t.Fatalf("stored attendees = %q, want the herold address and the Google account %q", got, fake.AccountEmail())
+		}
+
+		// Without owner_email the same invitation is Google's 400.
+		_, err = cal.UpsertEvent(ctx, plugin.CalendarUpsertEventParams{
+			AccessToken: fake.NewAccessToken(), CalendarID: "primary", ICalUID: gcalUID + "-no-owner",
+			ICS: strings.Replace(gcalICS("REQUEST", 0, "No owner"), gcalUID, gcalUID+"-no-owner", 1),
+		})
+		if !errors.Is(err, plugin.ErrCalendarInvalid) || !strings.Contains(err.Error(), fakegcal.ImportOwnerMessage) {
+			t.Fatalf("import without owner_email: %v, want the 400 %q", err, fakegcal.ImportOwnerMessage)
+		}
 		link, err := st.Meta().GetCalendarEventLink(ctx, pid, store.CalendarProviderGoogle, gcalUID)
 		if err != nil || link.RemoteEventID != added.RemoteEventID || link.Sequence != 0 {
 			t.Fatalf("link = %+v err=%v", link, err)
+		}
+
+		// A grant stored without the account address needs consent again.
+		legacy := g
+		legacy.AccountEmail = ""
+		if err := st.Meta().UpsertCalendarGrant(ctx, legacy); err != nil {
+			t.Fatalf("store legacy grant: %v", err)
+		}
+		res, buf = do(client, "GET", grantsPath, key, nil)
+		if !strings.Contains(string(buf), `"status":"needs-consent"`) {
+			t.Fatalf("grants of a grant without address: %d %s", res.StatusCode, buf)
+		}
+		res, buf = do(client, "POST", grantsPath+"/google/events", key, eventsBody)
+		if res.StatusCode != http.StatusConflict || !strings.HasSuffix(problemType(t, buf), "/needs_consent") {
+			t.Fatalf("events for a grant without address: %d %s", res.StatusCode, buf)
+		}
+		if err := st.Meta().UpsertCalendarGrant(ctx, g); err != nil {
+			t.Fatalf("restore grant: %v", err)
 		}
 
 		// Update: a higher SEQUENCE reaches Google through the imip worker.

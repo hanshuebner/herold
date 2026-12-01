@@ -12,6 +12,7 @@ package calendargrant
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,6 +47,44 @@ type TokenResponse struct {
 	RefreshToken string `json:"refresh_token,omitempty"`
 	ExpiresIn    int    `json:"expires_in,omitempty"`
 	Scope        string `json:"scope,omitempty"`
+	// IDToken is the OpenID Connect ID token (a JWT) issued when the scope
+	// includes openid.
+	IDToken string `json:"id_token,omitempty"`
+}
+
+// ErrNoAccountEmail is returned by EmailFromIDToken when the token response
+// carries no usable account address.
+var ErrNoAccountEmail = errors.New("calendargrant: no usable account email in the id_token")
+
+// EmailFromIDToken returns the account address claimed by an ID token. Only
+// the claims segment is read: the token came straight from the token endpoint
+// over TLS, so its signature carries no further information. An empty token,
+// a malformed token, a missing or empty email claim and an email_verified
+// claim that is false all yield ErrNoAccountEmail.
+func EmailFromIDToken(idToken string) (string, error) {
+	parts := strings.Split(idToken, ".")
+	if len(parts) != 3 {
+		return "", fmt.Errorf("%w: not a JWT", ErrNoAccountEmail)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return "", fmt.Errorf("%w: claims are not base64url", ErrNoAccountEmail)
+	}
+	var claims struct {
+		Email         string          `json:"email"`
+		EmailVerified json.RawMessage `json:"email_verified"`
+	}
+	if err := json.Unmarshal(raw, &claims); err != nil {
+		return "", fmt.Errorf("%w: claims are not JSON", ErrNoAccountEmail)
+	}
+	email := strings.TrimSpace(claims.Email)
+	if email == "" || !strings.Contains(email, "@") {
+		return "", fmt.Errorf("%w: no email claim", ErrNoAccountEmail)
+	}
+	if v := strings.Trim(string(claims.EmailVerified), `" `); v == "false" {
+		return "", fmt.Errorf("%w: email not verified", ErrNoAccountEmail)
+	}
+	return email, nil
 }
 
 // Service mints access tokens and manages grants. The zero value is not
@@ -189,6 +228,9 @@ func (s *Service) AccessToken(ctx context.Context, pid store.PrincipalID, provid
 	}
 	if g.Status != store.CalendarGrantStatusActive {
 		return "", fmt.Errorf("%w: status %s", ErrNoGrant, g.Status)
+	}
+	if g.AccountEmail == "" {
+		return "", fmt.Errorf("%w: grant has no account address", ErrNoGrant)
 	}
 	client, err := s.Store.Meta().GetCalendarOAuthClient(ctx, provider)
 	if err != nil {

@@ -989,7 +989,13 @@ const CurrentBackupVersion = 1
 //	remote event id and last SEQUENCE; FK to principals ON DELETE
 //	CASCADE). New tables; CalendarOAuthClientRow, CalendarGrantRow
 //	and CalendarEventLinkRow.
-const CurrentSchemaVersion = 123
+//
+// 124 — 0124_calendar_grant_email.sql (issue #574). Adds
+//
+//	calendar_grants.account_email (the provider account's address, empty
+//	for grants stored before it was collected). CalendarGrantRow gains
+//	the one field.
+const CurrentSchemaVersion = 124
 
 // Manifest is the metadata block written to <bundle>/manifest.json. It
 // summarises the backup so operators (and the verify subcommand) can

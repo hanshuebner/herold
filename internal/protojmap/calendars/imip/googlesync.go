@@ -185,7 +185,21 @@ func (i *Intake) syncGoogle(ctx context.Context, pid store.PrincipalID, ev calEv
 	if ev.method == "CANCEL" {
 		return i.googleDelete(ctx, g, pid, link, token)
 	}
-	return i.googleUpsert(ctx, g, pid, link, ev, token)
+	// The grant's account address names the calendar owner on the imported
+	// event; a grant without one awaits re-consent.
+	grant, err := i.store.Meta().GetCalendarGrant(ctx, pid, provider)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false
+		}
+		i.logger.WarnContext(ctx, "imip: get calendar grant",
+			slog.String("uid", uid), slog.Any("err", err))
+		return true
+	}
+	if grant.AccountEmail == "" {
+		return false
+	}
+	return i.googleUpsert(ctx, g, pid, link, ev, token, grant.AccountEmail)
 }
 
 func (i *Intake) googleDelete(ctx context.Context, g *GoogleSync, pid store.PrincipalID, link store.CalendarEventLink, token string) bool {
@@ -206,13 +220,14 @@ func (i *Intake) googleDelete(ctx context.Context, g *GoogleSync, pid store.Prin
 	return false
 }
 
-func (i *Intake) googleUpsert(ctx context.Context, g *GoogleSync, pid store.PrincipalID, link store.CalendarEventLink, ev calEvent, token string) bool {
+func (i *Intake) googleUpsert(ctx context.Context, g *GoogleSync, pid store.PrincipalID, link store.CalendarEventLink, ev calEvent, token, ownerEmail string) bool {
 	params := plugin.CalendarUpsertEventParams{
 		AccessToken:   token,
 		CalendarID:    g.calendarID(),
 		ICalUID:       link.ICalUID,
 		Sequence:      ev.jev.Sequence,
 		ICS:           ev.ics,
+		OwnerEmail:    ownerEmail,
 		RemoteEventID: link.RemoteEventID,
 	}
 	res, err := g.Calendar.UpsertEvent(ctx, params)

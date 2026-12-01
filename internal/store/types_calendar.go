@@ -44,8 +44,12 @@ type CalendarGrant struct {
 	RefreshTokenSealed []byte
 	Status             string // CalendarGrantStatusActive | CalendarGrantStatusNeedsConsent
 	Scope              string
-	ConnectedAt        time.Time
-	UpdatedAt          time.Time
+	// AccountEmail is the provider account's address, read from the ID
+	// token at consent. Empty means the grant predates the address and
+	// needs consent again.
+	AccountEmail string
+	ConnectedAt  time.Time
+	UpdatedAt    time.Time
 }
 
 // CalendarEventLink maps an iCalendar UID to the provider's event id for

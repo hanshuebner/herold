@@ -77,6 +77,7 @@ func newEnv(t *testing.T) *env {
 	if err := st.Meta().UpsertCalendarGrant(ctx, store.CalendarGrant{
 		PrincipalID: p.ID, Provider: store.CalendarProviderGoogle,
 		RefreshTokenSealed: rt, Status: store.CalendarGrantStatusActive,
+		AccountEmail: "alice@gmail.example.test",
 	}); err != nil {
 		t.Fatal(err)
 	}

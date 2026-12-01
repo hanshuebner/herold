@@ -71,8 +71,24 @@ const (
 	// begin request carried no return_url.
 	calendarGrantLanding = "/#/settings"
 	// defaultGoogleCalendarScope is the scope stored when the admin omits one.
-	defaultGoogleCalendarScope = "https://www.googleapis.com/auth/calendar.events"
+	defaultGoogleCalendarScope = "openid email https://www.googleapis.com/auth/calendar.events"
 )
+
+// consentScope returns the scope string of the authorize request: the client
+// row's stored scopes plus "openid" and "email", deduplicated, in first-seen
+// order. The ID token those two scopes yield carries the account address the
+// grant stores.
+func consentScope(stored string) string {
+	seen := map[string]bool{}
+	var out []string
+	for _, sc := range append(strings.Fields(stored), "openid", "email") {
+		if !seen[sc] {
+			seen[sc] = true
+			out = append(out, sc)
+		}
+	}
+	return strings.Join(out, " ")
+}
 
 type calendarGrantState struct {
 	pid       store.PrincipalID
@@ -333,7 +349,13 @@ func (s *Server) handleListCalendarGrants(w http.ResponseWriter, r *http.Request
 	}
 	out := make([]calendarGrantDTO, 0, len(rows))
 	for _, g := range rows {
-		out = append(out, calendarGrantDTO{Provider: g.Provider, Status: g.Status, ConnectedAt: g.ConnectedAt})
+		status := g.Status
+		if g.AccountEmail == "" {
+			// A grant stored before the account address was collected cannot
+			// import events; it needs consent again.
+			status = store.CalendarGrantStatusNeedsConsent
+		}
+		out = append(out, calendarGrantDTO{Provider: g.Provider, Status: status, ConnectedAt: g.ConnectedAt})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -417,7 +439,7 @@ func (s *Server) handleBeginCalendarGrant(w http.ResponseWriter, r *http.Request
 	q.Set("client_id", client.ClientID)
 	q.Set("response_type", "code")
 	q.Set("redirect_uri", s.ownOrigin(r)+calendarGrantCallbackPath)
-	q.Set("scope", client.Scope)
+	q.Set("scope", consentScope(client.Scope))
 	q.Set("state", stateTok)
 	q.Set("code_challenge", challenge)
 	q.Set("code_challenge_method", "S256")
@@ -485,6 +507,14 @@ func (s *Server) handleCalendarGrantCallback(w http.ResponseWriter, r *http.Requ
 		redirect("no_refresh_token")
 		return
 	}
+	email, err := calendargrant.EmailFromIDToken(tr.IDToken)
+	if err != nil {
+		s.loggerFrom(r.Context()).Warn("protoadmin.calendar_grant.no_account_email",
+			"activity", observe.ActivityAudit, "principal_id", uint64(st.pid), "err", err)
+		s.appendAudit(r.Context(), "calendar.grant.create", subject, store.OutcomeFailure, "token response carries no account email", nil)
+		redirect("no_account_email")
+		return
+	}
 	sealed, err := svc.SealSecret(tr.RefreshToken)
 	if err != nil {
 		redirect("failed")
@@ -497,6 +527,7 @@ func (s *Server) handleCalendarGrantCallback(w http.ResponseWriter, r *http.Requ
 	if err := s.store.Meta().UpsertCalendarGrant(r.Context(), store.CalendarGrant{
 		PrincipalID: st.pid, Provider: store.CalendarProviderGoogle,
 		RefreshTokenSealed: sealed, Status: store.CalendarGrantStatusActive, Scope: scope,
+		AccountEmail: email,
 	}); err != nil {
 		s.loggerFrom(r.Context()).Error("protoadmin.calendar_grant.persist_failed",
 			"activity", observe.ActivityInternal, "principal_id", uint64(st.pid), "err", err)
@@ -599,6 +630,22 @@ func (s *Server) handleAddCalendarEvent(w http.ResponseWriter, r *http.Request) 
 		writeProblem(w, r, http.StatusBadRequest, "validation_failed", "email_id and part_id are required", "")
 		return
 	}
+	// The grant's account address names the calendar owner on the imported
+	// event; a grant without one awaits re-consent.
+	grant, gerr := s.store.Meta().GetCalendarGrant(r.Context(), pid, provider)
+	if gerr != nil {
+		if errors.Is(gerr, store.ErrNotFound) {
+			s.needsConsent(w, r, "")
+			return
+		}
+		s.writeStoreError(w, r, gerr)
+		return
+	}
+	if grant.AccountEmail == "" {
+		s.needsConsent(w, r, "")
+		return
+	}
+
 	ics, ok := s.loadInvitationPart(w, r, pid, store.MessageID(msgID), partIdx)
 	if !ok {
 		return
@@ -639,7 +686,8 @@ func (s *Server) handleAddCalendarEvent(w http.ResponseWriter, r *http.Request) 
 	}
 	params := plugin.CalendarUpsertEventParams{
 		AccessToken: token, CalendarID: calendarID, ICalUID: ev.UID,
-		Sequence: ev.Sequence, ICS: ics, RemoteEventID: link.RemoteEventID,
+		Sequence: ev.Sequence, ICS: ics, OwnerEmail: grant.AccountEmail,
+		RemoteEventID: link.RemoteEventID,
 	}
 	res, err := cal.UpsertEvent(r.Context(), params)
 	if errors.Is(err, plugin.ErrCalendarNotFound) && params.RemoteEventID != "" {

@@ -92,7 +92,7 @@ func (m *metadata) DeleteCalendarOAuthClient(ctx context.Context, provider strin
 }
 
 const calendarGrantCols = `principal_id, provider, refresh_token_sealed, status,
-	scope, connected_at_us, updated_at_us`
+	scope, account_email, connected_at_us, updated_at_us`
 
 func scanCalendarGrant(row rowLike) (store.CalendarGrant, error) {
 	var (
@@ -101,7 +101,7 @@ func scanCalendarGrant(row rowLike) (store.CalendarGrant, error) {
 		connectedUs, updatedUs int64
 	)
 	if err := row.Scan(&pid, &g.Provider, &g.RefreshTokenSealed, &g.Status,
-		&g.Scope, &connectedUs, &updatedUs); err != nil {
+		&g.Scope, &g.AccountEmail, &connectedUs, &updatedUs); err != nil {
 		return store.CalendarGrant{}, mapErr(err)
 	}
 	g.PrincipalID = store.PrincipalID(pid)
@@ -128,16 +128,17 @@ func (m *metadata) UpsertCalendarGrant(ctx context.Context, g store.CalendarGran
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO calendar_grants
 			  (principal_id, provider, refresh_token_sealed, status, scope,
-			   connected_at_us, updated_at_us)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
+			   account_email, connected_at_us, updated_at_us)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (principal_id, provider) DO UPDATE SET
 			  refresh_token_sealed = excluded.refresh_token_sealed,
 			  status = excluded.status,
 			  scope = excluded.scope,
+			  account_email = excluded.account_email,
 			  connected_at_us = excluded.connected_at_us,
 			  updated_at_us = excluded.updated_at_us`,
 			int64(g.PrincipalID), g.Provider, sealedBytes(g.RefreshTokenSealed),
-			g.Status, g.Scope, nowUs, nowUs)
+			g.Status, g.Scope, g.AccountEmail, nowUs, nowUs)
 		return mapErr(err)
 	})
 }

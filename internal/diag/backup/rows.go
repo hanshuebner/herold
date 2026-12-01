@@ -1550,6 +1550,7 @@ type CalendarGrantRow struct {
 	RefreshTokenSealed []byte `json:"refresh_token_sealed"`
 	Status             string `json:"status"`
 	Scope              string `json:"scope"`
+	AccountEmail       string `json:"account_email"`
 	ConnectedAtUs      int64  `json:"connected_at_us"`
 	UpdatedAtUs        int64  `json:"updated_at_us"`
 }

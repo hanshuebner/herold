@@ -828,10 +828,10 @@ func seedFidelityRows(t *testing.T, db *sql.DB) {
 		"https://auth.example.test/t", "https://auth.example.test/r",
 		"https://www.googleapis.com/auth/calendar.events", int64(1000000), int64(2000000))
 	exec(`INSERT INTO calendar_grants (principal_id, provider, refresh_token_sealed,
-	        status, scope, connected_at_us, updated_at_us)
-	      VALUES (?, ?, ?, ?, ?, ?, ?)`,
+	        status, scope, account_email, connected_at_us, updated_at_us)
+	      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		1, "google", binaryBlob, "needs-consent",
-		"https://www.googleapis.com/auth/calendar.events", int64(3000000), int64(4000000))
+		"https://www.googleapis.com/auth/calendar.events", "alice@gmail.example.test", int64(3000000), int64(4000000))
 	exec(`INSERT INTO calendar_event_links (principal_id, provider, ical_uid,
 	        remote_event_id, sequence, updated_at_us)
 	      VALUES (?, ?, ?, ?, ?, ?)`,

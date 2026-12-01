@@ -178,6 +178,7 @@ func (e *gsyncEnv) seedLink(t *testing.T, seq int, summary string) string {
 	if err != nil {
 		t.Fatalf("seed upsert: %v", err)
 	}
+	e.seedGrant(t, e.fake.AccountEmail())
 	if err := e.store.Meta().UpsertCalendarEventLink(context.Background(), store.CalendarEventLink{
 		PrincipalID: e.pid, Provider: store.CalendarProviderGoogle, ICalUID: gsyncSeedUID,
 		RemoteEventID: res.RemoteEventID, Sequence: seq,
@@ -185,6 +186,37 @@ func (e *gsyncEnv) seedLink(t *testing.T, seq int, summary string) string {
 		t.Fatalf("seed link: %v", err)
 	}
 	return res.RemoteEventID
+}
+
+// seedGrant stores the principal's Google grant with the given account
+// address; the worker reads the address from it.
+func (e *gsyncEnv) seedGrant(t *testing.T, email string) {
+	t.Helper()
+	if err := e.store.Meta().UpsertCalendarGrant(context.Background(), store.CalendarGrant{
+		PrincipalID: e.pid, Provider: store.CalendarProviderGoogle,
+		RefreshTokenSealed: []byte("sealed"), Status: store.CalendarGrantStatusActive,
+		AccountEmail: email,
+	}); err != nil {
+		t.Fatalf("seed grant: %v", err)
+	}
+}
+
+// remoteAttendees lists the attendee addresses of the fake's only event.
+func (e *gsyncEnv) remoteAttendees(t *testing.T) []string {
+	t.Helper()
+	evs := e.fake.Events()
+	if len(evs) != 1 {
+		t.Fatalf("fake holds %d events, want 1", len(evs))
+	}
+	var out []string
+	atts, _ := evs[0].Body["attendees"].([]any)
+	for _, a := range atts {
+		m, _ := a.(map[string]any)
+		if em, _ := m["email"].(string); em != "" {
+			out = append(out, em)
+		}
+	}
+	return out
 }
 
 func (e *gsyncEnv) link(t *testing.T) (store.CalendarEventLink, error) {
@@ -381,6 +413,49 @@ func TestGoogleSync_TransientFailureIsRetried(t *testing.T) {
 		runIntakeOnce(t, e.fixture)
 		if _, n := e.tokens.counts(); n != reqs {
 			t.Fatalf("token requested again after a successful retry")
+		}
+	})
+}
+
+// TestGoogleSync_UpdateCarriesGrantAccountEmail: the update reaches the
+// calendar plugin with the grant's account address, so the Google event keeps
+// the account as an attendee.
+func TestGoogleSync_UpdateCarriesGrantAccountEmail(t *testing.T) {
+	runGsyncBackends(t, func(t *testing.T, e *gsyncEnv) {
+		e.seedLink(t, 0, "Original")
+		deliverIMIP(t, e.fixture, []byte(gsyncICS("REQUEST", 1, "Rescheduled")))
+		runIntakeOnce(t, e.fixture)
+
+		if got := e.remoteSummaries(); len(got) != 1 || got[0] != "Rescheduled" {
+			t.Fatalf("remote summaries = %q", got)
+		}
+		found := false
+		for _, a := range e.remoteAttendees(t) {
+			if a == e.fake.AccountEmail() {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("attendees = %q, want the account %q", e.remoteAttendees(t), e.fake.AccountEmail())
+		}
+	})
+}
+
+// TestGoogleSync_GrantWithoutAccountEmailSkipsUpdate: a grant stored before
+// the account address was collected awaits re-consent; the worker makes no
+// Google call for it.
+func TestGoogleSync_GrantWithoutAccountEmailSkipsUpdate(t *testing.T) {
+	runGsyncBackends(t, func(t *testing.T, e *gsyncEnv) {
+		e.seedLink(t, 0, "Original")
+		e.seedGrant(t, "")
+		deliverIMIP(t, e.fixture, []byte(gsyncICS("REQUEST", 1, "Rescheduled")))
+		runIntakeOnce(t, e.fixture)
+
+		if got := e.remoteSummaries(); len(got) != 1 || got[0] != "Original" {
+			t.Fatalf("remote summaries = %q, want the event untouched", got)
+		}
+		if l, err := e.link(t); err != nil || l.Sequence != 0 {
+			t.Fatalf("link = %+v err=%v, want sequence 0", l, err)
 		}
 	})
 }
