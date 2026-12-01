@@ -42,12 +42,16 @@ var (
 // CalendarUpsertEventParams is the payload of calendar.upsert_event. ICS is
 // the full VCALENDAR text of the event. A non-empty RemoteEventID asks for an
 // update of that remote event; empty asks for a create keyed by ICalUID.
+// OwnerEmail is the address of the account that owns the remote calendar; the
+// plugin adds it to the event as an attendee when the event names it neither
+// as organizer nor as attendee.
 type CalendarUpsertEventParams struct {
 	AccessToken   string `json:"access_token"`
 	CalendarID    string `json:"calendar_id"`
 	ICalUID       string `json:"ical_uid"`
 	Sequence      int    `json:"sequence"`
 	ICS           string `json:"ics"`
+	OwnerEmail    string `json:"owner_email,omitempty"`
 	RemoteEventID string `json:"remote_event_id,omitempty"`
 }
 
