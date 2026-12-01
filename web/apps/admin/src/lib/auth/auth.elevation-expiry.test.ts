@@ -7,7 +7,7 @@
  * for the next API call to return 403 step_up_required.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 
 // Mock the router before dynamic imports so auth.svelte.ts does not try to
 // access window.location.hash or history.replaceState in happy-dom.
@@ -83,6 +83,14 @@ function makeBootstrapFetch(elevationExpiresAt: string) {
 // -----------------------------------------------------------------------
 
 describe('Admin auth elevation-expiry timer (re #106)', () => {
+  // The first import transforms auth.svelte and its dependency tree; on a
+  // loaded CI runner that alone approaches the 5 s per-test budget. Warm
+  // the transform cache here, under its own timeout, so each test's
+  // loadAuth() re-executes an already-transformed module.
+  beforeAll(async () => {
+    await import('./auth.svelte');
+  }, 60_000);
+
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T12:00:00Z'));
