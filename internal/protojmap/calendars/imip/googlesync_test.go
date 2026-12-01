@@ -1,9 +1,11 @@
 package imip_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -149,7 +151,7 @@ func gsyncICS(method string, seq int, summary string) string {
 
 // runGsyncBackends runs fn on every backend with a fake Google, the real
 // plugin and a worker with auto-sync enabled.
-func runGsyncBackends(t *testing.T, fn func(t *testing.T, e *gsyncEnv)) {
+func runGsyncBackends(t *testing.T, fn func(t *testing.T, e *gsyncEnv), tune ...func(*imip.Options)) {
 	for _, b := range gsyncBackends() {
 		t.Run(b.name, func(t *testing.T) {
 			fake := fakegcal.New(t, fakegcal.Options{})
@@ -161,6 +163,9 @@ func runGsyncBackends(t *testing.T, fn func(t *testing.T, e *gsyncEnv)) {
 				*o = imip.WithGoogleSync(*o, imip.GoogleSync{
 					Tokens: tokens, Calendar: cal, Provider: store.CalendarProviderGoogle,
 				})
+				for _, tn := range tune {
+					tn(o)
+				}
 			})
 			fn(t, &gsyncEnv{fixture: f, fake: fake, cal: cal, tokens: tokens})
 		})
@@ -458,4 +463,93 @@ func TestGoogleSync_GrantWithoutAccountEmailSkipsUpdate(t *testing.T) {
 			t.Fatalf("link = %+v err=%v, want sequence 0", l, err)
 		}
 	})
+}
+
+// lockedBuffer is a bytes.Buffer safe for the worker goroutine and the test.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// refusalCase injects one 403 with a reason into the fake and expects the
+// worker to log and audit it.
+type refusalCase struct {
+	name       string
+	reason     string
+	action     string
+	wantStatus string // grant status afterwards
+	wantNeeds  int    // MarkNeedsConsent calls
+}
+
+func TestGoogleSync_RefusalIsLoggedAndAuditedWithEmail(t *testing.T) {
+	for _, tc := range []refusalCase{
+		{"unauthorized", "authError", "calendar.grant.needs_consent", store.CalendarGrantStatusActive, 1},
+		{"invalid", "forbiddenForNonOrganizer", "calendar.event.refused", store.CalendarGrantStatusActive, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := &lockedBuffer{}
+			runGsyncBackends(t, func(t *testing.T, e *gsyncEnv) {
+				e.seedLink(t, 0, "Original")
+				resp, err := http.Post(e.fake.BaseURL()+"/_inject", "application/json",
+					strings.NewReader(`{"status":403,"count":1,"reason":"`+tc.reason+`"}`))
+				if err != nil {
+					t.Fatalf("inject: %v", err)
+				}
+				resp.Body.Close()
+				deliverIMIP(t, e.fixture, []byte(gsyncICS("REQUEST", 1, "Rescheduled")))
+				runIntakeOnce(t, e.fixture)
+
+				out := logs.String()
+				var line string
+				for _, l := range strings.Split(out, "\n") {
+					if strings.Contains(l, "imip: google sync") && strings.Contains(l, "status 403") {
+						line = l
+					}
+				}
+				if line == "" {
+					t.Fatalf("no refusal logged; log:\n%s", out)
+				}
+				for _, want := range []string{"status 403", tc.reason, "injected failure", e.fake.AccountEmail()} {
+					if !strings.Contains(line, want) {
+						t.Errorf("log line lacks %q: %s", want, line)
+					}
+				}
+				if n, _ := e.tokens.counts(); n != tc.wantNeeds {
+					t.Errorf("MarkNeedsConsent called %d times, want %d", n, tc.wantNeeds)
+				}
+				g, err := e.store.Meta().GetCalendarGrant(context.Background(), e.pid, store.CalendarProviderGoogle)
+				if err != nil || g.Status != tc.wantStatus {
+					t.Errorf("grant = %+v err=%v, want status %s", g, err, tc.wantStatus)
+				}
+				entries, err := e.store.Meta().ListAuditLog(context.Background(), store.AuditLogFilter{Action: tc.action})
+				if err != nil || len(entries) != 1 {
+					t.Fatalf("audit %s: %v entries=%d", tc.action, err, len(entries))
+				}
+				en := entries[0]
+				if !strings.Contains(en.Message, e.fake.AccountEmail()) || en.Metadata["email"] != e.fake.AccountEmail() ||
+					!strings.Contains(en.Metadata["detail"], "status 403") || !strings.Contains(en.Metadata["detail"], tc.reason) ||
+					en.Subject != fmt.Sprintf("principal:%d", e.pid) || en.Outcome != store.OutcomeFailure {
+					t.Errorf("audit entry = %+v", en)
+				}
+				l, err := e.link(t)
+				if err != nil || l.Sequence != 0 {
+					t.Errorf("link = %+v err=%v, want it kept at sequence 0", l, err)
+				}
+			}, func(o *imip.Options) {
+				o.Logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			})
+		})
+	}
 }

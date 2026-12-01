@@ -252,13 +252,19 @@ func (i *Intake) googleUpsert(ctx context.Context, g *GoogleSync, pid store.Prin
 // googleFailure classifies a plugin error: unauthorized marks the grant as
 // needing consent (the link stays), transient asks for a retry, anything
 // else is logged and dropped because repeating the request cannot succeed.
+// Refusals are logged with the calendar service's status, reason and message
+// (carried in err) and audited with the grant's account email.
 func (i *Intake) googleFailure(ctx context.Context, g *GoogleSync, pid store.PrincipalID, uid string, err error) bool {
+	email := ""
+	if grant, gerr := i.store.Meta().GetCalendarGrant(ctx, pid, g.provider()); gerr == nil {
+		email = grant.AccountEmail
+	}
 	switch {
 	case errors.Is(err, plugin.ErrCalendarUnauthorized):
-		// err carries the calendar service's status, reason and message.
 		i.logger.WarnContext(ctx, "imip: google sync refused the access token, grant needs consent",
-			slog.Uint64("principal_id", uint64(pid)),
+			slog.Uint64("principal_id", uint64(pid)), slog.String("email", email),
 			slog.String("uid", uid), slog.Any("err", err))
+		i.googleAudit(ctx, pid, "calendar.grant.needs_consent", "provider refused the access token of "+email, email, err)
 		if merr := g.Tokens.MarkNeedsConsent(ctx, pid, g.provider()); merr != nil {
 			i.logger.WarnContext(ctx, "imip: mark calendar grant needs-consent",
 				slog.Any("err", merr))
@@ -270,9 +276,28 @@ func (i *Intake) googleFailure(ctx context.Context, g *GoogleSync, pid store.Pri
 		return true
 	default:
 		i.logger.WarnContext(ctx, "imip: google sync failed",
-			slog.Uint64("principal_id", uint64(pid)),
+			slog.Uint64("principal_id", uint64(pid)), slog.String("email", email),
 			slog.String("uid", uid), slog.Any("err", err))
+		i.googleAudit(ctx, pid, "calendar.event.refused", "the calendar service refused the event for "+email, email, err)
 		return false
+	}
+}
+
+// googleAudit appends an audit entry for a refused Google sync. The metadata
+// names the account email and carries the service's error text.
+func (i *Intake) googleAudit(ctx context.Context, pid store.PrincipalID, action, message, email string, err error) {
+	aerr := i.store.Meta().AppendAuditLog(ctx, store.AuditLogEntry{
+		At:        i.clock.Now(),
+		ActorKind: store.ActorSystem,
+		ActorID:   "system",
+		Action:    action,
+		Subject:   fmt.Sprintf("principal:%d", pid),
+		Outcome:   store.OutcomeFailure,
+		Message:   message,
+		Metadata:  map[string]string{"provider": store.CalendarProviderGoogle, "email": email, "detail": err.Error(), "source": "imip"},
+	})
+	if aerr != nil {
+		i.logger.WarnContext(ctx, "imip: append audit log", slog.Any("err", aerr))
 	}
 }
 
