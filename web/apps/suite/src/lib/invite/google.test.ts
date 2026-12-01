@@ -18,7 +18,7 @@ vi.mock('../api/client', () => ({
 }));
 vi.mock('../auth/auth.svelte', () => ({ auth: { principalId: '7' } }));
 
-import { addToGoogle, connectGoogle, loadGoogleGrantState, NeedsConsentError, NotConfiguredError } from './google';
+import { rsvpToGoogle, connectGoogle, loadGoogleGrantState, NeedsConsentError, NotConfiguredError } from './google';
 
 describe('google target client', () => {
   beforeEach(() => {
@@ -43,15 +43,31 @@ describe('google target client', () => {
     expect(await loadGoogleGrantState()).toBe('unavailable');
   });
 
-  it('posts the part to the events endpoint and maps 409 to NeedsConsentError', async () => {
-    post.mockResolvedValue({ remote_event_id: 'g1' });
-    expect(await addToGoogle('e1', '2')).toBe('g1');
-    expect(post).toHaveBeenCalledWith('/api/v1/principals/7/calendar-grants/google/events', {
-      email_id: 'e1',
-      part_id: '2',
-    });
+  it.each(['accepted', 'tentative', 'declined'] as const)(
+    'posts the part with response_status %s',
+    async (status) => {
+      post.mockResolvedValue({ remote_event_id: 'g1' });
+      expect(await rsvpToGoogle('e1', '2', status)).toBe('g1');
+      expect(post).toHaveBeenCalledWith('/api/v1/principals/7/calendar-grants/google/events', {
+        email_id: 'e1',
+        part_id: '2',
+        response_status: status,
+      });
+    },
+  );
+
+  it('accepts an empty result for a decline', async () => {
+    post.mockResolvedValue({});
+    expect(await rsvpToGoogle('e1', '2', 'declined')).toBe('');
+  });
+
+  it('maps 409 to NeedsConsentError, 503 to NotConfiguredError, others pass through', async () => {
     post.mockRejectedValue(new ApiError(409, 'needs_consent'));
-    await expect(addToGoogle('e1', '2')).rejects.toBeInstanceOf(NeedsConsentError);
+    await expect(rsvpToGoogle('e1', '2', 'accepted')).rejects.toBeInstanceOf(NeedsConsentError);
+    post.mockRejectedValue(new ApiError(503, 'calendar_not_configured'));
+    await expect(rsvpToGoogle('e1', '2', 'accepted')).rejects.toBeInstanceOf(NotConfiguredError);
+    post.mockRejectedValue(new ApiError(422, 'Google says no'));
+    await expect(rsvpToGoogle('e1', '2', 'accepted')).rejects.toThrow('Google says no');
   });
 
   it('maps a 503 from begin to NotConfiguredError', async () => {

@@ -4,7 +4,8 @@
    *
    * The card reflects the calendar entry the server's imip worker already
    * created for this UID, offers "Add to calendar" when it is missing, and
-   * sends the REPLY from separate Accept / Tentative / Decline buttons.
+   * sends the REPLY from separate Accept / Tentative / Decline buttons; with an
+   * active Google grant the same buttons carry the answer to Google Calendar.
    * "Add to calendar" renders one button per available `CalendarTarget`;
    * the herold target is the only one wired today.
    */
@@ -32,7 +33,8 @@
   import { buildReplyMessage, sendReply, type ReplyPartstat } from './reply';
 
   import {
-    addToGoogle,
+    rsvpToGoogle,
+    type GoogleResponseStatus,
     connectGoogle,
     loadGoogleGrantState,
     NeedsConsentError,
@@ -76,8 +78,7 @@
   let showAttendees = $state(false);
 
   let googleState = $state<GoogleGrantState>('unknown');
-  let googleAdding = $state(false);
-  let googleAdded = $state(false);
+  let googleSynced = $state<GoogleResponseStatus | null>(null);
   let connecting = $state(false);
 
   // The Google target follows the server-side grant; the grants endpoint
@@ -107,13 +108,23 @@
     });
   });
 
-  async function onAddGoogle(): Promise<void> {
-    if (!partId) return;
-    googleAdding = true;
-    errorText = null;
+  const googleStatus: Record<ReplyPartstat, GoogleResponseStatus> = {
+    ACCEPTED: 'accepted',
+    TENTATIVE: 'tentative',
+    DECLINED: 'declined',
+  };
+
+  /**
+   * Carries a sent RSVP to the connected Google calendar. The REPLY is already
+   * out, so a failure shows Google's message and leaves the RSVP state alone.
+   */
+  async function syncGoogle(partstat: ReplyPartstat): Promise<void> {
+    if (googleState !== 'active' || !partId) return;
+    googleSynced = null;
     try {
-      await addToGoogle(email.id, partId);
-      googleAdded = true;
+      const status = googleStatus[partstat];
+      await rsvpToGoogle(email.id, partId, status);
+      googleSynced = status;
     } catch (err) {
       if (err instanceof NeedsConsentError) {
         googleState = 'needs-consent';
@@ -122,8 +133,6 @@
       } else {
         errorText = t('invite.error.google', { reason: errMessage(err) });
       }
-    } finally {
-      googleAdding = false;
     }
   }
 
@@ -291,6 +300,7 @@
         invite.organizer.email,
       );
       responded = partstat;
+      await syncGoogle(partstat);
       if (entry) {
         try {
           await recordOwnPartstat(entry, new Set([who.email, ...selfEmails]), partstat);
@@ -440,32 +450,16 @@
         {/if}
       {/each}
     {/if}
-    {#if showAdd && !cancelled}
-      {#if googleAdded}
-        <span class="on-calendar" role="status" data-testid="invite-google-added">
-          {t('invite.action.googleAdded')}
-        </span>
-      {:else if googleState === 'active' && partId}
-        <Button
-          variant="secondary"
-          compact
-          disabled={googleAdding}
-          testid="invite-add-google"
-          onclick={() => void onAddGoogle()}
-        >
-          {googleAdding ? t('invite.action.adding') : t('invite.action.addGoogle')}
-        </Button>
-      {:else if googleState === 'needs-consent' && partId}
-        <Button
-          variant="secondary"
-          compact
-          disabled={connecting}
-          testid="invite-connect-google"
-          onclick={() => void onConnectGoogle()}
-        >
-          {t('invite.action.connectGoogle')}
-        </Button>
-      {/if}
+    {#if showAdd && !cancelled && googleState === 'needs-consent' && partId}
+      <Button
+        variant="secondary"
+        compact
+        disabled={connecting}
+        testid="invite-connect-google"
+        onclick={() => void onConnectGoogle()}
+      >
+        {t('invite.action.connectGoogle')}
+      </Button>
     {/if}
   </div>
 
@@ -473,6 +467,11 @@
     <p class="status" role="status">{t('invite.sending')}</p>
   {:else if responded}
     <p class="status" role="status" data-testid="invite-sent">{t(`invite.sent.${responded}`)}</p>
+  {/if}
+  {#if googleSynced}
+    <p class="status" role="status" data-testid="invite-google-synced">
+      {t(googleSynced === 'declined' ? 'invite.action.googleRemoved' : 'invite.action.googleAdded')}
+    </p>
   {/if}
   {#if errorText}
     <p class="error" role="alert" data-testid="invite-error">{errorText}</p>

@@ -46,20 +46,32 @@ export async function loadGoogleGrantState(): Promise<GoogleGrantState> {
   }
 }
 
-/** Thrown by addToGoogle when the grant needs re-consent (409 needs_consent). */
+/** Thrown by rsvpToGoogle when the grant needs re-consent (409 needs_consent). */
 export class NeedsConsentError extends Error {}
 
-/** Thrown by addToGoogle on 503 calendar_not_configured: the target is not usable. */
+/** Thrown by rsvpToGoogle on 503 calendar_not_configured: the target is not usable. */
 export class NotConfiguredError extends Error {}
 
-/** Adds the invitation part to the user's Google calendar; returns the remote event id. */
-export async function addToGoogle(emailId: string, partId: string): Promise<string> {
+/** The owner status the server writes to the Google copy; `declined` deletes it. */
+export type GoogleResponseStatus = 'accepted' | 'tentative' | 'declined';
+
+/**
+ * Carries the user's RSVP to the Google calendar: accepted / tentative create
+ * or update the Google copy with that owner status, declined deletes a linked
+ * copy. Returns the remote event id ('' for declined).
+ */
+export async function rsvpToGoogle(
+  emailId: string,
+  partId: string,
+  responseStatus: GoogleResponseStatus,
+): Promise<string> {
   const b = base();
   if (!b) throw new Error('not signed in');
   try {
     const res = await post<{ remote_event_id?: string }>(`${b}/google/events`, {
       email_id: emailId,
       part_id: partId,
+      response_status: responseStatus,
     });
     return res?.remote_event_id ?? '';
   } catch (err) {
