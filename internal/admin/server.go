@@ -25,6 +25,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/hanshuebner/herold/internal/acme"
+	"github.com/hanshuebner/herold/internal/androidupdate"
 	"github.com/hanshuebner/herold/internal/apps"
 	"github.com/hanshuebner/herold/internal/archiveretention"
 	"github.com/hanshuebner/herold/internal/auth"
@@ -1074,6 +1075,35 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 		nil,
 	)
 
+	// Android app update distribution (re #583): off unless
+	// [android_update].releases_api_url is set. The announcer is attached
+	// once the FCM sender exists (composeAdminAndUI) and the poll loop
+	// starts on the lifecycle errgroup after that.
+	var (
+		androidPoller    *androidupdate.Poller
+		androidAnnouncer = &androidupdate.LateAnnouncer{}
+	)
+	if cfg.AndroidUpdate.Enabled() {
+		tokenRef := cfg.AndroidUpdate.TokenRef
+		var tokenFn func() (string, error)
+		if tokenRef != "" {
+			tokenFn = func() (string, error) { return sysconfig.ResolveSecretStrict(tokenRef) }
+		}
+		p, err := androidupdate.New(androidupdate.Options{
+			ReleasesURL: cfg.AndroidUpdate.ReleasesAPIURL,
+			Token:       tokenFn,
+			Dir:         filepath.Join(cfg.Server.DataDir, "android-update"),
+			Interval:    cfg.AndroidUpdate.PollInterval.AsDuration(),
+			Clock:       clk,
+			Logger:      logger.With("subsystem", "androidupdate"),
+			Announcer:   androidAnnouncer,
+		})
+		if err != nil {
+			return fmt.Errorf("admin: android update: %w", err)
+		}
+		androidPoller = p
+	}
+
 	adminServerOpts := protoadmin.Options{
 		ServerVersion: "0.1.0",
 		Health:        health,
@@ -1153,6 +1183,9 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 		AllowedInsecureOrigins: cfg.Server.Apps.AllowedInsecureOrigins,
 		UserAgent:              "herold/" + adminServerOpts.ServerVersion,
 	})
+	if androidPoller != nil {
+		adminServerOpts.AndroidUpdate = androidPoller
+	}
 	adminServerOpts.Apps = protoadmin.AppsOptions{Client: appsClient, DataKey: imapImportDataKey}
 
 	// Google Calendar grants (issue #574). The grant service shares the
@@ -1497,6 +1530,24 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 	// off the JMAP request, but the destroy-on-410 path lives in
 	// the dispatcher). Bounded by the lifecycle errgroup so
 	// shutdown drains it.
+	if androidPoller != nil {
+		if sender := bundle.srvs.fcmSender; sender != nil {
+			androidAnnouncer.Set(&androidupdate.FCMAnnouncer{
+				Store:  st,
+				Sender: sender,
+				Logger: logger.With("subsystem", "androidupdate"),
+			})
+		} else {
+			logger.Info("androidupdate: FCM transport not configured; new releases are not pushed")
+		}
+		g.Go(func() error {
+			if err := androidPoller.Run(gctx); err != nil && !errors.Is(err, context.Canceled) {
+				logger.LogAttrs(context.Background(), slog.LevelWarn, "androidupdate poller exited", slog.String("err", err.Error()))
+				return err
+			}
+			return nil
+		})
+	}
 	if disp := bundle.srvs.webpushDispatch; disp != nil {
 		dispLogger := logger.With("subsystem", "webpush")
 		enabled := cfg.Server.Push.DispatcherEnabled == nil || *cfg.Server.Push.DispatcherEnabled
@@ -2772,7 +2823,11 @@ type suiteServers struct {
 	chatSrv         *protochat.Server
 	sendSrv         *protosend.Server
 	webpushDispatch *webpush.Dispatcher
-	jmapSrv         *protojmap.Server
+	// fcmSender is the FCM sender built for the webpush dispatcher; nil
+	// when the FCM transport is unconfigured. The Android update
+	// announcer reuses it (re #583).
+	fcmSender *fcm.Sender
+	jmapSrv   *protojmap.Server
 	// emailBulkJobWorker drains whole-mailbox async bulk-mutation jobs
 	// created via Email/setByQuery (issue #149/#161, REQ-PROTO-40..48).
 	// StartServer runs it under the lifecycle errgroup alongside the
@@ -3406,6 +3461,7 @@ func composeAdminAndUI(
 		return composedHandlers{}, fmt.Errorf("admin: webpush dispatcher: %w", err)
 	}
 	bundle.srvs.webpushDispatch = pushDispatcher
+	bundle.srvs.fcmSender = fcmSender
 	jmappush.Register(jmapSrv.Registry(), st, vapidMgr, pushDispatcher, logger.With("subsystem", "jmap-push"), clk, pushEndpointGuard)
 	// CategorySettings/get + CategorySettings/set + CategorySettings/recategorise
 	// (Wave 3.13, REQ-FILT-200..231). Both cat and jobs are nil when no LLM

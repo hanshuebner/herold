@@ -57,6 +57,10 @@
 #               the calendar-google plugin and the Google Calendar OAuth
 #               client row already point at it; HEROLD_DEV_NO_GCAL_CLIENT=1
 #               omits the client row to exercise the unconfigured state)
+#           FAKEFORGEJO_URL=http://127.0.0.1:<port>/api/v1/repos/herold/herold/releases
+#               (fake Forgejo releases API, issue #583; publishes android-v99.0.0
+#               which GET /api/v1/android/update serves once [android_update]
+#               has polled it)
 #           OAUTH2_CLIENT_ID=<client_id>  (the native-client OAuth2 registration
 #               the Android app signs in with; redirect
 #               com.netzhansa.herold:/oauth2/callback)
@@ -555,6 +559,40 @@ start_fake_fcm() {
     log "fake FCM running: http=$FAKEFCM_HTTP_ADDR send_url=$FAKEFCM_SEND_URL"
 }
 
+# start_fake_forgejo DIR — build heroldfakeforgejo into DIR/bin/, start it,
+# and wait for its report file (re #583). The fake serves a Forgejo
+# releases list with one android-v99.0.0 release (APK + .sha256) behind a
+# read token; the herold instance's [android_update] section points at it.
+# Sets these globals for the caller:
+#   FAKEFORGEJO_PID  FAKEFORGEJO_URL (the releases list endpoint)
+FAKEFORGEJO_PID=""
+FAKEFORGEJO_URL=""
+FAKEFORGEJO_TOKEN="dev-forgejo-read-token"
+
+start_fake_forgejo() {
+    local dir="$1"
+    local bin="$dir/bin/heroldfakeforgejo"
+    mkdir -p "$dir/bin"
+
+    log "building heroldfakeforgejo"
+    ( cd "$REPO_ROOT" && go build -o "$bin" ./cmd/heroldfakeforgejo ) \
+        >"$dir/logs/build-fakeforgejo.log" 2>&1 \
+        || { cat "$dir/logs/build-fakeforgejo.log" >&2; die "go build ./cmd/heroldfakeforgejo failed"; }
+
+    local report="$dir/fakeforgejo.report"
+    log "starting heroldfakeforgejo"
+    "$bin" --version 99.0.0 --token "$FAKEFORGEJO_TOKEN" --report-file "$report" \
+        >>"$dir/logs/fakeforgejo.log" 2>&1 &
+    FAKEFORGEJO_PID=$!
+
+    if ! wait_for_file "$report" 10; then
+        kill "$FAKEFORGEJO_PID" 2>/dev/null || true
+        die "fake Forgejo did not write report within 10s; see $dir/logs/fakeforgejo.log"
+    fi
+    FAKEFORGEJO_URL=$(read_report_key "$report" releases_url)
+    log "fake Forgejo running: releases=$FAKEFORGEJO_URL (android-v99.0.0)"
+}
+
 # start_fake_unsubscribe DIR — build heroldfakeunsubscribe into
 # DIR/bin/, start it, and wait for its report file. Sets these globals
 # for the caller:
@@ -1049,6 +1087,23 @@ allowed_ports = [$fakefcm_port, $unifiedpush_port]
 EOF
     log "appended [server.push] (fake FCM, UnifiedPush distributor port $unifiedpush_port) to system.toml"
 
+    # Fake Forgejo releases API (re #583): started unconditionally so
+    # every dev instance serves an android-v99.0.0 build through
+    # GET /api/v1/android/update (an emulator acceptance test sees the
+    # update bar for it). The token is read through the same secret-file
+    # reference production uses.
+    start_fake_forgejo "$dir"
+    printf '%s\n' "$FAKEFORGEJO_TOKEN" > "$dir/data/fakeforgejo-token"
+    chmod 600 "$dir/data/fakeforgejo-token"
+    cat >> "$dir/system.toml" <<EOF
+
+[android_update]
+releases_api_url = "$FAKEFORGEJO_URL"
+token_ref = "file:$dir/data/fakeforgejo-token"
+poll_interval = "1m"
+EOF
+    log "appended [android_update] (fake Forgejo, android-v99.0.0) to system.toml"
+
     # Fake RFC 8058 one-click unsubscribe origin (re #412): started
     # unconditionally, before bootstrap, so system.toml already
     # allowlists its port and trusts its certificate when the server
@@ -1283,7 +1338,9 @@ FAKEOIDC_PID=${FAKEOIDC_PID:-}
 FAKEAPP_PID=${FAKEAPP_PID:-}
 FAKE_APP_ORIGIN=${FAKE_APP_ORIGIN:-}
 FAKEGCAL_PID=${FAKEGCAL_PID:-}
+FAKEFORGEJO_PID=${FAKEFORGEJO_PID:-}
 FAKEGCAL_URL=${FAKEGCAL_URL:-}
+FAKEFORGEJO_URL=${FAKEFORGEJO_URL:-}
 STATE_DIR=$dir
 BACKEND_URL=$backend_url
 ADMIN_URL=$admin_url
@@ -1343,6 +1400,10 @@ EOF
     # calendar, DELETE clears them; the Google Calendar OAuth client row
     # and the calendar-google plugin already point at it.
     echo "FAKEGCAL_URL=$FAKEGCAL_URL"
+    # Fake Forgejo releases API (issue #583): FAKEFORGEJO_URL is the releases
+    # list endpoint [android_update] polls; it publishes android-v99.0.0
+    # (versionCode 990000), served by herold at GET /api/v1/android/update.
+    echo "FAKEFORGEJO_URL=$FAKEFORGEJO_URL"
     # issue #443: which [external_images] mode this instance is
     # actually running -- "internalize" unless --external-images-
     # passthrough was given. bob@$SEED_DOMAIN's INBOX carries one
@@ -1362,6 +1423,7 @@ EOF
         [ -n "${FAKEOIDC_PID:-}" ] && disown_pids="$disown_pids $FAKEOIDC_PID"
         [ -n "${FAKEAPP_PID:-}" ] && disown_pids="$disown_pids $FAKEAPP_PID"
         [ -n "${FAKEGCAL_PID:-}" ] && disown_pids="$disown_pids $FAKEGCAL_PID"
+        [ -n "${FAKEFORGEJO_PID:-}" ] && disown_pids="$disown_pids $FAKEFORGEJO_PID"
         # shellcheck disable=SC2086
         disown $disown_pids 2>/dev/null || true
         exit 0
@@ -1369,7 +1431,7 @@ EOF
 
     # Foreground mode: register cleanup, then block.
     # Capture fake PIDs into local vars so the cleanup closure sees them.
-    local _fakeidp_pid="${FAKEIDP_PID:-}" _fakesmtp_pid="${FAKESMTP_PID:-}" _fakefcm_pid="${FAKEFCM_PID:-}" _fakeunsubscribe_pid="${FAKEUNSUBSCRIBE_PID:-}" _fakeoidc_pid="${FAKEOIDC_PID:-}" _fakeapp_pid="${FAKEAPP_PID:-}" _fakegcal_pid="${FAKEGCAL_PID:-}"
+    local _fakeidp_pid="${FAKEIDP_PID:-}" _fakesmtp_pid="${FAKESMTP_PID:-}" _fakefcm_pid="${FAKEFCM_PID:-}" _fakeunsubscribe_pid="${FAKEUNSUBSCRIBE_PID:-}" _fakeoidc_pid="${FAKEOIDC_PID:-}" _fakeapp_pid="${FAKEAPP_PID:-}" _fakegcal_pid="${FAKEGCAL_PID:-}" _fakeforgejo_pid="${FAKEFORGEJO_PID:-}"
     cleanup() {
         log "tearing down instance $id"
         kill_tree "$vite_pid" TERM
@@ -1381,6 +1443,7 @@ EOF
         [ -n "$_fakeoidc_pid" ] && kill_tree "$_fakeoidc_pid" TERM
         [ -n "$_fakeapp_pid" ] && kill_tree "$_fakeapp_pid" TERM
         [ -n "$_fakegcal_pid" ] && kill_tree "$_fakegcal_pid" TERM
+        [ -n "$_fakeforgejo_pid" ] && kill_tree "$_fakeforgejo_pid" TERM
         sleep 1
         kill_tree "$vite_pid" KILL
         kill_tree "$herold_pid" KILL
@@ -1391,6 +1454,7 @@ EOF
         [ -n "$_fakeoidc_pid" ] && kill_tree "$_fakeoidc_pid" KILL
         [ -n "$_fakeapp_pid" ] && kill_tree "$_fakeapp_pid" KILL
         [ -n "$_fakegcal_pid" ] && kill_tree "$_fakegcal_pid" KILL
+        [ -n "$_fakeforgejo_pid" ] && kill_tree "$_fakeforgejo_pid" KILL
         rm -rf "$dir"
     }
     trap cleanup EXIT INT TERM
@@ -1406,6 +1470,7 @@ EOF
     [ -n "$_fakeoidc_pid" ] && wait_pids="$wait_pids $_fakeoidc_pid"
     [ -n "$_fakeapp_pid" ] && wait_pids="$wait_pids $_fakeapp_pid"
     [ -n "$_fakegcal_pid" ] && wait_pids="$wait_pids $_fakegcal_pid"
+    [ -n "$_fakeforgejo_pid" ] && wait_pids="$wait_pids $_fakeforgejo_pid"
     # shellcheck disable=SC2086
     wait $wait_pids
 }
@@ -1445,6 +1510,7 @@ cmd_stop() {
     [ -n "${FAKEOIDC_PID:-}" ] && kill_tree "$FAKEOIDC_PID" TERM
     [ -n "${FAKEAPP_PID:-}" ] && kill_tree "$FAKEAPP_PID" TERM
     [ -n "${FAKEGCAL_PID:-}" ] && kill_tree "$FAKEGCAL_PID" TERM
+    [ -n "${FAKEFORGEJO_PID:-}" ] && kill_tree "$FAKEFORGEJO_PID" TERM
     local deadline=$(( $(date +%s) + 5 ))
     while [ "$(date +%s)" -lt "$deadline" ]; do
         local all_dead=1
@@ -1457,6 +1523,7 @@ cmd_stop() {
         [ -n "${FAKEOIDC_PID:-}" ] && kill -0 "$FAKEOIDC_PID" 2>/dev/null && all_dead=0
         [ -n "${FAKEAPP_PID:-}" ] && kill -0 "$FAKEAPP_PID" 2>/dev/null && all_dead=0
         [ -n "${FAKEGCAL_PID:-}" ] && kill -0 "$FAKEGCAL_PID" 2>/dev/null && all_dead=0
+        [ -n "${FAKEFORGEJO_PID:-}" ] && kill -0 "$FAKEFORGEJO_PID" 2>/dev/null && all_dead=0
         [ "$all_dead" = "1" ] && break
         sleep 0.2
     done
@@ -1469,6 +1536,7 @@ cmd_stop() {
     [ -n "${FAKEOIDC_PID:-}" ] && kill_tree "$FAKEOIDC_PID" KILL
     [ -n "${FAKEAPP_PID:-}" ] && kill_tree "$FAKEAPP_PID" KILL
     [ -n "${FAKEGCAL_PID:-}" ] && kill_tree "$FAKEGCAL_PID" KILL
+    [ -n "${FAKEFORGEJO_PID:-}" ] && kill_tree "$FAKEFORGEJO_PID" KILL
     rm -rf "$dir"
 }
 

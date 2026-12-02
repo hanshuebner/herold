@@ -413,6 +413,11 @@ type Options struct {
 	// not_implemented.
 	BugReportsDir string
 
+	// AndroidUpdate backs GET /api/v1/android/update and
+	// /api/v1/android/update/apk (re #583). Nil means the feature is off:
+	// the first answers 204, the second 404.
+	AndroidUpdate AndroidUpdateSource
+
 	// Apps configures the registered-apps endpoints under /api/v1/apps
 	// (REQ-APP-10..14). A nil Apps.DataKey makes them answer 503.
 	Apps AppsOptions

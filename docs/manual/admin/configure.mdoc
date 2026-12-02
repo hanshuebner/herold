@@ -521,6 +521,38 @@ error at startup. Deploy the new binary, confirm it starts, then add the
 `[translation]` block. The translation settings are read at startup, so
 restart herold after changing the `[translation]` block.
 
+### `[android_update]` - Android app update distribution (issue #583)
+
+```toml
+[android_update]
+releases_api_url = "https://code.example.com/api/v1/repos/org/herold/releases"
+                                # Forgejo releases list endpoint; empty or absent turns the feature off.
+token_ref = "file:/etc/herold/secrets/android-update-token"
+                                # secret reference ($VAR or file:/path) to a read-only API token;
+                                # optional for a public repository.
+poll_interval = "1h"            # cadence between release polls (default 1h, minimum 1m).
+```
+
+herold polls the releases API for the newest non-draft, non-prerelease
+release tagged `android-vX.Y.Z` that carries the assets
+`herold-android-X.Y.Z.apk` and `herold-android-X.Y.Z.apk.sha256`
+(`sha256sum` format). It downloads both into
+`<data_dir>/android-update/`, verifies the checksum (a mismatch discards
+the download and keeps the previously verified release), and serves the
+verified build to signed-in clients (bearer token or session):
+
+- `GET /api/v1/android/update` answers `200` with
+  `{"versionName","versionCode","sha256","downloadUrl"}`, or `204` while
+  the feature is off or no verified release is on disk.
+  `versionCode = X*10000 + Y*100 + Z`.
+- `GET /api/v1/android/update/apk` streams the verified APK
+  (`application/vnd.android.package-archive`), or `404` when none exists.
+
+When a newly verified release arrives, herold sends an FCM data-only
+message `{"kind":"app-update","versionName","versionCode"}` to every
+verified Android push subscription (requires the FCM transport under
+`[server.push]`). The settings are read at startup.
+
 ### `[server.chat]` - chat ephemeral channel (Phase 2)
 
 ```toml

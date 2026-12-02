@@ -61,7 +61,41 @@ type Config struct {
 	Translation TranslationConfig `toml:"translation,omitempty"`
 	// Spam holds the classifier call budget (Wave 4.1, REQ-FILT-40/42).
 	Spam SpamConfig `toml:"spam,omitempty"`
+	// AndroidUpdate configures distribution of the Android app's
+	// release builds to signed-in clients (re #583). The section is
+	// off unless releases_api_url is set.
+	AndroidUpdate AndroidUpdateConfig `toml:"android_update,omitempty"`
 }
+
+// AndroidUpdateConfig is the [android_update] section of system.toml
+// (re #583). herold polls a Forgejo-style releases API for the newest
+// android-vX.Y.Z release, downloads the APK and its .sha256 into the
+// data directory, verifies the checksum, and serves the verified build
+// to signed-in clients through GET /api/v1/android/update and
+// /api/v1/android/update/apk.
+//
+// Example:
+//
+//	[android_update]
+//	releases_api_url = "https://code.example.com/api/v1/repos/org/herold/releases"
+//	token_ref = "file:/etc/herold/secrets/android-update-token"
+//	poll_interval = "1h"
+type AndroidUpdateConfig struct {
+	// ReleasesAPIURL is the releases list endpoint of the Forgejo
+	// repository that publishes the Android builds. Empty turns the
+	// feature off.
+	ReleasesAPIURL string `toml:"releases_api_url,omitempty"`
+	// TokenRef is a secret reference ("$VAR" or "file:/path") resolving
+	// to a read-only API token for the releases API. Optional for a
+	// public repository.
+	TokenRef string `toml:"token_ref,omitempty"`
+	// PollInterval is the cadence between release polls. Default 1h.
+	PollInterval Duration `toml:"poll_interval,omitempty"`
+}
+
+// Enabled reports whether the Android update distribution feature is
+// configured.
+func (c AndroidUpdateConfig) Enabled() bool { return c.ReleasesAPIURL != "" }
 
 // SpamConfig configures the spam classifier call the server makes after
 // SMTP DATA and on IMAP import (Wave 4.1, REQ-FILT-40/42).
@@ -2860,6 +2894,10 @@ func applyDefaults(c *Config) {
 	// block produces a fully defaulted configuration: allow_password=true,
 	// concurrent_accounts=16, poll_interval=60s.
 	applyIMAPImportDefaults(&c.IMAPImport)
+	// Android update distribution (re #583).
+	if c.AndroidUpdate.Enabled() && c.AndroidUpdate.PollInterval == 0 {
+		c.AndroidUpdate.PollInterval = Duration(time.Hour)
+	}
 	// Translation proxy (re #84). When enabled without an explicit provider,
 	// default to "mymemory" so Validate can check provider-specific rules.
 	if c.Translation.Enabled && c.Translation.Provider == "" {
@@ -3954,6 +3992,29 @@ func Validate(c *Config) error {
 	// Translation proxy (re #84).
 	if err := validateTranslation(&c.Translation); err != nil {
 		return err
+	}
+	if err := validateAndroidUpdate(&c.AndroidUpdate); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateAndroidUpdate checks the [android_update] block (re #583).
+func validateAndroidUpdate(ac *AndroidUpdateConfig) error {
+	if ac.TokenRef != "" && !IsSecretReference(ac.TokenRef) {
+		return fmt.Errorf("sysconfig: [android_update] token_ref %q must be \"$VAR\" or \"file:/path\" (STANDARDS §9)",
+			ac.TokenRef)
+	}
+	if !ac.Enabled() {
+		return nil
+	}
+	u, err := url.ParseRequestURI(ac.ReleasesAPIURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return fmt.Errorf("sysconfig: [android_update] releases_api_url %q must be an absolute http(s) URL",
+			ac.ReleasesAPIURL)
+	}
+	if d := ac.PollInterval.AsDuration(); d < time.Minute {
+		return fmt.Errorf("sysconfig: [android_update] poll_interval %s is below the 1m minimum", d)
 	}
 	return nil
 }

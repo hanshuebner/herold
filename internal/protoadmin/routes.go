@@ -407,6 +407,10 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// public listeners expose it.
 	mux.HandleFunc("POST /api/v1/translate", auth1(s.handleTranslate))
 
+	// Android app update distribution (re #583). Bearer or session auth.
+	mux.HandleFunc("GET /api/v1/android/update", auth1(s.handleAndroidUpdate))
+	mux.HandleFunc("GET /api/v1/android/update/apk", auth1(s.handleAndroidUpdateAPK))
+
 	// Client-log ingest (REQ-OPS-200..207, REQ-OPS-215..218).
 	// Authenticated endpoint: requires valid session/API-key.
 	mux.HandleFunc("POST /api/v1/clientlog", auth1(s.handleClientLogAuth))
@@ -523,6 +527,10 @@ func (s *Server) RegisterSelfServiceRoutes(mux *http.ServeMux) {
 	// registered here so the public listener exposes it alongside the admin
 	// listener registration in registerRoutes.
 	mux.HandleFunc("POST /api/v1/translate", auth1(s.handleTranslate))
+
+	// Android app update distribution (re #583).
+	mux.HandleFunc("GET /api/v1/android/update", auth1(s.handleAndroidUpdate))
+	mux.HandleFunc("GET /api/v1/android/update/apk", auth1(s.handleAndroidUpdateAPK))
 
 	// External SMTP submission per-Identity credentials
 	// (REQ-AUTH-EXT-SUBMIT-04). All four endpoints are scoped to the
