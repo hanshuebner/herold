@@ -12,8 +12,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeLeft
-import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -276,30 +274,6 @@ private const val TIMEOUT_MS = 30_000L
 
 /** The test tag a conversation row in a message list carries. */
 internal const val THREAD_ROW = "thread-row-"
-
-/**
- * Picks the lane [lane] names. An instance that earlier suites have
- * filled carries more lanes than the tab strip shows at once, so the
- * strip is swiped until the tab's centre is inside it before the tap.
- */
-internal fun ComposeTestRule.selectLane(lane: String) {
-    val tab = "inbox-tab-$lane"
-    repeat(TAB_SWIPES) {
-        waitForIdle()
-        val strip = onNodeWithTag("inbox-tabs").fetchSemanticsNode().boundsInWindow
-        val centre = onNodeWithTag(tab).fetchSemanticsNode().boundsInWindow.center
-        if (centre.x > strip.left && centre.x < strip.right) {
-            onNodeWithTag(tab).performClick()
-            return
-        }
-        onNodeWithTag("inbox-tabs").performTouchInput {
-            if (centre.x <= strip.left) swipeRight() else swipeLeft()
-        }
-    }
-    error("the tab \"$tab\" never came into view in the lane strip")
-}
-
-private const val TAB_SWIPES = 8
 
 internal fun ComposeTestRule.awaitTag(tag: String, timeoutMs: Long = TIMEOUT_MS) {
     waitUntil(timeoutMs) { onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }

@@ -152,8 +152,11 @@ class CategoryAcceptanceTest {
         // is empty, and an empty stream is a screen with words on it
         // rather than a blank one (issue #405). The lane is pinned with
         // the budget cleared, so the tab is there whatever else the
-        // account holds.
-        labelState.unpinAll(keep = setOf(EMPTY_LANE))
+        // account holds. The primary-role label, where the account has
+        // one, stays pinned: it is the lane uncategorised mail falls to,
+        // and an account that has set it to none has no lane for that
+        // mail but the leading tab, which would then hold everything.
+        labelState.unpinAll(keep = setOf(EMPTY_LANE, PRIMARY))
         ensureLabel(client, accountId, EMPTY_LANE, "pinned", 0)
         app.container.session.value!!.syncEngine.syncAll()
 
@@ -178,7 +181,7 @@ class CategoryAcceptanceTest {
         signInAndSync()
         val client = DevInstance.serverClient()
         val accountId = client.session().mailAccountId!!
-        val labels = provisionCategories(client, accountId)
+        val labels = provisionCategories(client, accountId, keepPrimary = true)
         val messages = provisionMail(client, accountId)
         app.container.session.value!!.syncEngine.syncAll()
         compose.waitForIdle()
@@ -329,11 +332,15 @@ class CategoryAcceptanceTest {
      * The four labels the checks read, with the dispositions the server
      * is told to hold: two pinned (priorities 0 and 1), one bundled, one
      * filed, plus one left at `none`. Every other label of the account is
-     * unpinned, so the five-pin budget belongs to this run.
+     * unpinned, so the five-pin budget belongs to this run - apart from
+     * the primary-role label when [keepPrimary] is set: it is the lane
+     * uncategorised mail falls to, and a check that reads which lane a
+     * message sits under needs it to be one.
      */
     private suspend fun provisionCategories(
         client: JmapClient,
         accountId: String,
+        keepPrimary: Boolean = false,
     ): Map<String, String> {
         val mine = mapOf(
             PIN_FIRST to Triple("pinned", 0, true),
@@ -341,7 +348,7 @@ class CategoryAcceptanceTest {
             BUNDLED to Triple("bundled", 2, true),
             FILED to Triple("filed", 3, true),
         )
-        labelState.unpinAll(keep = mine.keys)
+        labelState.unpinAll(keep = if (keepPrimary) mine.keys + PRIMARY else mine.keys)
         val ids = mine.mapValues { (name, spec) -> ensureLabel(client, accountId, name, spec.first, spec.second) }
         return ids + (PLAIN to ensureLabel(client, accountId, PLAIN, "none", null))
     }

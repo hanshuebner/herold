@@ -199,7 +199,7 @@ class AcceptanceTest {
 
         // A tab shows its own lane: the message seeded into it is there
         // and the other lane's is not.
-        compose.onNodeWithTag("inbox-tab-$CATEGORY_A").performClick()
+        compose.selectLane(CATEGORY_A)
         compose.waitForIdle()
         val mine = seeded.getValue(CATEGORY_A).threadId
         val other = seeded.getValue(CATEGORY_B).threadId

@@ -107,7 +107,7 @@ class InboxLaneAcceptanceTest {
         val badged = tabGeometry()
 
         // Reading the lane's last unread conversation clears its badge.
-        compose.onNodeWithTag("inbox-tab-$PROMOTIONS").performClick()
+        compose.selectLane(PROMOTIONS)
         compose.waitUntil(TIMEOUT_MS) { compose.listHoldsThread(delivered.threadId) }
         compose.onNodeWithTag("thread-row-${delivered.threadId}").performClick()
         compose.waitUntil(TIMEOUT_MS) {
@@ -117,7 +117,7 @@ class InboxLaneAcceptanceTest {
         compose.waitUntil(TIMEOUT_MS) {
             compose.onAllNodesWithTag("inbox-list").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithTag("inbox-tab-$PRIMARY").performClick()
+        compose.selectLane(PRIMARY)
         compose.waitUntil(TIMEOUT_MS) {
             compose.onAllNodesWithTag(badgeTag(PROMOTIONS), useUnmergedTree = true)
                 .fetchSemanticsNodes().isEmpty()
