@@ -9,6 +9,9 @@
     <!-- Unlock before the token is released to the network layer, when the
          user has turned it on (REQ-AND-AUTH-11). -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- The app installs its own newer builds, which the account server
+         distributes (REQ-AND-UPD-10..12). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Whether Play Services is installed decides the automatic push
          transport (REQ-AND-PUSH-05); the connector declares its own query
@@ -136,6 +139,13 @@
              without opening the app (REQ-AND-PUSH-20/21). -->
         <receiver
             android:name=".push.NotificationActionReceiver"
+            android:exported="false" />
+
+        <!-- The package installer's answer to a self-update session:
+             the confirmation to show, or how the install ended
+             (REQ-AND-UPD-10..12). -->
+        <receiver
+            android:name=".update.UpdateInstallReceiver"
             android:exported="false" />
 
         <!-- The home-screen widget, rendered from the local store

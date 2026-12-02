@@ -48,6 +48,8 @@ import com.netzhansa.herold.shared.push.PushRegistrar
 import com.netzhansa.herold.shared.mail.UnsubscribeClient
 import com.netzhansa.herold.shared.search.MailSearch
 import com.netzhansa.herold.shared.store.LocalStore
+import com.netzhansa.herold.shared.update.AppUpdateClient
+import com.netzhansa.herold.android.update.AppUpdates
 import com.netzhansa.herold.shared.store.FileBlobFileStore
 import com.netzhansa.herold.shared.store.SqlDelightLocalStore
 import com.netzhansa.herold.shared.store.Tombstones
@@ -141,6 +143,8 @@ class SessionScope(
     val appPasswords: AppPasswordClient,
     /** The six-digit sheet an elevated operation waits on (REQ-AND-AUTH-20). */
     val stepUp: StepUpCoordinator,
+    /** The server's newest Android release and its APK (REQ-AND-UPD-10..12). */
+    val updates: AppUpdateClient,
 )
 
 /**
@@ -330,6 +334,13 @@ class AppContainer(context: Context) {
     private val sessionMutex = Mutex()
     private val _session = MutableStateFlow<SessionScope?>(null)
     val session: StateFlow<SessionScope?> = _session.asStateFlow()
+
+    /**
+     * The update check, the bar's offer and the install it starts
+     * (REQ-AND-UPD-10..12). It outlives a screen so a download keeps going
+     * while the user reads mail.
+     */
+    val updates = AppUpdates(appContext, { _session.value }, appScope)
 
     /**
      * The account the shell is scoped to, null for the combined view
@@ -683,6 +694,7 @@ class AppContainer(context: Context) {
             credentials = CredentialsClient(httpClient, baseUrl, calls),
             appPasswords = AppPasswordClient(httpClient, baseUrl, calls),
             stepUp = stepUp,
+            updates = AppUpdateClient(httpClient, baseUrl, authenticator, calls),
         )
     }
 }

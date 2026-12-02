@@ -125,6 +125,7 @@ matrix is a complete picture of mobile scope.
 | Native navigation shell + predictive back | REQ-AND-05x | done (milestone 1a, phone single-pane) |
 | Diagnostics screen (connection, sync, queue, push, log ring) | REQ-AND-SYS-54 | done (#421); the status indicator and Settings both lead to it, and it reads out the same ring a bug report carries. The suite has no counterpart |
 | In-app bug reporter (shake to report, bundle posted to the server) | REQ-AND-SYS-50..53 | done (#407, #417); the phone-side counterpart of the herold-triage browser panel. The drawer, every overflow and a shake raise one sheet; the capture (window PNG, route, build, sync and outbox state, push state, log ring) is taken before the sheet opens and goes through the outbox to the account server's `POST /api/v1/bug-reports` (#416), in the drop layout the herold-triage panel collects (#408). Typing is optional: an undescribed report is named by its route and time and says so in `report.json`, and the description is added on the desktop. The suite has no counterpart - the browser panel is an extension, not Suite code |
+| App update announcement and install | REQ-AND-UPD-10..12 | done (#583); herold serves the newest verified `android-v` release (REQ-AND-UPD-01..06), the app checks on start, daily and on an `app-update` push, shows an "Update available" bar and a notification for a higher `versionCode`, and installs through `PackageInstaller` after a SHA-256 check. The suite has no counterpart |
 
 ## Server gaps the client hit
 

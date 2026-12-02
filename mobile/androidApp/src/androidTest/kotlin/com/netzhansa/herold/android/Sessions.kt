@@ -14,6 +14,7 @@ import com.netzhansa.herold.shared.auth.SignInResult
  * budget for mail delivered to somebody else (issue #414).
  *
  * The principal comes from the token store rather than from the wire,
+ * and the server from the session's own base URL,
  * so the offline phases - which run with the radios off and must keep
  * the session they have - answer it without a round trip.
  */
@@ -23,7 +24,10 @@ suspend fun HeroldApplication.signInAsDevInstancePrincipal() {
         val principal = KeystoreTokenStore(
             InstrumentationRegistry.getInstrumentation().targetContext,
         ).principal()
-        if (principal == null || principal.equals(DevInstance.email, ignoreCase = true)) return
+        val samePrincipal = principal == null || principal.equals(DevInstance.email, ignoreCase = true)
+        // A session against an instance an earlier run used points at a
+        // server that is gone.
+        if (samePrincipal && held.baseUrl.trimEnd('/') == DevInstance.baseUrl.trimEnd('/')) return
         container.signOut()
     }
     val result = container.signInWithPassword(

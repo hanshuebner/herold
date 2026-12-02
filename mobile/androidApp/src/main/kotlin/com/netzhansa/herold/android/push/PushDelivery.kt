@@ -10,6 +10,7 @@ import com.netzhansa.herold.shared.domain.Attachment
 import com.netzhansa.herold.shared.push.MailDismissal
 import com.netzhansa.herold.shared.push.MailNotification
 import com.netzhansa.herold.shared.push.PushEnvelope
+import com.netzhansa.herold.shared.push.PushKind
 import com.netzhansa.herold.shared.push.PushVerification
 import com.netzhansa.herold.shared.push.mailDismissal
 import com.netzhansa.herold.shared.push.mailNotification
@@ -48,6 +49,15 @@ class PushDelivery(private val context: Context) {
         PushVerification.fromData(data)?.let { handshake ->
             val registrar = session?.pushRegistrar ?: return null
             registrar.confirmVerification(handshake.subscriptionId, handshake.code)
+            return null
+        }
+
+        // A newly published build of the app: the update check runs now
+        // instead of at its daily slot, and its offer is what the user
+        // sees (REQ-AND-UPD-10..12, issue #583).
+        if (isAppUpdate(data)) {
+            DiagLog.i(TAG, "app-update push; checking for the new build")
+            if (session != null) container.updates.check()
             return null
         }
 
@@ -151,6 +161,10 @@ class PushDelivery(private val context: Context) {
          */
         fun dismissalOf(data: Map<String, String>): MailDismissal? =
             PushEnvelope.fromData(data)?.mailDismissal()
+
+        /** Whether a push's data map announces a new build of the app. */
+        fun isAppUpdate(data: Map<String, String>): Boolean =
+            PushEnvelope.fromData(data)?.kind == PushKind.APP_UPDATE
 
         private const val TAG = "herold.push"
 

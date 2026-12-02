@@ -104,6 +104,7 @@ import com.netzhansa.herold.android.ui.common.NotSpamSheet
 import com.netzhansa.herold.android.ui.common.SnoozeSheet
 import com.netzhansa.herold.android.ui.common.StatusIndicator
 import com.netzhansa.herold.android.ui.common.collectAsStateSafely
+import com.netzhansa.herold.android.ui.common.UpdateBar
 import com.netzhansa.herold.shared.actions.NeverSpam
 import com.netzhansa.herold.shared.actions.NeverSpamScope
 import com.netzhansa.herold.shared.actions.SnoozeClock
@@ -557,6 +558,9 @@ fun InboxScreen(
                 status = status,
                 onOpenDiagnostics = onDiagnostics,
             )
+            // A newer build the server distributes, with its Install
+            // button (REQ-AND-UPD-10..12).
+            UpdateBar(container.updates)
             PullToRefreshBox(
                 isRefreshing = refreshing,
                 // The forced pass goes through the loop, so a refusal

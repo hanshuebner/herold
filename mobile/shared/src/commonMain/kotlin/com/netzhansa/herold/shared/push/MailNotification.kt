@@ -102,6 +102,7 @@ fun PushKind.channelId(): String? = when (this) {
     PushKind.CALL -> PushChannels.CALLS
     PushKind.CALENDAR_INVITE -> PushChannels.CALENDAR
     PushKind.REACTION -> PushChannels.REACTIONS
+    PushKind.APP_UPDATE -> PushChannels.UPDATES
 }
 
 /**
@@ -117,5 +118,8 @@ object PushChannels {
     const val CALENDAR = "calendar"
     const val REACTIONS = "reactions"
 
-    val ALL = listOf(MAIL, CHAT, CALLS, CALENDAR, REACTIONS)
+    /** A newer build of the app is available (REQ-AND-UPD-10..12). */
+    const val UPDATES = "updates"
+
+    val ALL = listOf(MAIL, CHAT, CALLS, CALENDAR, REACTIONS, UPDATES)
 }

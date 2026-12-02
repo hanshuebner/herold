@@ -25,6 +25,13 @@ enum class PushKind(val wire: String) {
     CALENDAR_INVITE("calendar-invite"),
     CALL("call"),
     REACTION("reaction"),
+
+    /**
+     * The server verified a newer release of the Android app; the
+     * payload carries `versionName` and `versionCode`, and the app runs
+     * its update check on it (REQ-AND-UPD-10..12, issue #583).
+     */
+    APP_UPDATE("app-update"),
     ;
 
     companion object {

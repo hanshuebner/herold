@@ -7,6 +7,7 @@ import com.netzhansa.herold.android.diag.DiagPreferences
 import com.netzhansa.herold.android.home.HomeSurfaces
 import com.netzhansa.herold.android.push.FirebaseSetup
 import com.netzhansa.herold.android.push.NotificationChannels
+import com.netzhansa.herold.android.update.UpdateCheckWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,6 +47,9 @@ class HeroldApplication : Application() {
         // local store, so a push, a sync or an action the user took is
         // reflected on the home screen (REQ-AND-SYS-20/22).
         HomeSurfaces(this, container, CoroutineScope(SupervisorJob() + Dispatchers.Default)).start()
+        // A newer build is looked for once a day with the app closed as
+        // well as on every start (REQ-AND-UPD-10..12).
+        UpdateCheckWorker.schedule(this)
     }
 
     private companion object {

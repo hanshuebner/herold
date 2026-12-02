@@ -111,6 +111,11 @@ decryption is common code, verified against the RFC 8291 section 5 and RFC
   thread; notification actions (Archive, Mark Read, inline Reply) go through the
   outbox and drain even if connectivity is momentarily absent.
 
+- **App update:** a payload of kind `app-update` (`{"kind":"app-update",
+  "versionName","versionCode"}`) posts nothing itself; it runs the update check
+  (`../requirements/06-app-update.md` REQ-AND-UPD-05/10), whose offer is the
+  inbox bar and the "App updates" notification.
+
 ## Payload and privacy
 
 Payloads carry the Suite's bounded fields — sender, subject, ~80-char preview,

@@ -188,6 +188,11 @@ fun HeroldApp(
             ForegroundSync(session = current)
             PushEngagement(container = container, session = current)
 
+            // A newer build of the app is looked for on every start of
+            // the shell (REQ-AND-UPD-10..12); the daily job and an
+            // app-update push cover the time in between.
+            LaunchedEffect(current) { runCatching { container.updates.check() } }
+
             // A notification tap, a share, a mailto: or a deep link names
             // a destination; open it once the shell is up
             // (REQ-AND-SYS-10, REQ-AND-PUSH-13/21).
