@@ -241,6 +241,26 @@ A ship needs no second suite run: the `ci.yml` run on `main` finds the green
 train run for the same SHA (its `gate` job logs `ci gate: mode=verified`) and
 goes straight to binaries and the release.
 
+### Android releases
+
+The maintainer verifies an Android fix on the phone, which runs a released
+APK, so an Android fix is handed back only together with a release that
+carries it. When a shipped batch contains commits under `mobile/`:
+
+1. Tag the next patch version on the shipped `main` commit
+   (`git tag android-vX.Y.Z <sha> && git push origin android-vX.Y.Z`; the
+   newest existing tag is `git tag -l 'android-v*' --sort=-v:refname | head -1`).
+2. Watch `mobile.yml`'s "signed APK" job for the tag through to `success`
+   (the job refuses a build whose `printBuildFacts` reports
+   `firebase: absent`, so a green job carries push).
+3. Then apply `waiting-for-feedback` to the Android tickets in the batch, with
+   one comment line naming the version to install (`Fixed in android-vX.Y.Z.`).
+
+Android tickets wait for this step: their `waiting-for-feedback` label comes
+after the release, not after the ship.
+
+### Hotfix button
+
 The hotfix button (`.forgejo/workflows/hotfix.yml`, or `scripts/train.sh
 hotfix`) belongs to the maintainer alone. Neither the orchestrator nor any
 agent dispatches it or runs the CLI equivalent. When a ticket is urgent,
