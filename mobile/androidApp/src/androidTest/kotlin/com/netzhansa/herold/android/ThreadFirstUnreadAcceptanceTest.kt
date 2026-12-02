@@ -1,6 +1,5 @@
 package com.netzhansa.herold.android
 
-import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -22,7 +21,7 @@ import org.junit.runner.RunWith
 /**
  * Opening a conversation that holds unread messages lands on the first
  * unread one, aligned to the top of the message list; a conversation
- * with nothing unread opens from its subject (issue #575).
+ * with nothing unread opens on its newest message (issue #575).
  */
 @RunWith(AndroidJUnit4::class)
 class ThreadFirstUnreadAcceptanceTest {
@@ -56,22 +55,28 @@ class ThreadFirstUnreadAcceptanceTest {
     }
 
     @Test
-    fun t20_aConversationWithNothingUnreadOpensFromTheSubject() {
+    fun t20_aConversationWithNothingUnreadOpensOnTheNewestMessage() {
         val thread = seedThread("All read", read = READ, unread = 0)
         openThread(thread.first().threadId)
 
         compose.waitUntil(TIMEOUT_MS) {
-            compose.onAllNodesWithTag("thread-title").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithTag("message-${thread.last().id}").fetchSemanticsNodes().isNotEmpty()
         }
         compose.waitForIdle()
-        compose.onNodeWithTag("thread-title").assertOnScreen()
-        compose.onNodeWithTag("message-${thread.first().id}").assertOnScreen()
+        val newest = thread.last()
+        compose.onNodeWithTag("message-${newest.id}").assertExists()
+        val list = compose.onNodeWithTag("thread-messages").getUnclippedBoundsInRoot()
+        val card = compose.onNodeWithTag("message-${newest.id}").getUnclippedBoundsInRoot()
+        compose.captureScreen("575-thread-no-unread-newest")
+        assertTrue(
+            "the newest message spans ${card.top}..${card.bottom}, outside the list ${list.top}..${list.bottom}",
+            card.top >= list.top && card.top < list.bottom,
+        )
+        assertTrue(
+            "the oldest message is still in view; the thread opened at the top",
+            compose.onAllNodesWithTag("message-${thread.first().id}").fetchSemanticsNodes().isEmpty(),
+        )
         backToInbox()
-    }
-
-    private fun SemanticsNodeInteraction.assertOnScreen() {
-        assertExists()
-        assertTrue("the node is scrolled out of the list", getUnclippedBoundsInRoot().top >= 0.dp)
     }
 
     /** Delivers [read] + [unread] messages in one conversation and marks the first [read] seen. */

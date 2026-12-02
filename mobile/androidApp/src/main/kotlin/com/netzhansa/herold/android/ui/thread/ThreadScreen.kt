@@ -454,7 +454,8 @@ fun ThreadScreen(
     }
 
     // A conversation with unread messages opens on its first unread one,
-    // aligned to the top of the list (issue #575). The decision is taken
+    // aligned to the top of the list; one with nothing unread opens on its
+    // newest message (issue #575). The decision is taken
     // once per open, from the first snapshot the store delivers, before
     // the effect above marks the newest unread message seen. The tail
     // space is what lets a first unread message near the end of a short
@@ -465,13 +466,16 @@ fun ThreadScreen(
     LaunchedEffect(accountId, threadId, conversation.isNotEmpty()) {
         if (openScrollDecided || conversation.isEmpty()) return@LaunchedEffect
         openScrollDecided = true
+        // With nothing unread the conversation opens on its newest
+        // message; a single message is already in view under its subject.
         val firstUnread = conversation.indexOfFirst { it.isUnread }
-        if (firstUnread < 0) return@LaunchedEffect
+        val target = if (firstUnread >= 0) firstUnread else conversation.lastIndex
+        if (target <= 0) return@LaunchedEffect
         alignedToUnread = true
         // The tail item is composed on the next frame; the subject block
         // is item 0, so message n is item n + 1.
         withFrameNanos { }
-        listState.scrollToItem(firstUnread + 1)
+        listState.scrollToItem(target + 1)
     }
 
     // A queued reply is the newest message in the conversation, so it is
