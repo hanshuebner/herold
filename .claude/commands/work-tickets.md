@@ -124,6 +124,28 @@ uncommitted work is lost. After dispatching, wait for each agent's completion
 notification, verify and label what it shipped, and only then end your turn. Do
 not end a turn with "I'll continue when they report back".
 
+**Each ticket gets 90 minutes.** The whole run is stopped at 4 hours, and
+everything still uncommitted dies with it, so one stuck ticket must not use up
+the run. When you dispatch the first agent for a ticket, start a background
+timer for it (`sleep 5400` with `run_in_background: true`); its completion
+wakes you even while you wait for agents. The budget covers the ticket, not
+the agent: a retry sent with SendMessage, a verifier pass and a second agent
+all draw on the same 90 minutes. When a ticket's timer fires and its work is
+not yet on the train and verified:
+
+1. Stop its running agents (TaskStop).
+2. Fold what the agents established into the ticket's description: the
+   reproduction, the cause if found, what was tried and why it did not land,
+   and the open question that blocks it. The description states the work as
+   it now stands; the timeout itself is not mentioned there.
+3. Label it `decisions-required`, so it leaves this queue and the maintainer
+   picks it up with `/unblock`.
+4. Name it in the report, with the time spent and where the work stood.
+
+Commits a timed-out ticket already put on the train stay there; verify and ship
+them with the batch only if they pass on their own, and otherwise revert them on
+the train before `train.sh verify`.
+
 ### 3a. Defect -> bugfix-issues
 
 Dispatch the **bugfix-issues** agent (`subagent_type: "bugfix-issues"`): "Work
