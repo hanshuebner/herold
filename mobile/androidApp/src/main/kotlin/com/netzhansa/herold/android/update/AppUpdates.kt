@@ -46,11 +46,11 @@ class AppUpdates(
 
     /**
      * The versionCode the server's release is compared with: the
-     * installed build's own. The acceptance run sets it to the release's
-     * code to observe the equal case on the same server.
+     * installed build's own, unless [installedVersionCodeOverride] names
+     * another.
      */
-    @VisibleForTesting
-    var installedVersionCode: Long = BuildConfig.VERSION_CODE.toLong()
+    val installedVersionCode: Long
+        get() = installedVersionCodeOverride ?: BuildConfig.VERSION_CODE.toLong()
 
     private val _available = MutableStateFlow<AppUpdate?>(null)
 
@@ -133,8 +133,19 @@ class AppUpdates(
         _install.value = UpdateInstallState.Idle
     }
 
-    private companion object {
-        const val TAG = "herold.update"
-        const val STAGING_DIR = "updates"
+    companion object {
+        private const val TAG = "herold.update"
+        private const val STAGING_DIR = "updates"
+
+        /**
+         * The installed versionCode the instrumented run compares with.
+         * Its runner pins it above every release before the application
+         * starts, so the dev instance's release offers no bar to the
+         * suites that do not exercise it; the update acceptance check
+         * sets it below and equal to the served release.
+         */
+        @Volatile
+        @VisibleForTesting
+        var installedVersionCodeOverride: Long? = null
     }
 }

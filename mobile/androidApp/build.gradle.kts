@@ -285,7 +285,7 @@ android {
         targetSdk = 36
         versionCode = releaseVersionCode
         versionName = releaseVersionName
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = "com.netzhansa.herold.android.HeroldTestRunner"
 
         buildConfigField("String", "ACCEPTANCE_TLS_PASSWORD", "\"$acceptanceTlsPassword\"")
         buildConfigField("String", "GIT_COMMIT", "\"$buildCommit\"")

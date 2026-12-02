@@ -6,6 +6,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.netzhansa.herold.android.update.AppUpdates
 import com.netzhansa.herold.shared.update.AppUpdateCheck
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -23,8 +24,9 @@ import org.junit.runners.MethodSorters
  * `scripts/dev-instance.sh` points the server's poller at its fake
  * Forgejo, which publishes `android-v99.0.0` (versionCode 990000), so
  * the instance's `GET /api/v1/android/update` answers with that release.
- * The installed versionCode the comparison reads is set on either side
- * of it: below shows the bar, equal shows none.
+ * [HeroldTestRunner] pins the installed versionCode above every release
+ * so no other suite sees the bar; this class sets it on either side of
+ * the served one: below shows the bar, equal shows none.
  */
 @RunWith(AndroidJUnit4::class)
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
@@ -36,23 +38,27 @@ class AppUpdateAcceptanceTest {
     private val app get() = InstrumentationRegistry.getInstrumentation()
         .targetContext.applicationContext as HeroldApplication
 
-    private val installed = BuildConfig.VERSION_CODE.toLong()
-
     @Before
     fun signedIn() {
         grantNotificationPermission()
         runBlocking { app.signInAsDevInstancePrincipal() }
         compose.awaitTag("inbox-list")
+        // The runner's pin: the shell's start check offered nothing.
+        val pinned = runBlocking { app.container.updates.check() }
+        assertEquals(AppUpdateCheck.UpToDate, pinned)
+        assertTrue(compose.onAllNodesWithTag("update-bar").fetchSemanticsNodes().isEmpty())
     }
 
+    /** Back to the runner's pin, so no later suite sees the bar. */
     @After
     fun restoreInstalledVersion() {
-        app.container.updates.installedVersionCode = installed
+        AppUpdates.installedVersionCodeOverride = HeroldTestRunner.NO_UPDATE_OFFERED
+        runBlocking { app.container.updates.check() }
     }
 
     @Test
     fun t01_aHigherVersionCodeShowsTheBar() {
-        app.container.updates.installedVersionCode = 1
+        AppUpdates.installedVersionCodeOverride = 1
         val check = runBlocking { app.container.updates.check() }
         assertTrue("expected an offer, got $check", check is AppUpdateCheck.Available)
         assertEquals(RELEASE_CODE, (check as AppUpdateCheck.Available).update.versionCode)
@@ -65,7 +71,7 @@ class AppUpdateAcceptanceTest {
 
     @Test
     fun t02_anEqualVersionCodeShowsNoBar() {
-        app.container.updates.installedVersionCode = RELEASE_CODE
+        AppUpdates.installedVersionCodeOverride = RELEASE_CODE
         val check = runBlocking { app.container.updates.check() }
         assertEquals(AppUpdateCheck.UpToDate, check)
 

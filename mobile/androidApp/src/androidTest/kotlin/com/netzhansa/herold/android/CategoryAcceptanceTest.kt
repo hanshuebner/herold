@@ -160,7 +160,7 @@ class CategoryAcceptanceTest {
         compose.waitUntil(TIMEOUT_MS) {
             compose.onAllNodesWithTag("inbox-tab-$EMPTY_LANE").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithTag("inbox-tab-$EMPTY_LANE").performClick()
+        compose.selectLane(EMPTY_LANE)
         compose.waitUntil(TIMEOUT_MS) {
             compose.onAllNodesWithTag("inbox-empty").fetchSemanticsNodes().isNotEmpty()
         }
@@ -168,7 +168,7 @@ class CategoryAcceptanceTest {
         // Back to the lane the inbox opens on, so the next check starts
         // where a fresh inbox does (issue #427).
         if (compose.onAllNodesWithTag("inbox-tab-$PRIMARY").fetchSemanticsNodes().isNotEmpty()) {
-            compose.onNodeWithTag("inbox-tab-$PRIMARY").performClick()
+            compose.selectLane(PRIMARY)
         }
         compose.waitForIdle()
     }
@@ -214,7 +214,9 @@ class CategoryAcceptanceTest {
         )
 
         // The tab filters to its own lane.
-        compose.onNodeWithTag("inbox-tab-$PIN_FIRST").performClick()
+        // The strip scrolls once earlier suites have added lanes; the tab
+        // is brought into view before it is tapped (as in #582).
+        compose.selectLane(PIN_FIRST)
         compose.waitForIdle()
         val pinnedThread = messages.getValue(PIN_FIRST).threadId
         compose.waitUntil(TIMEOUT_MS) {

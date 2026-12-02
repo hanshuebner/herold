@@ -118,7 +118,7 @@ over SMTP, so pass the instance's `SMTP_ADDR`:
       -e class com.netzhansa.herold.android.SyncFreshnessAcceptanceTest \
       -e heroldBaseUrl http://10.0.2.2:<backend-port> \
       -e heroldSmtpAddr 10.0.2.2:<smtp-port> \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
 Start every invocation on an awake screen. A run begun while the
 emulator sleeps fails in its setup with "No compose hierarchies found
@@ -183,7 +183,7 @@ the instance:
     adb shell am instrument -w -r \
       -e class com.netzhansa.herold.android.ScrollPositionAcceptanceTest \
       -e heroldBaseUrl http://10.0.2.2:<backend-port> \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
 The restore is checked by rebuilding the activity from its saved state,
 which is the path a killed process comes back on. A kill between two
@@ -201,7 +201,7 @@ out and signs back in, so it runs online, in its own invocation:
     adb shell am instrument -w -r \
       -e class com.netzhansa.herold.android.InboxTopBarAcceptanceTest \
       -e heroldBaseUrl http://10.0.2.2:<backend-port> \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
 `InboxRefreshAcceptanceTest` checks that the pull-to-refresh indicator
 stops (issue #450): with the server reachable, with the wire down, with
@@ -214,7 +214,7 @@ invocation:
     adb shell am instrument -w -r \
       -e class com.netzhansa.herold.android.InboxRefreshAcceptanceTest \
       -e heroldBaseUrl http://10.0.2.2:<backend-port> \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
 `OAuthAcceptanceTest` needs no device setup. Pass the instance's
 `OAUTH2_CLIENT_ID` when it is not the default `herold-android`:
@@ -224,7 +224,7 @@ invocation:
       -e heroldBaseUrl http://10.0.2.2:<backend-port> \
       -e heroldTotpSecret <ADMIN_TOTP_SECRET> \
       -e heroldOauthClientId <OAUTH2_CLIENT_ID> \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
 `StepUpAcceptanceTest` drives the six-digit step-up sheet against
 `POST /api/v1/auth/step-up` (issue #401). It signs in as the instance's
@@ -234,7 +234,7 @@ TOTP-enrolled principal, so it needs the printed `ADMIN_TOTP_SECRET`:
       -e class com.netzhansa.herold.android.StepUpAcceptanceTest \
       -e heroldBaseUrl http://10.0.2.2:<backend-port> \
       -e heroldTotpSecret <ADMIN_TOTP_SECRET> \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
 `t77` spends one wrong code before the right one. The server locks a
 principal out after five consecutive wrong TOTP attempts, so re-running
@@ -268,7 +268,7 @@ Then run the online phase, the offline phase, and collect the screenshots:
       -e heroldSmtpAddr 10.0.2.2:<smtp-port> \
       -e heroldFakeFcmAddr 10.0.2.2:<fakefcm-port> \
       -e heroldTotpSecret <ADMIN_TOTP_SECRET> \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
     adb shell svc data disable && adb shell svc wifi disable
     # OfflineAcceptanceTest#t2..., ComposeOfflineAcceptanceTest,
@@ -304,7 +304,7 @@ then round-trips a 3 MiB blob through the cache as it is now.
 
     adb shell am instrument -w -r \
       -e class com.netzhansa.herold.android.BlobCacheInstrumentedTest \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
 `LargeInlineImageAcceptanceTest` delivers a message whose inline image
 is larger than that window and opens the thread on it, which is the
@@ -314,7 +314,7 @@ flow that closed the app on the reporting device:
       -e class com.netzhansa.herold.android.LargeInlineImageAcceptanceTest \
       -e heroldBaseUrl http://10.0.2.2:<backend-port> \
       -e heroldSmtpAddr 10.0.2.2:<smtp-port> \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
 `LargeInlineImageAcceptanceTest` also delivers a transparent banner in
 the reported sender's markup and reads the pixels where it is drawn: the
@@ -328,7 +328,7 @@ check and one flattened onto white fails the dark one.
 
     adb shell am instrument -w -r \
       -e class com.netzhansa.herold.android.InlineImageAlphaAcceptanceTest \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
 The decision behind it - whether an image carries an alpha channel, what
 format that leads to, what the display bound leaves it at - has a
@@ -344,7 +344,7 @@ shows (issue #440).
 
     adb shell am instrument -w -r \
       -e class com.netzhansa.herold.android.BodyImageSourceAcceptanceTest \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
 ### The quoted-history fold (issue #456)
 
@@ -359,7 +359,7 @@ one shape's regression does not hide the next:
       -e class com.netzhansa.herold.android.QuotedHistoryFoldAcceptanceTest \
       -e heroldBaseUrl http://10.0.2.2:<backend-port> \
       -e heroldSmtpAddr 10.0.2.2:<smtp-port> \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
 `QuotedFoldShapesTest` reads the same table on the host JVM, out of the
 sanitiser's output rather than off a screen, and runs in seconds:
@@ -383,7 +383,7 @@ the inline part are there, the script and the style block are not
       -e class com.netzhansa.herold.android.ForwardHtmlAcceptanceTest \
       -e heroldBaseUrl http://10.0.2.2:<backend-port> \
       -e heroldSmtpAddr 10.0.2.2:<smtp-port> \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
 `CrashRestoreAcceptanceTest` stands on a conversation, leaves the crash
 record the uncaught-exception handler writes, and recreates the
@@ -394,7 +394,7 @@ next report.
       -e class com.netzhansa.herold.android.CrashRestoreAcceptanceTest \
       -e heroldBaseUrl http://10.0.2.2:<backend-port> \
       -e heroldSmtpAddr 10.0.2.2:<smtp-port> \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
 `InboxLaneShrinkAcceptanceTest` archives the last conversation of a
 lane while the reader stands on it, and then delivers into that lane
@@ -407,7 +407,7 @@ one conversation it acts on.
       -e class com.netzhansa.herold.android.InboxLaneShrinkAcceptanceTest \
       -e heroldBaseUrl http://10.0.2.2:<backend-port> \
       -e heroldSmtpAddr 10.0.2.2:<smtp-port> \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
 ### The bug reporter (issues #407, #417)
 
@@ -435,7 +435,7 @@ Run the class in its own invocation:
       -e heroldSmtpAddr 10.0.2.2:<smtp-port> \
       -e heroldBugReportsKey "$KEY" \
       -e heroldEmulatorToken "$(cat ~/.emulator_console_auth_token)" \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
 Without `heroldBugReportsKey` the three server-side checks skip. The
 same key lets the herold-triage panel list the posted reports
@@ -453,14 +453,14 @@ purpose, for the class that follows:
       -e heroldBaseUrl http://10.0.2.2:<backend-port> \
       -e heroldSmtpAddr 10.0.2.2:<smtp-port> \
       -e heroldBugReportsKey "$KEY" \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
     adb shell am kill com.netzhansa.herold.android.debug
 
     adb shell am instrument -w -r \
       -e class com.netzhansa.herold.android.BugReportPendingReportSurvivesTest \
       -e heroldBaseUrl http://10.0.2.2:<backend-port> \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
 The second invocation is a cold process, which is what a pending report
 has to survive: the marker it finds comes from app storage alone.
@@ -483,7 +483,7 @@ the pass that follows the connection returning:
       -e class com.netzhansa.herold.android.BugReportSendsAtOnceAcceptanceTest \
       -e heroldBaseUrl http://10.0.2.2:<backend-port> \
       -e heroldBugReportsKey "$KEY" \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
 ### Drafts a reader never wrote (issue #371)
 
@@ -500,7 +500,7 @@ rather than by its close control.
       -e class com.netzhansa.herold.android.EmptyDraftAcceptanceTest \
       -e heroldBaseUrl http://10.0.2.2:<backend-port> \
       -e heroldSmtpAddr 10.0.2.2:<smtp-port> \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
 `DraftDiscardAcceptanceTest` is the discard itself, in the three orders
 a save and a discard can resolve in; it signs in through a relay in the
@@ -510,7 +510,7 @@ test process, so it needs no device setup either:
       -e class com.netzhansa.herold.android.DraftDiscardAcceptanceTest \
       -e heroldBaseUrl http://10.0.2.2:<backend-port> \
       -e heroldSmtpAddr 10.0.2.2:<smtp-port> \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
 ### The bottom edge, under both navigation modes (issue #428)
 
@@ -528,7 +528,7 @@ moment before the run:
       -e class com.netzhansa.herold.android.BottomInsetAcceptanceTest \
       -e heroldBaseUrl http://10.0.2.2:<backend-port> \
       -e heroldSmtpAddr 10.0.2.2:<smtp-port> \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
     adb shell cmd overlay enable com.android.internal.systemui.navbar.threebutton
     # the same invocation again
@@ -557,7 +557,7 @@ host, which is what `scripts/dev-instance.sh` allowlists in
       -e class com.netzhansa.herold.android.UnifiedPushAcceptanceTest \
       -e heroldBaseUrl http://10.0.2.2:<backend-port> \
       -e heroldSmtpAddr 10.0.2.2:<smtp-port> \
-      com.netzhansa.herold.android.debug.test/androidx.test.runner.AndroidJUnitRunner
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
 
 Run the four methods in two or three invocations: `t92` waits for the
 dispatcher to retry against a 410 and `t93` fetches an FCM token.
