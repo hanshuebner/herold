@@ -120,7 +120,7 @@ func setupBodyMetaFixture(t *testing.T) (*fixture, *countingStore) {
 	}
 
 	dir := directory.New(srv.Store.Meta(), srv.Logger, srv.Clock, nil)
-	jmapServ := protojmap.NewServer(cs, dir, nil, srv.Logger, srv.Clock, protojmap.Options{})
+	jmapServ := protojmap.NewServer(cs, dir, nil, srv.Logger, srv.Clock, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline})
 	mailbox.Register(jmapServ.Registry(), cs, srv.Logger, srv.Clock)
 	email.Register(jmapServ.Registry(), cs, srv.Logger, srv.Clock)
 	thread.Register(jmapServ.Registry(), cs, srv.Logger, srv.Clock)

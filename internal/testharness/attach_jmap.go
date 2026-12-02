@@ -15,6 +15,13 @@ import (
 	"github.com/hanshuebner/herold/internal/protojmap"
 )
 
+// JMAPTestMethodDeadline is the per-method response deadline test fixtures
+// pass as protojmap.Options.DefaultMethodDeadline. It is far above any
+// legitimate method duration, so a runner stalled by CPU or disk
+// contention does not turn a slow-but-correct method call into a
+// serverFail; tests that exercise the deadline itself set their own.
+const JMAPTestMethodDeadline = time.Minute
+
 // AttachJMAP binds a protojmap.Server to the named listener. The
 // listener must have Protocol == "jmap". Returns an error when the
 // listener is unknown or already attached.

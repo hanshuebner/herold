@@ -117,7 +117,7 @@ func setupFixtureWithStore(t *testing.T, st store.Store, clk clock.Clock, canoni
 	}
 
 	dir := directory.New(srv.Store.Meta(), srv.Logger, srv.Clock, nil)
-	jmapServ := protojmap.NewServer(srv.Store, dir, nil, srv.Logger, srv.Clock, protojmap.Options{})
+	jmapServ := protojmap.NewServer(srv.Store, dir, nil, srv.Logger, srv.Clock, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline})
 	mailbox.Register(jmapServ.Registry(), srv.Store, srv.Logger, srv.Clock)
 	email.Register(jmapServ.Registry(), srv.Store, srv.Logger, srv.Clock)
 	thread.Register(jmapServ.Registry(), srv.Store, srv.Logger, srv.Clock)
@@ -1672,7 +1672,7 @@ func TestSnoozeCapability_IsAdvertised(t *testing.T) {
 	// what mail.Register does (the per-test fixture skips that
 	// helper to avoid a circular-package dep).
 	dir := directory.New(f.srv.Store.Meta(), f.srv.Logger, f.srv.Clock, nil)
-	js := protojmap.NewServer(f.srv.Store, dir, nil, f.srv.Logger, f.srv.Clock, protojmap.Options{})
+	js := protojmap.NewServer(f.srv.Store, dir, nil, f.srv.Logger, f.srv.Clock, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline})
 	mailbox.Register(js.Registry(), f.srv.Store, f.srv.Logger, f.srv.Clock)
 	email.Register(js.Registry(), f.srv.Store, f.srv.Logger, f.srv.Clock)
 	js.Registry().RegisterCapabilityDescriptor(protojmap.CapabilityMailSnooze, struct{}{})

@@ -193,7 +193,7 @@ func setupRetryFixturePostgres(t *testing.T, cfg extimg.Config) *fixture {
 	}
 
 	dir := directory.New(srv.Store.Meta(), srv.Logger, srv.Clock, nil)
-	jmapServ := protojmap.NewServer(srv.Store, dir, nil, srv.Logger, srv.Clock, protojmap.Options{})
+	jmapServ := protojmap.NewServer(srv.Store, dir, nil, srv.Logger, srv.Clock, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline})
 	mailbox.Register(jmapServ.Registry(), srv.Store, srv.Logger, srv.Clock)
 	email.RegisterWithOptions(jmapServ.Registry(), srv.Store, srv.Logger, srv.Clock, email.RegisterOptions{
 		ExtImg:   cfg,
