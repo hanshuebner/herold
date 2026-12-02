@@ -70,7 +70,7 @@ func setupFixtureWithStore(t *testing.T, st store.Store) *fixture {
 	}
 
 	dir := directory.New(srv.Store.Meta(), srv.Logger, srv.Clock, nil)
-	jmapServ := protojmap.NewServer(srv.Store, dir, nil, srv.Logger, srv.Clock, protojmap.Options{})
+	jmapServ := protojmap.NewServer(srv.Store, dir, nil, srv.Logger, srv.Clock, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline})
 	mailbox.Register(jmapServ.Registry(), srv.Store, srv.Logger, srv.Clock)
 
 	if err := srv.AttachJMAP("jmap", jmapServ, protojmap.ListenerModePlain); err != nil {

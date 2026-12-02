@@ -64,7 +64,7 @@ func setupLinkPreviewFixture(t *testing.T, upstreamClient *http.Client) *fixture
 	}
 
 	dir := directory.New(srv.Store.Meta(), srv.Logger, srv.Clock, nil)
-	jmapServ := protojmap.NewServer(srv.Store, dir, nil, srv.Logger, srv.Clock, protojmap.Options{})
+	jmapServ := protojmap.NewServer(srv.Store, dir, nil, srv.Logger, srv.Clock, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline})
 	previewer := linkpreview.NewWithClient(upstreamClient, linkpreview.Options{
 		Logger: srv.Logger,
 	})

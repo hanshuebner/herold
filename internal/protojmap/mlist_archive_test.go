@@ -29,6 +29,7 @@ import (
 	"github.com/hanshuebner/herold/internal/protojmap/mail/mailbox"
 	"github.com/hanshuebner/herold/internal/store"
 	"github.com/hanshuebner/herold/internal/storesqlite"
+	"github.com/hanshuebner/herold/internal/testharness"
 )
 
 // mlistArchiveJMAPFixture wires one store with a mailing list, its
@@ -119,10 +120,11 @@ func newMlistArchiveJMAPFixture(t *testing.T) *mlistArchiveJMAPFixture {
 	}
 
 	srv := protojmap.NewServer(fs, dir, nil, nil, clk, protojmap.Options{
-		MaxCallsInRequest:  8,
-		PushPingInterval:   60 * time.Second,
-		PushCoalesceWindow: 50 * time.Millisecond,
-		DownloadRatePerSec: -1,
+		MaxCallsInRequest:     8,
+		PushPingInterval:      60 * time.Second,
+		PushCoalesceWindow:    50 * time.Millisecond,
+		DownloadRatePerSec:    -1,
+		DefaultMethodDeadline: testharness.JMAPTestMethodDeadline,
 	})
 	mailbox.Register(srv.Registry(), fs, nil, clk)
 	email.Register(srv.Registry(), fs, nil, clk)

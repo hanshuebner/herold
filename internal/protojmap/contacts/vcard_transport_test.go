@@ -93,7 +93,8 @@ func setupFixtureForTest(t *testing.T, st store.Store, limits contacts.AccountLi
 
 	dir := directory.New(srv.Store.Meta(), srv.Logger, srv.Clock, nil)
 	jmapServ := protojmap.NewServer(srv.Store, dir, nil, srv.Logger, srv.Clock, protojmap.Options{
-		DownloadRatePerSec: -1, // unlimited for tests
+		DownloadRatePerSec:    -1, // unlimited for tests
+		DefaultMethodDeadline: testharness.JMAPTestMethodDeadline,
 	})
 	contacts.RegisterWithLimits(jmapServ.Registry(), srv.Store, srv.Logger, srv.Clock, limits)
 	if err := srv.AttachJMAP("jmap", jmapServ, protojmap.ListenerModePlain); err != nil {

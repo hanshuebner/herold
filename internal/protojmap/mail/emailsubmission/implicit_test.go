@@ -56,7 +56,7 @@ func serveJMAP(t *testing.T, h *handlerSet, st store.Store, p store.Principal) *
 		t.Fatalf("InsertAPIKey: %v", err)
 	}
 	dir := directory.New(st.Meta(), srv.Logger, srv.Clock, nil)
-	jmapServ := protojmap.NewServer(st, dir, nil, srv.Logger, srv.Clock, protojmap.Options{})
+	jmapServ := protojmap.NewServer(st, dir, nil, srv.Logger, srv.Clock, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline})
 	mailbox.Register(jmapServ.Registry(), st, srv.Logger, srv.Clock)
 	email.Register(jmapServ.Registry(), st, srv.Logger, srv.Clock)
 	jmapServ.Registry().Register(capabilitySubmission, getHandler{h: h})

@@ -23,6 +23,7 @@ import (
 	"github.com/hanshuebner/herold/internal/store"
 	"github.com/hanshuebner/herold/internal/storepg"
 	"github.com/hanshuebner/herold/internal/storesqlite"
+	"github.com/hanshuebner/herold/internal/testharness"
 )
 
 // texpFixture is a JMAP server over one store with two principals:
@@ -221,7 +222,7 @@ func readZip(t *testing.T, body []byte) []zipEntry {
 func threadWireID(id store.MessageID) string { return fmt.Sprintf("t%d", id) }
 
 func TestThreadExport_OrderDedupAndNaming(t *testing.T) {
-	forEachBackend(t, protojmap.Options{}, func(t *testing.T, f *texpFixture) {
+	forEachBackend(t, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline}, func(t *testing.T, f *texpFixture) {
 		root := f.insert(f.inbox, 0, "Old computers / to give away", 2*time.Hour, nil)
 		tk := uint64(root.id)
 		first := f.insert(f.inbox, tk, "Re: Old computers", 0, nil)
@@ -274,7 +275,7 @@ func TestThreadExport_OrderDedupAndNaming(t *testing.T) {
 }
 
 func TestThreadExport_ExcludesTrashAndJunk(t *testing.T) {
-	forEachBackend(t, protojmap.Options{}, func(t *testing.T, f *texpFixture) {
+	forEachBackend(t, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline}, func(t *testing.T, f *texpFixture) {
 		keep := f.insert(f.inbox, 0, "keep", 0, nil)
 		tk := uint64(keep.id)
 		f.insert(f.trash, tk, "binned", time.Hour, nil)
@@ -292,7 +293,7 @@ func TestThreadExport_ExcludesTrashAndJunk(t *testing.T) {
 }
 
 func TestThreadExport_OnlyTrashedMessagesAreExported(t *testing.T) {
-	forEachBackend(t, protojmap.Options{}, func(t *testing.T, f *texpFixture) {
+	forEachBackend(t, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline}, func(t *testing.T, f *texpFixture) {
 		a := f.insert(f.trash, 0, "a", 0, nil)
 		b := f.insert(f.junk, uint64(a.id), "b", time.Hour, nil)
 
@@ -308,7 +309,7 @@ func TestThreadExport_OnlyTrashedMessagesAreExported(t *testing.T) {
 }
 
 func TestThreadExport_SharedAccountFiltersByACL(t *testing.T) {
-	forEachBackend(t, protojmap.Options{}, func(t *testing.T, f *texpFixture) {
+	forEachBackend(t, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline}, func(t *testing.T, f *texpFixture) {
 		private := f.insert(f.inbox, 0, "private", 0, nil)
 		shared := f.insert(f.shared, uint64(private.id), "shared", time.Hour, nil)
 		onlyPrivate := f.insert(f.inbox, 0, "only private", 0, nil)
@@ -333,7 +334,7 @@ func TestThreadExport_SharedAccountFiltersByACL(t *testing.T) {
 }
 
 func TestThreadExport_NotFound(t *testing.T) {
-	forEachBackend(t, protojmap.Options{}, func(t *testing.T, f *texpFixture) {
+	forEachBackend(t, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline}, func(t *testing.T, f *texpFixture) {
 		for _, id := range []string{"t999999999", "nonsense", "t0"} {
 			if res, body := f.get(f.aliceKey, f.alice, id, "t.zip"); res.StatusCode != http.StatusNotFound {
 				t.Errorf("thread %q: status = %d, want 404; body = %s", id, res.StatusCode, body)
@@ -343,7 +344,7 @@ func TestThreadExport_NotFound(t *testing.T) {
 }
 
 func TestThreadExport_Auth(t *testing.T) {
-	forEachBackend(t, protojmap.Options{}, func(t *testing.T, f *texpFixture) {
+	forEachBackend(t, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline}, func(t *testing.T, f *texpFixture) {
 		m := f.insert(f.inbox, 0, "x", 0, nil)
 		if res, _ := f.get("", f.alice, threadWireID(m.id), "t.zip"); res.StatusCode != http.StatusUnauthorized {
 			t.Errorf("no credentials: status = %d, want 401", res.StatusCode)
@@ -359,7 +360,7 @@ func TestThreadExport_Auth(t *testing.T) {
 }
 
 func TestThreadExport_CountsAgainstDownloadLimit(t *testing.T) {
-	forEachBackend(t, protojmap.Options{DownloadRatePerSec: 1, DownloadBurstBytes: 32}, func(t *testing.T, f *texpFixture) {
+	forEachBackend(t, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline, DownloadRatePerSec: 1, DownloadBurstBytes: 32}, func(t *testing.T, f *texpFixture) {
 		m := f.insert(f.inbox, 0, "x", 0, nil)
 		if res, body := f.get(f.aliceKey, f.alice, threadWireID(m.id), "t.zip"); res.StatusCode != http.StatusOK {
 			t.Fatalf("first: status = %d, body = %s", res.StatusCode, body)
@@ -375,7 +376,7 @@ func TestThreadExport_CountsAgainstDownloadLimit(t *testing.T) {
 }
 
 func TestThreadExport_CapabilityAdvertised(t *testing.T) {
-	forEachBackend(t, protojmap.Options{}, func(t *testing.T, f *texpFixture) {
+	forEachBackend(t, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline}, func(t *testing.T, f *texpFixture) {
 		req, _ := http.NewRequest(http.MethodGet, f.httpd.URL+"/.well-known/jmap", nil)
 		req.Header.Set("Authorization", "Bearer "+f.aliceKey)
 		res, err := f.httpd.Client().Do(req)
@@ -400,7 +401,7 @@ func TestThreadExport_CapabilityAdvertised(t *testing.T) {
 }
 
 func TestThreadExporter_StreamEnforcesByteBound(t *testing.T) {
-	forEachBackend(t, protojmap.Options{}, func(t *testing.T, f *texpFixture) {
+	forEachBackend(t, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline}, func(t *testing.T, f *texpFixture) {
 		a := f.insert(f.inbox, 0, "a", 0, nil)
 		f.insert(f.inbox, uint64(a.id), "b", time.Hour, nil)
 		x := protojmap.NewThreadExporter(f.store)

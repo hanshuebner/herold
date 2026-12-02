@@ -14,6 +14,7 @@ import (
 	"github.com/hanshuebner/herold/internal/directory"
 	"github.com/hanshuebner/herold/internal/protojmap"
 	"github.com/hanshuebner/herold/internal/store"
+	"github.com/hanshuebner/herold/internal/testharness"
 )
 
 // recipientLookupFailStore wraps a store so FirstReceivedToForBlob
@@ -125,10 +126,10 @@ const ownerPolicy = "private, max-age=900, immutable"
 const chatPolicy = "private, max-age=300"
 
 func TestDownloadCache_WholeBlob_200Then304(t *testing.T) {
-	forEachBackend(t, protojmap.Options{}, func(t *testing.T, f *texpFixture) {
+	forEachBackend(t, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline}, func(t *testing.T, f *texpFixture) {
 		raw := multipartRaw("whole")
 		hash := f.insertReceived(raw, "")
-		get := cacheServer(t, f, f.store, protojmap.Options{})
+		get := cacheServer(t, f, f.store, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline})
 		acct := protojmap.AccountIDForPrincipal(f.alice)
 
 		res, body := get(f.aliceKey, acct, hash, "")
@@ -152,9 +153,9 @@ func TestDownloadCache_WholeBlob_200Then304(t *testing.T) {
 }
 
 func TestDownloadCache_PartBlob_200Then304(t *testing.T) {
-	forEachBackend(t, protojmap.Options{}, func(t *testing.T, f *texpFixture) {
+	forEachBackend(t, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline}, func(t *testing.T, f *texpFixture) {
 		hash := f.insertReceived(multipartRaw("part"), "")
-		get := cacheServer(t, f, f.store, protojmap.Options{})
+		get := cacheServer(t, f, f.store, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline})
 		acct := protojmap.AccountIDForPrincipal(f.alice)
 		id := hash + "/p3"
 
@@ -175,9 +176,9 @@ func TestDownloadCache_PartBlob_200Then304(t *testing.T) {
 // A part of a message that received the per-recipient header is still
 // a pure function of the hash: the header goes on whole blobs only.
 func TestDownloadCache_PartBlob_OfInjectedMessage_Cacheable(t *testing.T) {
-	forEachBackend(t, protojmap.Options{}, func(t *testing.T, f *texpFixture) {
+	forEachBackend(t, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline}, func(t *testing.T, f *texpFixture) {
 		hash := f.insertReceived(multipartRaw("partinj"), "rcpt@example.test")
-		get := cacheServer(t, f, f.store, protojmap.Options{})
+		get := cacheServer(t, f, f.store, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline})
 		res, _ := get(f.aliceKey, protojmap.AccountIDForPrincipal(f.alice), hash+"/p3", "")
 		if res.StatusCode != http.StatusOK {
 			t.Fatalf("status = %d", res.StatusCode)
@@ -187,10 +188,10 @@ func TestDownloadCache_PartBlob_OfInjectedMessage_Cacheable(t *testing.T) {
 }
 
 func TestDownloadCache_HeaderInjection_NotCached(t *testing.T) {
-	forEachBackend(t, protojmap.Options{}, func(t *testing.T, f *texpFixture) {
+	forEachBackend(t, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline}, func(t *testing.T, f *texpFixture) {
 		raw := multipartRaw("inject")
 		hash := f.insertReceived(raw, "rcpt@example.test")
-		get := cacheServer(t, f, f.store, protojmap.Options{})
+		get := cacheServer(t, f, f.store, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline})
 		acct := protojmap.AccountIDForPrincipal(f.alice)
 
 		res, body := get(f.aliceKey, acct, hash, "")
@@ -209,10 +210,10 @@ func TestDownloadCache_HeaderInjection_NotCached(t *testing.T) {
 }
 
 func TestDownloadCache_RecipientLookupFails_NotCached(t *testing.T) {
-	forEachBackend(t, protojmap.Options{}, func(t *testing.T, f *texpFixture) {
+	forEachBackend(t, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline}, func(t *testing.T, f *texpFixture) {
 		raw := multipartRaw("lookupfail")
 		hash := f.insertReceived(raw, "rcpt@example.test")
-		get := cacheServer(t, f, recipientLookupFailStore{f.store}, protojmap.Options{})
+		get := cacheServer(t, f, recipientLookupFailStore{f.store}, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline})
 		acct := protojmap.AccountIDForPrincipal(f.alice)
 
 		res, body := get(f.aliceKey, acct, hash, "")
@@ -232,13 +233,13 @@ func TestDownloadCache_RecipientLookupFails_NotCached(t *testing.T) {
 // A blob with no message row for the principal (delivery still in
 // flight, or an upload) may still gain the header when the row lands.
 func TestDownloadCache_NoMessageRow_NotCached(t *testing.T) {
-	forEachBackend(t, protojmap.Options{}, func(t *testing.T, f *texpFixture) {
+	forEachBackend(t, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline}, func(t *testing.T, f *texpFixture) {
 		raw := multipartRaw("norow")
 		ref, err := f.store.Blobs().Put(context.Background(), bytes.NewReader(raw))
 		if err != nil {
 			t.Fatalf("blob put: %v", err)
 		}
-		get := cacheServer(t, f, f.store, protojmap.Options{})
+		get := cacheServer(t, f, f.store, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline})
 		acct := protojmap.AccountIDForPrincipal(f.alice)
 
 		res, body := get(f.aliceKey, acct, ref.Hash, "")
@@ -264,9 +265,9 @@ func TestDownloadCache_NoMessageRow_NotCached(t *testing.T) {
 }
 
 func TestDownloadCache_Unauthorized_403NeverCachedOr304(t *testing.T) {
-	forEachBackend(t, protojmap.Options{}, func(t *testing.T, f *texpFixture) {
+	forEachBackend(t, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline}, func(t *testing.T, f *texpFixture) {
 		hash := f.insertReceived(multipartRaw("forbid"), "")
-		get := cacheServer(t, f, f.store, protojmap.Options{})
+		get := cacheServer(t, f, f.store, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline})
 		acct := protojmap.AccountIDForPrincipal(f.alice)
 
 		for _, id := range []string{hash, hash + "/p3"} {
@@ -280,8 +281,8 @@ func TestDownloadCache_Unauthorized_403NeverCachedOr304(t *testing.T) {
 }
 
 func TestDownloadCache_NotFound_NoCacheHeaders(t *testing.T) {
-	forEachBackend(t, protojmap.Options{}, func(t *testing.T, f *texpFixture) {
-		get := cacheServer(t, f, f.store, protojmap.Options{})
+	forEachBackend(t, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline}, func(t *testing.T, f *texpFixture) {
+		get := cacheServer(t, f, f.store, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline})
 		acct := protojmap.AccountIDForPrincipal(f.alice)
 		missing := strings.Repeat("ab", 32)
 		for _, id := range []string{missing, missing + "/p3"} {
@@ -298,7 +299,7 @@ func TestDownloadCache_NotFound_NoCacheHeaders(t *testing.T) {
 // "immutable", and a revoked membership turns the next request,
 // including a conditional one, into 403.
 func TestDownloadCache_ChatBlob_NonOwner(t *testing.T) {
-	forEachBackend(t, protojmap.Options{}, func(t *testing.T, f *texpFixture) {
+	forEachBackend(t, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline}, func(t *testing.T, f *texpFixture) {
 		ctx := context.Background()
 		raw := multipartRaw("chat")
 		ref, err := f.store.Blobs().Put(ctx, bytes.NewReader(raw))
@@ -334,7 +335,7 @@ func TestDownloadCache_ChatBlob_NonOwner(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("chat message: %v", err)
 		}
-		get := cacheServer(t, f, f.store, protojmap.Options{})
+		get := cacheServer(t, f, f.store, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline})
 		acct := protojmap.AccountIDForPrincipal(f.alice)
 
 		res, body := get(f.bobKey, acct, ref.Hash, "")
@@ -365,8 +366,8 @@ func TestDownloadCache_ChatBlob_NonOwner(t *testing.T) {
 
 // A 304 consumes no download budget, while a full response does.
 func TestDownloadCache_304ChargesNoRateLimit(t *testing.T) {
-	opts := protojmap.Options{DownloadRatePerSec: 1024, DownloadBurstBytes: 32}
-	forEachBackend(t, protojmap.Options{}, func(t *testing.T, f *texpFixture) {
+	opts := protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline, DownloadRatePerSec: 1024, DownloadBurstBytes: 32}
+	forEachBackend(t, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline}, func(t *testing.T, f *texpFixture) {
 		hash := f.insertReceived(multipartRaw("budget"), "")
 		get := cacheServer(t, f, f.store, opts)
 		acct := protojmap.AccountIDForPrincipal(f.alice)

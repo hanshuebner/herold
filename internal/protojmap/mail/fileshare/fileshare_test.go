@@ -19,6 +19,7 @@ import (
 	"github.com/hanshuebner/herold/internal/store"
 	"github.com/hanshuebner/herold/internal/storepg"
 	"github.com/hanshuebner/herold/internal/storesqlite"
+	"github.com/hanshuebner/herold/internal/testharness"
 )
 
 const testPublicBase = "https://mail.example.test"
@@ -1192,10 +1193,11 @@ func TestSessionCapability_AdvertisesConfiguredTTLs(t *testing.T) {
 	}
 
 	srv := protojmap.NewServer(st, dir, nil, nil, clk, protojmap.Options{
-		MaxCallsInRequest:  4,
-		PushPingInterval:   60 * time.Second,
-		PushCoalesceWindow: 50 * time.Millisecond,
-		DownloadRatePerSec: -1,
+		MaxCallsInRequest:     4,
+		PushPingInterval:      60 * time.Second,
+		PushCoalesceWindow:    50 * time.Millisecond,
+		DownloadRatePerSec:    -1,
+		DefaultMethodDeadline: testharness.JMAPTestMethodDeadline,
 	})
 	cfg := store.FileSharesConfig{
 		DefaultTTL:             14 * 24 * time.Hour,

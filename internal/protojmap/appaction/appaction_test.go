@@ -29,6 +29,7 @@ import (
 	"github.com/hanshuebner/herold/internal/storepg"
 	"github.com/hanshuebner/herold/internal/storesqlite"
 	"github.com/hanshuebner/herold/internal/sysconfig"
+	"github.com/hanshuebner/herold/internal/testharness"
 )
 
 var dataKey = []byte("appaction-test-data-key-32bytes!")
@@ -162,7 +163,8 @@ func newFixture(t *testing.T, st store.Store, clk *clock.FakeClock, maxPayload i
 
 	dir := directory.New(st.Meta(), nil, clk, nil)
 	srv := protojmap.NewServer(st, dir, nil, nil, clk, protojmap.Options{
-		DownloadRatePerSec: -1,
+		DownloadRatePerSec:    -1,
+		DefaultMethodDeadline: testharness.JMAPTestMethodDeadline,
 		SessionResolver: func(r *http.Request) (store.PrincipalID, auth.ScopeSet, bool) {
 			c, err := r.Cookie("test-session")
 			if err != nil {

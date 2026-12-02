@@ -89,7 +89,7 @@ func setupFTSFixture(t *testing.T) *ftsFixture {
 	w := storefts.NewWorker(idx, srv.Store, stringExtractor{}, nil, clk, storefts.WorkerOptions{})
 
 	dir := directory.New(srv.Store.Meta(), srv.Logger, srv.Clock, nil)
-	jmapServ := protojmap.NewServer(srv.Store, dir, nil, srv.Logger, srv.Clock, protojmap.Options{})
+	jmapServ := protojmap.NewServer(srv.Store, dir, nil, srv.Logger, srv.Clock, protojmap.Options{DefaultMethodDeadline: testharness.JMAPTestMethodDeadline})
 	chat.RegisterWithFTS(jmapServ.Registry(), srv.Store, idx, srv.Logger, srv.Clock, chat.DefaultLimits())
 
 	if err := srv.AttachJMAP("jmap", jmapServ, protojmap.ListenerModePlain); err != nil {

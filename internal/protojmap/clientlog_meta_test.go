@@ -28,6 +28,7 @@ import (
 	"github.com/hanshuebner/herold/internal/protojmap"
 	"github.com/hanshuebner/herold/internal/store"
 	"github.com/hanshuebner/herold/internal/storesqlite"
+	"github.com/hanshuebner/herold/internal/testharness"
 )
 
 // fetchSessionDescriptor fetches GET /.well-known/jmap and returns the
@@ -78,7 +79,8 @@ func upsertSessionRow(ctx context.Context, t *testing.T, st store.Store, row sto
 func newServerForStore(t *testing.T, fs store.Store, clk clock.Clock) *protojmap.Server {
 	t.Helper()
 	srv := protojmap.NewServer(fs, nil, nil, nil, clk, protojmap.Options{
-		DownloadRatePerSec: -1,
+		DownloadRatePerSec:    -1,
+		DefaultMethodDeadline: testharness.JMAPTestMethodDeadline,
 	})
 	return srv
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/hanshuebner/herold/internal/store"
 	"github.com/hanshuebner/herold/internal/storepg"
 	"github.com/hanshuebner/herold/internal/storesqlite"
+	"github.com/hanshuebner/herold/internal/testharness"
 )
 
 // countingStore counts the metadata reads the session descriptor and
@@ -172,7 +173,7 @@ func newStateFixture(t *testing.T, raw store.Store, clk *clock.FakeClock) *state
 	f.key = key
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	dir := directory.New(st.Meta(), logger, clk, nil)
-	f.srv = protojmap.NewServer(st, dir, nil, logger, clk, protojmap.Options{DownloadRatePerSec: -1})
+	f.srv = protojmap.NewServer(st, dir, nil, logger, clk, protojmap.Options{DownloadRatePerSec: -1, DefaultMethodDeadline: testharness.JMAPTestMethodDeadline})
 	mail.Register(f.srv.Registry(), st, logger, clk)
 	f.httpd = httptest.NewServer(f.srv.Handler())
 	t.Cleanup(f.httpd.Close)

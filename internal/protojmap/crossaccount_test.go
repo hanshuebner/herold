@@ -21,6 +21,7 @@ import (
 	"github.com/hanshuebner/herold/internal/protojmap/mail/thread"
 	"github.com/hanshuebner/herold/internal/store"
 	"github.com/hanshuebner/herold/internal/storesqlite"
+	"github.com/hanshuebner/herold/internal/testharness"
 )
 
 // crossFixture wires a single store with two principals — alice and
@@ -89,10 +90,11 @@ func newCrossFixture(t *testing.T, aliceRights store.ACLRights) *crossFixture {
 	}
 
 	srv := protojmap.NewServer(fs, dir, nil, nil, clk, protojmap.Options{
-		MaxCallsInRequest:  8,
-		PushPingInterval:   60 * time.Second,
-		PushCoalesceWindow: 50 * time.Millisecond,
-		DownloadRatePerSec: -1,
+		MaxCallsInRequest:     8,
+		PushPingInterval:      60 * time.Second,
+		PushCoalesceWindow:    50 * time.Millisecond,
+		DownloadRatePerSec:    -1,
+		DefaultMethodDeadline: testharness.JMAPTestMethodDeadline,
 	})
 	mailbox.Register(srv.Registry(), fs, nil, clk)
 	email.Register(srv.Registry(), fs, nil, clk)
