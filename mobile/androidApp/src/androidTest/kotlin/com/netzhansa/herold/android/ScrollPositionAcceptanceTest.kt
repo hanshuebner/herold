@@ -11,6 +11,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -108,12 +111,12 @@ class ScrollPositionAcceptanceTest {
         val primary = seedInbox("Lane439P", category = null)
         val promotions = seedInbox("Lane439C", category = LANE)
         compose.awaitTag("inbox-tab-$LANE")
-        compose.onNodeWithTag("inbox-tab-primary").performClick()
+        compose.selectLane("primary")
         compose.awaitTag("thread-row-${primary.first().threadId}")
 
         val primaryRow = compose.scrollPastTheFold("inbox-list", compose.leadingRow("inbox-list"))
 
-        compose.onNodeWithTag("inbox-tab-$LANE").performClick()
+        compose.selectLane(LANE)
         compose.awaitTag("thread-row-${promotions.first().threadId}")
         val laneTop = compose.leadingRow("inbox-list")
         assertNotEquals("the lane opened on the other lane's row", primaryRow, laneTop)
@@ -129,7 +132,7 @@ class ScrollPositionAcceptanceTest {
         )
 
         // The other lane kept its own offset rather than taking this one.
-        compose.onNodeWithTag("inbox-tab-primary").performClick()
+        compose.selectLane("primary")
         compose.awaitTag("inbox-list")
         assertEquals(
             "the primary lane did not come back at its own row",
@@ -273,6 +276,30 @@ private const val TIMEOUT_MS = 30_000L
 
 /** The test tag a conversation row in a message list carries. */
 internal const val THREAD_ROW = "thread-row-"
+
+/**
+ * Picks the lane [lane] names. An instance that earlier suites have
+ * filled carries more lanes than the tab strip shows at once, so the
+ * strip is swiped until the tab's centre is inside it before the tap.
+ */
+internal fun ComposeTestRule.selectLane(lane: String) {
+    val tab = "inbox-tab-$lane"
+    repeat(TAB_SWIPES) {
+        waitForIdle()
+        val strip = onNodeWithTag("inbox-tabs").fetchSemanticsNode().boundsInWindow
+        val centre = onNodeWithTag(tab).fetchSemanticsNode().boundsInWindow.center
+        if (centre.x > strip.left && centre.x < strip.right) {
+            onNodeWithTag(tab).performClick()
+            return
+        }
+        onNodeWithTag("inbox-tabs").performTouchInput {
+            if (centre.x <= strip.left) swipeRight() else swipeLeft()
+        }
+    }
+    error("the tab \"$tab\" never came into view in the lane strip")
+}
+
+private const val TAB_SWIPES = 8
 
 internal fun ComposeTestRule.awaitTag(tag: String, timeoutMs: Long = TIMEOUT_MS) {
     waitUntil(timeoutMs) { onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
