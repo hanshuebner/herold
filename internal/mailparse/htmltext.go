@@ -56,7 +56,9 @@ func ExtractTextFromHTML(htmlSrc string) string {
 	return CollapseWhitespace(b.String())
 }
 
-// CollapseWhitespace collapses every run of whitespace in s (spaces, tabs,
+// CollapseWhitespace first decodes the preheader-padding entities and drops
+// zero-width padding characters (see paddingEntity, isPaddingInvisible),
+// then collapses every run of whitespace in s (spaces, tabs,
 // CR, LF) to a single space and trims leading/trailing whitespace, per
 // strings.Fields' definition of whitespace. This is the single whitespace
 // policy behind the JMAP Email.preview field: ExtractTextFromHTML applies
@@ -69,33 +71,52 @@ func ExtractTextFromHTML(htmlSrc string) string {
 // (re #265).
 func CollapseWhitespace(s string) string {
 	if strings.IndexByte(s, '&') >= 0 {
-		s = entityRef.ReplaceAllStringFunc(s, html.UnescapeString)
+		s = paddingEntity.ReplaceAllStringFunc(s, func(m string) string {
+			if rest, ok := strings.CutPrefix(m, "&amp;"); ok {
+				m = "&" + rest
+			}
+			return html.UnescapeString(m)
+		})
 	}
-	s = strings.Map(func(r rune) rune {
+	rs := []rune(s)
+	out := make([]rune, 0, len(rs))
+	for i, r := range rs {
 		switch {
 		case r == 0x00A0:
-			return ' '
-		case isInvisible(r):
-			return -1
+			out = append(out, ' ')
+		case isPaddingInvisible(r):
+			// dropped
+		case r == 0x200D:
+			// Zero width joiner glues emoji sequences and joins letters
+			// in Indic/Arabic scripts; it is padding only when it does
+			// not sit between two visible runes.
+			if i > 0 && i+1 < len(rs) && isVisibleRune(rs[i-1]) && isVisibleRune(rs[i+1]) {
+				out = append(out, r)
+			}
+		default:
+			out = append(out, r)
 		}
-		return r
-	}, s)
-	return strings.Join(strings.Fields(s), " ")
+	}
+	return strings.Join(strings.Fields(string(out)), " ")
 }
 
-// entityRef matches a complete, semicolon-terminated character reference.
-// Preview text is decoded once more than the source encoding supplies, so
-// text/plain bodies and double-encoded HTML ("&amp;zwnj;") yield decoded
-// text; a bare ampersand ("Tom & Jerry", "?a=1&co=2") never matches.
-var entityRef = regexp.MustCompile(`&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});`)
+// paddingEntity matches the character references that preheader padding
+// uses, in single- and double-encoded (&amp;-prefixed) form. Every other
+// entity (&lt; &gt; &amp; ...) stays literal text, and a bare ampersand
+// never matches.
+var paddingEntity = regexp.MustCompile(`&(?:amp;)?(?:zwnj|zwj|nbsp|shy|#8203|#[xX]200[bB]|#847|#[xX]34[fF]|#8204|#[xX]200[cC]|#65279|#[xX][fF][eE][fF][fF]|#160);`)
 
-// isInvisible reports whether r is a zero-width or formatting character
-// that renders as nothing: U+200B..U+200D, U+2060, U+FEFF, U+00AD, and the
-// rest of the Unicode format category used for preheader padding.
-func isInvisible(r rune) bool {
+// isPaddingInvisible reports whether r is a zero-width character that
+// renders as nothing and is used for preheader padding: U+200B, U+200C,
+// U+2060, U+FEFF, U+00AD, U+034F. Bidi marks (LRM/RLM/ALM) are retained.
+func isPaddingInvisible(r rune) bool {
 	switch r {
-	case 0x00AD, 0x034F, 0x061C, 0x180E, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x2060, 0xFEFF:
+	case 0x00AD, 0x034F, 0x200B, 0x200C, 0x2060, 0xFEFF:
 		return true
 	}
-	return unicode.Is(unicode.Cf, r)
+	return false
+}
+
+func isVisibleRune(r rune) bool {
+	return !unicode.IsSpace(r) && !isPaddingInvisible(r) && r != 0x200D
 }
