@@ -1,7 +1,9 @@
 package mailparse
 
 import (
+	"regexp"
 	"strings"
+	"unicode"
 
 	"golang.org/x/net/html"
 )
@@ -66,5 +68,34 @@ func ExtractTextFromHTML(htmlSrc string) string {
 // reflow -- so the two Email.preview computation sites agree byte-for-byte
 // (re #265).
 func CollapseWhitespace(s string) string {
+	if strings.IndexByte(s, '&') >= 0 {
+		s = entityRef.ReplaceAllStringFunc(s, html.UnescapeString)
+	}
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r == 0x00A0:
+			return ' '
+		case isInvisible(r):
+			return -1
+		}
+		return r
+	}, s)
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// entityRef matches a complete, semicolon-terminated character reference.
+// Preview text is decoded once more than the source encoding supplies, so
+// text/plain bodies and double-encoded HTML ("&amp;zwnj;") yield decoded
+// text; a bare ampersand ("Tom & Jerry", "?a=1&co=2") never matches.
+var entityRef = regexp.MustCompile(`&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});`)
+
+// isInvisible reports whether r is a zero-width or formatting character
+// that renders as nothing: U+200B..U+200D, U+2060, U+FEFF, U+00AD, and the
+// rest of the Unicode format category used for preheader padding.
+func isInvisible(r rune) bool {
+	switch r {
+	case 0x00AD, 0x034F, 0x061C, 0x180E, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x2060, 0xFEFF:
+		return true
+	}
+	return unicode.Is(unicode.Cf, r)
 }
