@@ -20,7 +20,7 @@ func TestPreviewInvisibleAndEntityText(t *testing.T) {
 		{"html decoded zwnj mixed", ExtractTextFromHTML("<p>8 EUR&zwnj;&zwnj;&#8203;&#65279;&shy; Rabatt</p>"), "8 EUR Rabatt"},
 		{"html double encoded", ExtractTextFromHTML("<p>Hallo &amp;zwnj; &amp;zwnj; &amp;nbsp; Welt</p>"), "Hallo Welt"},
 		{"plain entity text", CollapseWhitespace("Hallo " + zwnjRun + " &nbsp; Welt"), "Hallo Welt"},
-		{"plain decoded zwnj", CollapseWhitespace("Hallo ‌ ‌​⁠\ufeff­ Welt !"), "Hallo Welt !"},
+		{"plain decoded zwnj", CollapseWhitespace("Hallo \u200c \u200c\u200b\u2060\ufeff\u00ad Welt\u00a0!"), "Hallo Welt !"},
 		{"plain ampersand kept", CollapseWhitespace("Tom & Jerry &co"), "Tom & Jerry &co"},
 		{"double-encoded zwj and shy", CollapseWhitespace("a &amp;zwj; &amp;shy; &#x34F; &#847; &#8204; &#xFEFF; &#65279; &#160; b"), "a b"},
 	}
