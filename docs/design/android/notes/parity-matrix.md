@@ -35,6 +35,7 @@ presentation-level and not yet built.
 | `02-mail-basics` — undo-send window (`REQ-MAIL-14`, `REQ-SET-06`) | presentation | done (milestone 2a, #354); the phone holds the message in its own outbox for the window instead of the suite's server-side `sendAt`, so an undo costs no round trip and works offline | #354 |
 | `02-mail-basics` — signature on compose (`REQ-MAIL-100/101`) | presentation | todo | — |
 | `02-mail-basics` — Bcc field and the From-picker verification gating (`REQ-IDENT-60`) | presentation | todo (the model carries Bcc; no field yet) | — |
+| `28-app-actions` — app actions in the thread menu, handoff to the app and reply drafts (`REQ-APPS-01..18`) | presentation | todo | — |
 | `03-labels` — label CRUD, apply/remove | protocol | n/a | — |
 | `03-labels` — label chips and apply/remove picker | presentation | done (milestone 1a) | #327 |
 | `03-labels` — sidebar label tree UI | presentation | done (#374); the navigation drawer carries Inbox, Snoozed, the system folders in the suite's sidebar order (`REQ-UI-13b`) and the label tree below them, nested by parent with a colour swatch and unread counts. Opening one lists its conversations with the inbox's row model, and the sync engine fills that mailbox on demand | #374 |

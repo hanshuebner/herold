@@ -20,7 +20,7 @@ func TestManifestValidates(t *testing.T) {
 	if err != nil || len(warnings) != 0 {
 		t.Fatalf("ParseManifest: %v %v", err, warnings)
 	}
-	if len(m.Extensions) != 5 || m.AppKey != DefaultAppKey {
+	if len(m.Extensions) != 6 || m.AppKey != DefaultAppKey {
 		t.Fatalf("manifest = %+v", m)
 	}
 	c := apps.NewClient(apps.ClientOptions{AllowedInsecureOrigins: []string{s.Origin()}})
@@ -52,9 +52,14 @@ func TestVerifySignature(t *testing.T) {
 
 func invoke(t *testing.T, s *Server, c *apps.Client, ext string, key string) (apps.Result, error) {
 	t.Helper()
+	var result string
+	if ext == ExtReply {
+		result = apps.ResultComposeReply
+	}
 	return c.Invoke(context.Background(), apps.Invocation{
-		Origin: s.Origin(), Endpoint: "/actions/" + ext, Key: []byte(key), Now: time.Now(),
-		Context: apps.InvocationContext{InvocationID: apps.NewInvocationID(), Messages: []apps.MessageInfo{{Index: 1}}},
+		Origin: s.Origin(), Endpoint: "/actions/" + ext, Key: []byte(key), Now: time.Now(), Result: result,
+		Context: apps.InvocationContext{InvocationID: apps.NewInvocationID(),
+			Thread: apps.ThreadInfo{MessageCount: 1}, Messages: []apps.MessageInfo{{Index: 1}}},
 		Messages: func(ctx context.Context, fn func(int, io.Reader) error) error {
 			return fn(1, strings.NewReader("Subject: x\r\n\r\ny\r\n"))
 		},
@@ -81,6 +86,10 @@ func TestExtensions(t *testing.T) {
 
 	if res, err := invoke(t, s, c, ExtNotice, "k"); err != nil || res.Text != "Fake app received 1 messages." {
 		t.Fatalf("notice = %+v, %v", res, err)
+	}
+	if res, err := invoke(t, s, c, ExtReply, "k"); err != nil || res.Type != apps.ResponseComposeReply ||
+		res.Message != 1 || res.Text != ReplyText || len(res.Cc) != 1 || res.Cc[0] != ReplyCc {
+		t.Fatalf("reply = %+v, %v", res, err)
 	}
 	var ie *apps.InvokeError
 	if _, err := invoke(t, s, c, ExtReject, "k"); !errors.As(err, &ie) || ie.Kind != apps.ErrorRejected || ie.Text != RejectText {

@@ -14,6 +14,7 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
+	"net/mail"
 	"net/textproto"
 	"net/url"
 	"strconv"
@@ -31,6 +32,10 @@ const (
 	MaxResponseBytes = 64 * 1024
 	// MaxTextRunes bounds the notice and error texts passed to the user.
 	MaxTextRunes = 500
+	// MaxReplyTextRunes bounds the text of a reply draft (REQ-APP-46).
+	MaxReplyTextRunes = 20000
+	// MaxReplyCc bounds the Cc addresses of a reply draft (REQ-APP-46).
+	MaxReplyCc = 10
 	// SignatureTolerance is the clock skew apps accept on Herold-Signature.
 	SignatureTolerance = 300 * time.Second
 )
@@ -42,10 +47,11 @@ const (
 	HeaderAppAPI       = "Herold-App-Api"
 )
 
-// Response types an app may answer with (REQ-APP-44).
+// Response types an app may answer with (REQ-APP-44, REQ-APP-46).
 const (
-	ResponseOpenURL = "open_url"
-	ResponseNotice  = "notice"
+	ResponseOpenURL      = "open_url"
+	ResponseNotice       = "notice"
+	ResponseComposeReply = "compose_reply"
 )
 
 // Party is a user or account identity in the invocation context.
@@ -92,6 +98,9 @@ type Invocation struct {
 	Origin string
 	// Endpoint is the extension's absolute path under Origin.
 	Endpoint string
+	// Result is the extension's declared result (REQ-APP-24); it selects
+	// the response types the app may answer with.
+	Result string
 	// Key is the HMAC key: the secret's base64url text as presented to
 	// the administrator (REQ-APP-43).
 	Key []byte
@@ -105,14 +114,19 @@ type Invocation struct {
 	Now time.Time
 }
 
-// Result is a validated app response (REQ-APP-44).
+// Result is a validated app response (REQ-APP-44, REQ-APP-46).
 type Result struct {
-	// Type is ResponseOpenURL or ResponseNotice.
+	// Type is ResponseOpenURL, ResponseNotice or ResponseComposeReply.
 	Type string
 	// URL is set for ResponseOpenURL.
 	URL string
-	// Text is set for ResponseNotice.
+	// Text is set for ResponseNotice and ResponseComposeReply.
 	Text string
+	// Message is the 1-based index of the message a ResponseComposeReply
+	// answers.
+	Message int
+	// Cc holds the Cc addresses of a ResponseComposeReply.
+	Cc []string
 	// Status is the app's HTTP status.
 	Status int
 	// RequestBytes is the size of the request body sent.
@@ -303,7 +317,7 @@ func (c *Client) Invoke(ctx context.Context, inv Invocation) (Result, error) {
 		return Result{}, &InvokeError{Kind: ErrorUnavailable, Status: resp.StatusCode,
 			Reason: "read response: " + err.Error(), RequestBytes: size, Timeout: errorIsTimeout(err)}
 	}
-	res, ierr := c.validateResponse(inv.Origin, resp, body)
+	res, ierr := c.validateResponse(inv, resp, body)
 	if ierr != nil {
 		ierr.Status = resp.StatusCode
 		ierr.RequestBytes = size
@@ -319,10 +333,13 @@ type wireResponse struct {
 	URL   string `json:"url"`
 	Text  string `json:"text"`
 	Error string `json:"error"`
+	// Message and Cc belong to compose_reply.
+	Message int      `json:"message"`
+	Cc      []string `json:"cc"`
 }
 
-// validateResponse applies REQ-APP-44 to one app response.
-func (c *Client) validateResponse(origin string, resp *http.Response, body []byte) (Result, *InvokeError) {
+// validateResponse applies REQ-APP-44 and REQ-APP-46 to one app response.
+func (c *Client) validateResponse(inv Invocation, resp *http.Response, body []byte) (Result, *InvokeError) {
 	unavailable := func(format string, args ...any) *InvokeError {
 		return &InvokeError{Kind: ErrorUnavailable, Reason: fmt.Sprintf(format, args...)}
 	}
@@ -349,9 +366,13 @@ func (c *Client) validateResponse(origin string, resp *http.Response, body []byt
 	if err := json.Unmarshal(body, &wr); err != nil {
 		return Result{}, unavailable("response is not JSON: %v", err)
 	}
+	composes := inv.Result == ResultComposeReply
+	if wr.Type == ResponseOpenURL && composes || wr.Type == ResponseComposeReply && !composes {
+		return Result{}, unavailable("response type %q does not match the extension result %q", wr.Type, inv.Result)
+	}
 	switch wr.Type {
 	case ResponseOpenURL:
-		u, err := c.checkOpenURL(origin, wr.URL)
+		u, err := c.checkOpenURL(inv.Origin, wr.URL)
 		if err != nil {
 			return Result{}, unavailable("open_url: %v", err)
 		}
@@ -362,9 +383,46 @@ func (c *Client) validateResponse(origin string, resp *http.Response, body []byt
 			return Result{}, unavailable("notice without text")
 		}
 		return Result{Type: ResponseNotice, Text: text}, nil
+	case ResponseComposeReply:
+		res, err := checkComposeReply(wr, inv.Context.Thread.MessageCount)
+		if err != nil {
+			return Result{}, unavailable("compose_reply: %v", err)
+		}
+		return res, nil
 	default:
 		return Result{}, unavailable("unknown response type %q", wr.Type)
 	}
+}
+
+// checkComposeReply validates a reply draft for a thread of messageCount
+// messages (REQ-APP-46).
+func checkComposeReply(wr wireResponse, messageCount int) (Result, error) {
+	if wr.Message < 1 || wr.Message > messageCount {
+		return Result{}, fmt.Errorf("message %d is not in 1..%d", wr.Message, messageCount)
+	}
+	text := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(wr.Text)
+	if utf8.RuneCountInString(text) > MaxReplyTextRunes {
+		return Result{}, fmt.Errorf("text exceeds %d characters", MaxReplyTextRunes)
+	}
+	if text = plainText(text, MaxReplyTextRunes); text == "" {
+		return Result{}, errors.New("text is empty")
+	}
+	if len(wr.Cc) > MaxReplyCc {
+		return Result{}, fmt.Errorf("more than %d cc addresses", MaxReplyCc)
+	}
+	cc := []string{}
+	seen := make(map[string]bool, len(wr.Cc))
+	for i, raw := range wr.Cc {
+		a, err := mail.ParseAddress(raw)
+		if err != nil || a.Name != "" || a.Address != raw || strings.ContainsFunc(raw, unicode.IsControl) {
+			return Result{}, fmt.Errorf("cc[%d] is not a bare email address", i)
+		}
+		if key := strings.ToLower(raw); !seen[key] {
+			seen[key] = true
+			cc = append(cc, raw)
+		}
+	}
+	return Result{Type: ResponseComposeReply, Text: text, Message: wr.Message, Cc: cc}, nil
 }
 
 // checkOpenURL verifies raw is an absolute URL under origin: https, or
@@ -393,11 +451,14 @@ func (c *Client) checkOpenURL(origin, raw string) (string, error) {
 // PlainText reduces s to at most MaxTextRunes runes of plain text:
 // invalid UTF-8 and control characters other than newline become
 // spaces, and surrounding whitespace is trimmed.
-func PlainText(s string) string {
+func PlainText(s string) string { return plainText(s, MaxTextRunes) }
+
+// plainText is PlainText with the bound given by maxRunes.
+func plainText(s string, maxRunes int) string {
 	var b strings.Builder
 	n := 0
 	for _, r := range strings.ToValidUTF8(s, " ") {
-		if n >= MaxTextRunes {
+		if n >= maxRunes {
 			break
 		}
 		if r != '\n' && (unicode.IsControl(r) || r == utf8.RuneError) {

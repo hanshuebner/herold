@@ -84,6 +84,7 @@ type action struct {
 	AppName     apps.LocalizedText `json:"appName"`
 	Label       apps.LocalizedText `json:"label"`
 	Icon        string             `json:"icon"`
+	Result      string             `json:"result,omitempty"`
 }
 
 // capabilityValue is the account-level descriptor of Capability.
@@ -117,6 +118,7 @@ func (h *handler) offeredActions(ctx context.Context, pid store.PrincipalID) ([]
 				AppName:     m.Name,
 				Label:       e.Label,
 				Icon:        e.Icon,
+				Result:      e.Result,
 			})
 		}
 	}
@@ -160,6 +162,15 @@ type invokeResponse struct {
 	Type string `json:"type"`
 	URL  string `json:"url,omitempty"`
 	Text string `json:"text,omitempty"`
+}
+
+// composeReplyResponse is the AppAction/invoke result carrying a reply
+// draft for the suite's composer (REQ-APP-46, REQ-APP-51).
+type composeReplyResponse struct {
+	Type    string       `json:"type"`
+	EmailID protojmap.Id `json:"emailId"`
+	Text    string       `json:"text"`
+	Cc      []string     `json:"cc"`
 }
 
 // outcome is what one invocation recorded for audit and logs.
@@ -262,6 +273,7 @@ func (i invokeHandler) Execute(ctx context.Context, raw json.RawMessage) (any, *
 	inv := apps.Invocation{
 		Origin:   app.Origin,
 		Endpoint: ext.Endpoint,
+		Result:   ext.Result,
 		Key:      key,
 		Now:      h.opts.Clock.Now(),
 		Context: apps.InvocationContext{
@@ -321,10 +333,19 @@ func (i invokeHandler) Execute(ctx context.Context, raw json.RawMessage) (any, *
 		h.log.Warn("apps.invoke.record_failed", "activity", observe.ActivityInternal, "err", err)
 	}
 	h.audit(ctx, p, oc, store.OutcomeSuccess)
-	if res.Type == apps.ResponseOpenURL {
+	switch res.Type {
+	case apps.ResponseOpenURL:
 		return invokeResponse{Type: "openUrl", URL: res.URL}, nil
+	case apps.ResponseComposeReply:
+		return composeReplyResponse{
+			Type:    "composeReply",
+			EmailID: strconv.FormatUint(uint64(exp.Messages[res.Message-1].MessageID), 10),
+			Text:    res.Text,
+			Cc:      res.Cc,
+		}, nil
+	default:
+		return invokeResponse{Type: "notice", Text: res.Text}, nil
 	}
-	return invokeResponse{Type: "notice", Text: res.Text}, nil
 }
 
 // audit writes the app.invoke audit row and its log line (REQ-APP-45).

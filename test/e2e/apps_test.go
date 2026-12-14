@@ -43,7 +43,9 @@ type appsFlow struct {
 	key    string
 	alice  store.Principal
 	thread string
-	raws   [][]byte
+	// lastEmail is the JMAP id of the thread's newest message.
+	lastEmail string
+	raws      [][]byte
 }
 
 func (f *appsFlow) adminDo(method, path string, body any) (int, []byte) {
@@ -195,6 +197,15 @@ func (f *appsFlow) seedThread() {
 		}
 	}
 	f.thread = fmt.Sprintf("t%d", key)
+	msgs, err := f.st.Meta().ListMessages(ctx, inbox, store.MessageFilter{Limit: 10})
+	if err != nil || len(msgs) != 2 {
+		f.t.Fatalf("ListMessages: %v (%d)", err, len(msgs))
+	}
+	for _, m := range msgs {
+		if uint64(m.ID) != key {
+			f.lastEmail = strconv.FormatUint(uint64(m.ID), 10)
+		}
+	}
 }
 
 // sawExtension reports whether invs holds an invocation of ext.
@@ -217,7 +228,7 @@ func sha(b []byte) string {
 // approves and enables the app over REST; the thread downloads as a zip
 // of its messages; AppAction/invoke hands the thread to the fake, which
 // verifies the signature and receives the messages in order, and each
-// of the fake's answers maps to its JMAP result: openUrl, notice,
+// of the fake's answers maps to its JMAP result: openUrl, notice, composeReply,
 // appRejected, appUnavailable (5xx and timeout) and tooLarge.
 func TestApps_EndToEnd(t *testing.T) {
 	fixtures.Run(t, func(t *testing.T, newStore fixtures.BackendFactory) {
@@ -300,7 +311,7 @@ func TestApps_EndToEnd(t *testing.T) {
 			}
 		}
 
-		// The session offers the fake's five actions (REQ-APP-50).
+		// The session offers the fake's six actions (REQ-APP-50).
 		_, sess := f.jmapGet(jmap, "/.well-known/jmap")
 		var sd struct {
 			Accounts map[string]struct {
@@ -312,7 +323,7 @@ func TestApps_EndToEnd(t *testing.T) {
 			} `json:"accounts"`
 		}
 		_ = json.Unmarshal(sess, &sd)
-		if acts := sd.Accounts[protojmap.AccountIDForPrincipal(f.alice.ID)].AccountCapabilities[string(appaction.Capability)].Actions; len(acts) != 5 {
+		if acts := sd.Accounts[protojmap.AccountIDForPrincipal(f.alice.ID)].AccountCapabilities[string(appaction.Capability)].Actions; len(acts) != 6 {
 			t.Fatalf("offered actions = %+v (session %s)", acts, sess)
 		}
 
@@ -370,6 +381,12 @@ func TestApps_EndToEnd(t *testing.T) {
 			args["text"] != "Fake app received 2 messages." {
 			t.Errorf("notice = %v", args)
 		}
+		// composeReply: the draft answers the thread's last message.
+		_, args = f.invoke(jmap, appID, fakeapp.ExtReply)
+		if args["type"] != "composeReply" || args["text"] != fakeapp.ReplyText ||
+			fmt.Sprint(args["cc"]) != "["+fakeapp.ReplyCc+"]" || args["emailId"] != f.lastEmail {
+			t.Errorf("reply = %v, want a draft for email %s", args, f.lastEmail)
+		}
 		// appRejected carries the app's text.
 		if name, args = f.invoke(jmap, appID, fakeapp.ExtReject); name != "error" || args["type"] != "appRejected" ||
 			args["description"] != fakeapp.RejectText {
@@ -415,7 +432,7 @@ func TestApps_EndToEnd(t *testing.T) {
 
 		// Audit and last_invoked_at (REQ-APP-45).
 		entries, err := f.st.Meta().ListAuditLog(context.Background(), store.AuditLogFilter{Action: "app.invoke"})
-		if err != nil || len(entries) != 6 {
+		if err != nil || len(entries) != 7 {
 			t.Fatalf("app.invoke audit rows = %d, %v", len(entries), err)
 		}
 		stored, _ := f.st.Meta().GetApp(context.Background(), store.AppID(app.ID))

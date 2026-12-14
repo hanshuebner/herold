@@ -96,6 +96,32 @@ func TestParseManifest_UnknownPointDroppedWithWarning(t *testing.T) {
 	}
 }
 
+// TestParseManifest_Result covers REQ-APP-24: a declared result is kept
+// and changes the digest, an unknown one drops the extension, and a
+// manifest without results keeps its canonical form.
+func TestParseManifest_Result(t *testing.T) {
+	doc := func(result string) string {
+		return `{"herold_app":1,"app_key":"a.b.c","name":{"en":"N"},"extensions":[
+			{"point":"thread.action","id":"x","label":{"en":"X"},"scopes":[],"endpoint":"/x"` + result + `}]}`
+	}
+	plain, _ := mustParse(t, doc(``))
+	canon, plainDigest := plain.Canonical()
+	if strings.Contains(string(canon), "result") {
+		t.Fatalf("canonical form names an undeclared result: %s", canon)
+	}
+	reply, warnings := mustParse(t, doc(`,"result":"compose_reply"`))
+	if len(warnings) != 0 || reply.Extensions[0].Result != ResultComposeReply {
+		t.Fatalf("extensions = %+v, warnings = %v", reply.Extensions, warnings)
+	}
+	if _, d := reply.Canonical(); d == plainDigest {
+		t.Fatal("declaring a result left the digest unchanged")
+	}
+	dropped, warnings := mustParse(t, doc(`,"result":"open_window"`))
+	if len(dropped.Extensions) != 0 || len(warnings) != 1 || !strings.Contains(warnings[0], "open_window") {
+		t.Fatalf("extensions = %+v, warnings = %v", dropped.Extensions, warnings)
+	}
+}
+
 func TestParseManifest_Rejections(t *testing.T) {
 	base := func(ext string) string {
 		return `{"herold_app":1,"app_key":"a.b.c","name":{"en":"N"},"extensions":[` + ext + `]}`

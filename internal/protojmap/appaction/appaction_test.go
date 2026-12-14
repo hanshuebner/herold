@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -109,7 +110,9 @@ func forEachBackend(t *testing.T, fn func(t *testing.T, st store.Store, clk *clo
 
 const manifestTmpl = `{"herold_app":1,"app_key":"test.appaction","name":{"en":"Forum"},
  "extensions":[{"point":"thread.action","id":"offer","label":{"en":"Create offer","de":"Angebot"},"icon":"gift",
- "scopes":[%s],"endpoint":"/hook"}]}`
+ "scopes":[%[1]s],"endpoint":"/hook"},
+ {"point":"thread.action","id":"reply","label":{"en":"Draft reply"},"icon":"send","result":"compose_reply",
+ "scopes":[%[1]s],"endpoint":"/reply"}]}`
 
 func newFixture(t *testing.T, st store.Store, clk *clock.FakeClock, maxPayload int64, scopes string) *fixture {
 	t.Helper()
@@ -297,7 +300,7 @@ func TestCapability_OfferedActionsAndState(t *testing.T) {
 		var v struct {
 			Actions []map[string]any `json:"actions"`
 		}
-		if err := json.Unmarshal(acct.AccountCapabilities[string(appaction.Capability)], &v); err != nil || len(v.Actions) != 1 {
+		if err := json.Unmarshal(acct.AccountCapabilities[string(appaction.Capability)], &v); err != nil || len(v.Actions) != 2 {
 			t.Fatalf("account capability = %s", acct.AccountCapabilities[string(appaction.Capability)])
 		}
 		a := v.Actions[0]
@@ -305,6 +308,10 @@ func TestCapability_OfferedActionsAndState(t *testing.T) {
 			a["point"] != "thread.action" || a["icon"] != "gift" ||
 			a["label"].(map[string]any)["de"] != "Angebot" || a["appName"].(map[string]any)["en"] != "Forum" {
 			t.Fatalf("action = %v", a)
+		}
+		// REQ-APP-24: only a declared result is advertised.
+		if _, ok := a["result"]; ok || v.Actions[1]["result"] != "compose_reply" {
+			t.Fatalf("results of the actions = %v", v.Actions)
 		}
 		raw, _ := json.Marshal(a)
 		if strings.Contains(string(raw), "hook") || strings.Contains(string(raw), "127.0.0.1") {
@@ -491,6 +498,49 @@ func TestInvoke_AppErrors(t *testing.T) {
 		app, _ := st.Meta().GetApp(context.Background(), f.app.ID)
 		if !app.LastInvokedAt.IsZero() {
 			t.Error("last_invoked_at recorded for failed invocations")
+		}
+	})
+}
+
+// TestInvoke_ComposeReply covers REQ-APP-46: the app's message index
+// becomes the JMAP id of that message, and a draft from an extension
+// that declares no result is refused.
+func TestInvoke_ComposeReply(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, st store.Store, clk *clock.FakeClock) {
+		f := newFixture(t, st, clk, 0, `"thread.raw"`)
+		msgs, err := st.Meta().ListMessages(context.Background(), f.inbox, store.MessageFilter{Limit: 10})
+		if err != nil || len(msgs) != 2 {
+			t.Fatalf("ListMessages: %v (%d)", err, len(msgs))
+		}
+		slices.SortFunc(msgs, func(a, b store.Message) int { return a.ReceivedAt.Compare(b.ReceivedAt) })
+		invoke := func(ext string) (string, map[string]any) {
+			return f.call(true, f.alice.ID, "AppAction/invoke", map[string]any{
+				"accountId": protojmap.AccountIDForPrincipal(f.alice.ID), "appId": strconv.FormatUint(uint64(f.app.ID), 10),
+				"extensionId": ext, "threadId": f.thread})
+		}
+		for i, m := range msgs {
+			f.rec.reply = fmt.Sprintf(`{"type":"compose_reply","message":%d,"text":"Hi,\n\nthanks","cc":["info@club.example"]}`, i+1)
+			name, resp := invoke("reply")
+			if name != "AppAction/invoke" || resp["type"] != "composeReply" || resp["text"] != "Hi,\n\nthanks" ||
+				resp["emailId"] != strconv.FormatUint(uint64(m.ID), 10) || fmt.Sprint(resp["cc"]) != "[info@club.example]" {
+				t.Errorf("reply to message %d = %s %v", i+1, name, resp)
+			}
+		}
+		f.rec.reply = `{"type":"compose_reply","message":1,"text":"Hi"}`
+		if _, resp := invoke("reply"); fmt.Sprint(resp["cc"]) != "[]" {
+			t.Errorf("reply without cc = %v, want an empty list", resp)
+		}
+		if _, resp := invoke("offer"); resp["type"] != "appUnavailable" {
+			t.Errorf("draft from an extension without result = %v", resp)
+		}
+		entries, err := st.Meta().ListAuditLog(context.Background(), store.AuditLogFilter{Action: "app.invoke"})
+		if err != nil || len(entries) != 4 {
+			t.Fatalf("audit entries = %d, %v", len(entries), err)
+		}
+		raw, _ := json.Marshal(entries)
+		if !strings.Contains(string(raw), `"compose_reply"`) || strings.Contains(string(raw), "club.example") ||
+			strings.Contains(string(raw), "thanks") {
+			t.Errorf("audit entries = %s", raw)
 		}
 	})
 }

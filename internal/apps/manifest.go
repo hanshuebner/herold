@@ -28,6 +28,10 @@ const (
 	ScopeThreadRaw    = "thread.raw"
 )
 
+// ResultComposeReply is the extension result whose invocations answer
+// with a reply draft (REQ-APP-24).
+const ResultComposeReply = "compose_reply"
+
 // DefaultIcon is the icon a manifest extension gets when it names none.
 const DefaultIcon = "app"
 
@@ -52,6 +56,8 @@ var (
 
 var knownPoints = map[string]bool{PointThreadAction: true}
 
+var knownResults = map[string]bool{ResultComposeReply: true}
+
 var knownScopes = map[string]bool{ScopeThreadRaw: true}
 
 // LocalizedText maps a BCP 47 language tag to a string. encoding/json
@@ -66,6 +72,9 @@ type Extension struct {
 	Icon     string        `json:"icon"`
 	Scopes   []string      `json:"scopes"`
 	Endpoint string        `json:"endpoint"`
+	// Result is ResultComposeReply, or empty for an extension answering
+	// with open_url or notice (REQ-APP-24).
+	Result string `json:"result,omitempty"`
 }
 
 // HasScope reports whether the extension was granted scope.
@@ -79,7 +88,7 @@ func (e Extension) HasScope(scope string) bool {
 }
 
 // Manifest is a validated v1 manifest: unknown fields are gone,
-// extensions with unknown points are dropped, and every remaining field
+// extensions with unknown points or results are dropped, and every remaining field
 // satisfies REQ-APP-21.
 type Manifest struct {
 	HeroldApp  int           `json:"herold_app"`
@@ -136,11 +145,12 @@ type rawExtension struct {
 	Icon     *string           `json:"icon"`
 	Scopes   []string          `json:"scopes"`
 	Endpoint *string           `json:"endpoint"`
+	Result   *string           `json:"result"`
 }
 
 // ParseManifest decodes and validates a v1 manifest (REQ-APP-20..22).
 // It returns the validated manifest and the warnings for extensions it
-// dropped (unknown point), or a *ManifestError listing every violation.
+// dropped (unknown point or result), or a *ManifestError listing every violation.
 // Unknown top-level and extension fields are ignored.
 func ParseManifest(data []byte) (*Manifest, []string, error) {
 	if len(data) > MaxManifestBytes {
@@ -204,6 +214,13 @@ func ParseManifest(data []byte) (*Manifest, []string, error) {
 			continue
 		}
 		ext := Extension{Point: *re.Point}
+		if re.Result != nil && *re.Result != "" {
+			if !knownResults[*re.Result] {
+				warnings = append(warnings, fmt.Sprintf("%s: unknown extension result %q dropped", path, *re.Result))
+				continue
+			}
+			ext.Result = *re.Result
+		}
 		if re.ID == nil || !extensionIDRE.MatchString(*re.ID) {
 			add("%s.id: required, must match [a-z0-9-]{1,40}", path)
 		} else if seen[*re.ID] {

@@ -2316,6 +2316,7 @@ export const de = {
   'apps.handoff.message': 'Übergabe an {app}…',
   'apps.popupBlocked':
     'Ihr Browser hat den neuen Tab für {app} blockiert. Erlauben Sie Pop-ups für Herold und versuchen Sie es erneut.',
+  'apps.composing': '{app} bereitet eine Antwort vor…',
   'apps.tryAgain': 'Erneut versuchen',
   'apps.error.rejected': '{app}: {text}',
   'apps.error.rejectedNoText': '{app} hat diese Anfrage abgelehnt.',

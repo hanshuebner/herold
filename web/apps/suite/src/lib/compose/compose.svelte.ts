@@ -477,8 +477,12 @@ class ComposeStore {
     this.#ensureAccountReady();
   }
 
-  /** Open compose as a reply to the given email. */
-  async openReply(parent: Email): Promise<void> {
+  /**
+   * Open compose as a reply to the given email. `draft` pre-fills the
+   * plain text above the quote and adds Cc addresses (REQ-APPS-18); its
+   * text counts as user content, so discarding it asks first.
+   */
+  async openReply(parent: Email, draft?: { text: string; cc: string[] }): Promise<void> {
     // Defensive: if identities have not loaded yet (race between
     // landing on a thread URL and the auth-ready prime), wait for
     // them. Without identities populated, isOwnSentMessage cannot detect
@@ -514,12 +518,20 @@ class ComposeStore {
     // When replying to an own-sent message (ownMessage=true), parent.to
     // addresses go into the reply's To field, so the scan skips parent.to.
     const identities = Array.from(mail.identities.values());
-    const localAliases = localAliasesForCc(parent, identities, ownMessage);
+    const cc = localAliasesForCc(parent, identities, ownMessage);
+    const present = new Set(
+      [...parseStringToRecipients(to), ...parseStringToRecipients(cc.join(', '))].map((r) => r.email.toLowerCase()),
+    );
+    for (const addr of draft?.cc ?? []) {
+      if (present.has(addr.toLowerCase())) continue;
+      present.add(addr.toLowerCase());
+      cc.push(addr);
+    }
     this.openWith({
       to,
-      cc: localAliases.length > 0 ? localAliases.join(', ') : undefined,
+      cc: cc.length > 0 ? cc.join(', ') : undefined,
       subject: replySubject(parent.subject),
-      body: formatReplyQuote(parent),
+      body: plainTextToHtml(draft?.text ?? '') + formatReplyQuote(parent),
       replyContext: {
         parentId: parent.id,
         parentKeyword: '$answered',
@@ -529,6 +541,8 @@ class ComposeStore {
       },
       identity: this.#matchIdentity(parent),
     });
+    // Baseline without the draft text, so `hasContent` reports the draft.
+    if (draft && this.replyContext.parentId === parent.id && this.#snapshot) this.#snapshot.body = '';
   }
 
   /**

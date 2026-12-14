@@ -11,8 +11,8 @@ import { appActionsSection, appActionTooltip } from './app-actions-menu';
 import type { AppAction } from './app-actions';
 
 const actions: AppAction[] = [
-  { appId: '1', extensionId: 'open-url', point: 'thread.action', label: 'Open in fake app', appName: 'Fake app', icon: 'link' },
-  { appId: '1', extensionId: 'notice', point: 'thread.action', label: 'Send to fake app', appName: 'Fake app', icon: 'send' },
+  { appId: '1', extensionId: 'open-url', point: 'thread.action', label: 'Open in fake app', appName: 'Fake app', icon: 'link', composesReply: false },
+  { appId: '1', extensionId: 'notice', point: 'thread.action', label: 'Send to fake app', appName: 'Fake app', icon: 'send', composesReply: false },
 ];
 const target = { accountId: 'A1', threadId: 'T1' };
 

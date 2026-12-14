@@ -13,6 +13,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -330,5 +331,76 @@ func TestPlainText(t *testing.T) {
 	}
 	if got := PlainText(strings.Repeat("ä", 600)); len([]rune(got)) != MaxTextRunes {
 		t.Errorf("PlainText length = %d", len([]rune(got)))
+	}
+}
+
+// TestInvoke_ComposeReply covers REQ-APP-46: bounds on the reply draft
+// and the match between the declared result and the response type.
+func TestInvoke_ComposeReply(t *testing.T) {
+	draft := func(v map[string]any) string {
+		v["type"] = ResponseComposeReply
+		b, _ := json.Marshal(v)
+		return string(b)
+	}
+	many := make([]string, MaxReplyCc+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("a%d@b.example", i)
+	}
+	cases := []struct {
+		name     string
+		result   string
+		reply    string
+		wantText string
+		wantCc   []string
+		wantType string
+	}{
+		{name: "draft", result: ResultComposeReply, wantType: ResponseComposeReply,
+			reply:    draft(map[string]any{"message": 2, "text": "Hi,\r\n\r\nthanks\u0007\n", "cc": []string{"info@club.example", "INFO@club.example"}}),
+			wantText: "Hi,\n\nthanks", wantCc: []string{"info@club.example"}},
+		{name: "without cc", result: ResultComposeReply, wantType: ResponseComposeReply,
+			reply: draft(map[string]any{"message": 1, "text": "Hi"}), wantText: "Hi", wantCc: []string{}},
+		{name: "longest text", result: ResultComposeReply, wantType: ResponseComposeReply,
+			reply:    draft(map[string]any{"message": 1, "text": strings.Repeat("\u00e4", MaxReplyTextRunes)}),
+			wantText: strings.Repeat("\u00e4", MaxReplyTextRunes), wantCc: []string{}},
+		{name: "notice", result: ResultComposeReply, wantType: ResponseNotice,
+			reply: `{"type":"notice","text":"No draft"}`, wantText: "No draft"},
+		{name: "undeclared", reply: draft(map[string]any{"message": 1, "text": "Hi"})},
+		{name: "open_url from a reply extension", result: ResultComposeReply, reply: `{"type":"open_url","url":"ORIGIN/x"}`},
+		{name: "message missing", result: ResultComposeReply, reply: draft(map[string]any{"text": "Hi"})},
+		{name: "message past the thread", result: ResultComposeReply, reply: draft(map[string]any{"message": 3, "text": "Hi"})},
+		{name: "empty text", result: ResultComposeReply, reply: draft(map[string]any{"message": 1, "text": " \n "})},
+		{name: "text too long", result: ResultComposeReply,
+			reply: draft(map[string]any{"message": 1, "text": strings.Repeat("a", MaxReplyTextRunes+1)})},
+		{name: "cc with display name", result: ResultComposeReply,
+			reply: draft(map[string]any{"message": 1, "text": "Hi", "cc": []string{"Info <info@club.example>"}})},
+		{name: "cc with header injection", result: ResultComposeReply,
+			reply: draft(map[string]any{"message": 1, "text": "Hi", "cc": []string{"info@club.example\r\nBcc: x@y.example"}})},
+		{name: "too many cc", result: ResultComposeReply,
+			reply: draft(map[string]any{"message": 1, "text": "Hi", "cc": many})},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app := &testApp{}
+			_, origin := newOriginServer(t, app)
+			app.respond = jsonReply(200, strings.ReplaceAll(tc.reply, "ORIGIN", origin))
+			c := NewClient(ClientOptions{AllowedInsecureOrigins: []string{origin}})
+			inv := newInvocation(origin, "m1", "m2")
+			inv.Result = tc.result
+			inv.Context.Thread.MessageCount = 2
+			res, err := c.Invoke(context.Background(), inv)
+			if tc.wantType == "" {
+				var ie *InvokeError
+				if !errors.As(err, &ie) || ie.Kind != ErrorUnavailable {
+					t.Fatalf("result = %+v, err = %v, want %s", res, err, ErrorUnavailable)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Invoke: %v", err)
+			}
+			if res.Type != tc.wantType || res.Text != tc.wantText || !slices.Equal(res.Cc, tc.wantCc) {
+				t.Fatalf("result = %+v", res)
+			}
+		})
 	}
 }

@@ -4,7 +4,7 @@
  *
  * The server advertises the actions in each account's
  * `accountCapabilities['https://netzhansa.com/jmap/apps']` as
- * `{ actions: [{appId, extensionId, point, appName, label, icon}] }`,
+ * `{ actions: [{appId, extensionId, point, appName, label, icon, result}] }`,
  * where `appName` and `label` are maps keyed by BCP 47 language tag with
  * `en` always present. This module turns that wire value into the list
  * the thread more-menu renders and holds the pure helpers of the invoke
@@ -14,6 +14,9 @@ import { Capability, type SessionResource } from '../jmap/types';
 
 /** Extension point of a per-thread action (server REQ-APP-22). */
 export const THREAD_ACTION_POINT = 'thread.action';
+
+/** Result of an action that answers with a reply draft (server REQ-APP-24). */
+export const COMPOSE_REPLY_RESULT = 'compose_reply';
 
 /**
  * The closed app-action icon set (REQ-APPS-04). `app` is the generic
@@ -41,6 +44,8 @@ export interface AppAction {
   label: string;
   appName: string;
   icon: AppActionIconName;
+  /** True when the action answers with a reply draft (REQ-APPS-17). */
+  composesReply: boolean;
 }
 
 type SessionLike = Pick<SessionResource, 'accounts'> | null | undefined;
@@ -100,6 +105,7 @@ export function deriveAppActions(
       label,
       appName: localizedText(a.appName, lang),
       icon: normalizeAppActionIcon(a.icon),
+      composesReply: a.result === COMPOSE_REPLY_RESULT,
     });
   }
   return out;

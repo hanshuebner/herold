@@ -2287,6 +2287,7 @@ export const en = {
   'apps.handoff.message': 'Handing over to {app}…',
   'apps.popupBlocked':
     'Your browser blocked the new tab for {app}. Allow pop-ups for Herold, then try again.',
+  'apps.composing': '{app} is preparing a reply…',
   'apps.tryAgain': 'Try again',
   'apps.error.rejected': '{app}: {text}',
   'apps.error.rejectedNoText': '{app} declined this request.',

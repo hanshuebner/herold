@@ -28,6 +28,25 @@ const donation = {
 };
 
 describe('deriveAppActions', () => {
+  it('marks actions whose result is a reply draft (REQ-APPS-17)', () => {
+    const entry = { appId: '1', point: 'thread.action', label: { en: 'X' }, appName: { en: 'A' }, icon: 'send' };
+    const s = {
+      accounts: {
+        A1: {
+          accountCapabilities: {
+            'https://netzhansa.com/jmap/apps': {
+              actions: [
+                { ...entry, extensionId: 'reply', result: 'compose_reply' },
+                { ...entry, extensionId: 'other', result: 'open_window' },
+              ],
+            },
+          },
+        },
+      },
+    } as unknown as Parameters<typeof deriveAppActions>[0];
+    expect(deriveAppActions(s, 'A1', 'en').map((a) => a.composesReply)).toEqual([true, false]);
+  });
+
   it('lists thread actions of the account in capability order', () => {
     const s = session({
       A1: {
@@ -45,6 +64,7 @@ describe('deriveAppActions', () => {
       label: 'Create donation offer',
       appName: 'VzEkC donation offers',
       icon: 'gift',
+      composesReply: false,
     });
   });
 

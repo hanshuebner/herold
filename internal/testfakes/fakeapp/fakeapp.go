@@ -7,6 +7,7 @@
 //
 //	open-url  {"type":"open_url"} to its own /opened/<invocation_id> page
 //	notice    {"type":"notice"} naming the number of messages received
+//	reply     {"type":"compose_reply"} to the last message received
 //	reject    422 {"error": ...}
 //	fail      500 without a body
 //	slow      waits Options.SlowDelay (past herold's invoke timeout)
@@ -54,9 +55,16 @@ const DefaultAppKey = "local.herold.fakeapp"
 const (
 	ExtOpenURL = "open-url"
 	ExtNotice  = "notice"
+	ExtReply   = "reply"
 	ExtReject  = "reject"
 	ExtFail    = "fail"
 	ExtSlow    = "slow"
+)
+
+// ReplyText and ReplyCc are the draft the reply extension answers with.
+const (
+	ReplyText = "Hello,\n\nthank you for your offer.\n\nBest regards"
+	ReplyCc   = "office@fakeapp.example"
 )
 
 // RejectText is the error text the reject extension answers with.
@@ -214,6 +222,8 @@ func (s *Server) Manifest() map[string]any {
 			"endpoint": "/actions/" + id,
 		}
 	}
+	reply := ext(ExtReply, "Fake app: draft reply", "Test-App: Antwort entwerfen", "send")
+	reply["result"] = "compose_reply"
 	return map[string]any{
 		"herold_app": 1,
 		"app_key":    s.appKey,
@@ -221,6 +231,7 @@ func (s *Server) Manifest() map[string]any {
 		"extensions": []any{
 			ext(ExtOpenURL, "Open in fake app", "In Test-App öffnen", "link"),
 			ext(ExtNotice, "Send to fake app", "An Test-App senden", "send"),
+			reply,
 			ext(ExtReject, "Fake app: reject", "Test-App: ablehnen", "archive"),
 			ext(ExtFail, "Fake app: fail", "Test-App: Fehler", "app"),
 			ext(ExtSlow, "Fake app: slow", "Test-App: langsam", "ticket"),
@@ -320,6 +331,9 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
 		reply = map[string]string{"type": "open_url", "url": s.Origin() + "/opened/" + inv.InvocationID}
 	case ext == ExtNotice:
 		reply = map[string]string{"type": "notice", "text": fmt.Sprintf("Fake app received %d messages.", inv.PartCount)}
+	case ext == ExtReply:
+		reply = map[string]any{"type": "compose_reply", "message": inv.PartCount,
+			"text": ReplyText, "cc": []string{ReplyCc}}
 	case ext == ExtReject:
 		status, reply = http.StatusUnprocessableEntity, map[string]string{"error": RejectText}
 	case ext == ExtFail:

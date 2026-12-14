@@ -6,6 +6,7 @@ vi.mock('../i18n/i18n.svelte', () => ({
     params ? `${key}(${Object.entries(params).map(([k, v]) => `${k}=${v}`).join(',')})` : key,
 }));
 vi.mock('../auth/auth.svelte', () => ({ auth: { refreshSession: vi.fn() } }));
+vi.mock('./open-reply-draft', () => ({ openReplyDraft: vi.fn() }));
 vi.mock('../jmap/client', () => ({ jmap: {}, strict: (r: unknown) => r }));
 
 import { AppInvoker, type AppInvokerDeps, type HandoffWindow, type InvokeResult } from './app-invoke.svelte';
@@ -20,7 +21,9 @@ const action: AppAction = {
   label: 'Open in fake app',
   appName: 'Fake app',
   icon: 'link',
+  composesReply: false,
 };
+const replyAction: AppAction = { ...action, extensionId: 'reply', composesReply: true };
 const target = { accountId: 'A1', threadId: 'T1' };
 
 function fakeWindow() {
@@ -39,6 +42,7 @@ function setup(opts: { win?: HandoffWindow | null; result?: Promise<InvokeResult
     showToast: vi.fn((s: ToastSpec) => {
       toasts.push(s);
     }),
+    openReplyDraft: vi.fn(() => Promise.resolve()),
     refreshSession: vi.fn(() => Promise.resolve()),
     location: () => ({ origin: 'https://mail.example', pathname: '/' }),
     lang: () => 'en',
@@ -134,6 +138,37 @@ describe('AppInvoker', () => {
     toasts[0]?.undo?.();
     expect(deps.openWindow).toHaveBeenCalledTimes(2);
     await vi.waitFor(() => expect(deps.callInvoke).toHaveBeenCalledOnce());
+  });
+
+  it('runs a reply action without a tab and opens the composer with the draft', async () => {
+    const draft = { type: 'composeReply' as const, emailId: 'E2', text: 'Hi', cc: ['info@club.example'] };
+    const { invoker, deps, toasts } = setup({ result: Promise.resolve(draft) });
+    await invoker.invoke(replyAction, target);
+    expect(deps.openWindow).not.toHaveBeenCalled();
+    expect(toasts).toEqual([{ kind: 'info', message: 'apps.composing(app=Fake app)', timeoutMs: 0 }]);
+    expect(deps.openReplyDraft).toHaveBeenCalledWith('T1', draft);
+  });
+
+  it('replaces the progress toast when a reply action answers with a notice or fails', async () => {
+    const notice = setup({ result: Promise.resolve({ type: 'notice', text: 'No draft' }) });
+    await notice.invoker.invoke(replyAction, target);
+    expect(notice.toasts[1]).toMatchObject({ kind: 'info', message: 'No draft' });
+    expect(notice.deps.openReplyDraft).not.toHaveBeenCalled();
+
+    const failed = setup({ result: Promise.reject(methodError('appUnavailable')) });
+    await failed.invoker.invoke(replyAction, target);
+    expect(failed.toasts[1]).toMatchObject({ kind: 'error', message: 'apps.error.unavailable(app=Fake app)' });
+  });
+
+  it('shows an error toast when the composer cannot open the draft', async () => {
+    const { invoker, deps, toasts } = setup({
+      result: Promise.resolve({ type: 'composeReply', emailId: 'gone', text: 'Hi', cc: [] }),
+    });
+    vi.mocked(deps.openReplyDraft).mockRejectedValue(new Error('not in thread'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await invoker.invoke(replyAction, target);
+    expect(toasts[1]).toMatchObject({ kind: 'error', message: 'apps.error.failed(app=Fake app)' });
+    warn.mockRestore();
   });
 
   it('is busy while in flight and ignores a second activation', async () => {

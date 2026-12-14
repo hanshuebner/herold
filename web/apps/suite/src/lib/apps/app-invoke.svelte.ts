@@ -1,5 +1,5 @@
 /**
- * App-action invocation (REQ-APPS-10..16).
+ * App-action invocation (REQ-APPS-10..18).
  *
  * `invoke()` runs inside the menu item's click handler. It opens the
  * same-origin handoff tab synchronously, so popup blockers treat the tab
@@ -9,6 +9,10 @@
  *   openUrl  -> the tab's `opener` is cut and the tab navigates to the URL
  *   notice   -> the tab closes; the text shows in an info toast
  *   error    -> the tab closes; an error toast names the cause
+ *
+ * An action that composes a reply runs without a tab: a progress toast
+ * shows until `composeReply` opens the reply composer with the draft, or
+ * a notice or error toast replaces it.
  *
  * A blocked tab (`window.open` returned null) skips the invocation and
  * shows a toast whose "Try again" button repeats the whole click path.
@@ -24,10 +28,22 @@ import { Capability } from '../jmap/types';
 import { toast, type ToastSpec } from '../toast/toast.svelte';
 import { auth } from '../auth/auth.svelte';
 import { i18n, t } from '../i18n/i18n.svelte';
+import { openReplyDraft } from './open-reply-draft';
 import { handoffUrl, invocationKey, isOpenableAppUrl, type AppAction } from './app-actions';
 
 /** Result of `AppAction/invoke` (server REQ-APP-51). */
-export type InvokeResult = { type: 'openUrl'; url: string } | { type: 'notice'; text: string };
+export type InvokeResult =
+  | { type: 'openUrl'; url: string }
+  | { type: 'notice'; text: string }
+  | ReplyDraftResult;
+
+/** A reply draft for the message `emailId` (server REQ-APP-46). */
+export interface ReplyDraftResult {
+  type: 'composeReply';
+  emailId: string;
+  text: string;
+  cc: string[];
+}
 
 export interface InvokeTarget {
   accountId: string;
@@ -50,6 +66,8 @@ export interface AppInvokerDeps {
     threadId: string;
   }): Promise<InvokeResult>;
   showToast(spec: ToastSpec): void;
+  /** Open the reply composer with the draft (REQ-APPS-18). */
+  openReplyDraft(threadId: string, draft: ReplyDraftResult): Promise<void>;
   refreshSession(): Promise<void>;
   /** Origin and path the handoff URL is built on. */
   location(): { origin: string; pathname: string };
@@ -111,8 +129,8 @@ export class AppInvoker {
     if (this.#inFlight.has(key)) return Promise.resolve();
     const d = this.#deps;
     const appName = action.appName || action.label;
-    const win = d.openWindow(handoffUrl(d.location(), appName, d.lang()));
-    if (!win) {
+    const win = action.composesReply ? null : d.openWindow(handoffUrl(d.location(), appName, d.lang()));
+    if (!win && !action.composesReply) {
       d.showToast({
         kind: 'error',
         message: t('apps.popupBlocked', { app: appName }),
@@ -124,13 +142,16 @@ export class AppInvoker {
       });
       return Promise.resolve();
     }
+    if (action.composesReply) {
+      d.showToast({ kind: 'info', message: t('apps.composing', { app: appName }), timeoutMs: 0 });
+    }
     this.#inFlight.add(key);
     return this.#run(action, target, appName, win).finally(() => {
       this.#inFlight.delete(key);
     });
   }
 
-  async #run(action: AppAction, target: InvokeTarget, appName: string, win: HandoffWindow): Promise<void> {
+  async #run(action: AppAction, target: InvokeTarget, appName: string, win: HandoffWindow | null): Promise<void> {
     const d = this.#deps;
     let result: InvokeResult;
     try {
@@ -141,14 +162,24 @@ export class AppInvoker {
         threadId: target.threadId,
       });
     } catch (err) {
-      win.close();
+      win?.close();
       d.showToast({ kind: 'error', message: invokeErrorMessage(err, appName), timeoutMs: ERROR_TOAST_MS });
       if (isGoneError(err)) void d.refreshSession();
       return;
     }
+    if (result.type === 'composeReply') {
+      win?.close();
+      try {
+        await d.openReplyDraft(target.threadId, result);
+      } catch (err) {
+        console.warn('app action: opening the reply draft failed', err);
+        d.showToast({ kind: 'error', message: t('apps.error.failed', { app: appName }), timeoutMs: ERROR_TOAST_MS });
+      }
+      return;
+    }
     if (result.type === 'openUrl') {
-      if (!isOpenableAppUrl(result.url, d.allowInsecureLoopback)) {
-        win.close();
+      if (!win || !isOpenableAppUrl(result.url, d.allowInsecureLoopback)) {
+        win?.close();
         d.showToast({ kind: 'error', message: t('apps.error.badUrl', { app: appName }), timeoutMs: ERROR_TOAST_MS });
         return;
       }
@@ -156,7 +187,7 @@ export class AppInvoker {
       win.location.replace(result.url);
       return;
     }
-    win.close();
+    win?.close();
     d.showToast({ kind: 'info', message: result.text, timeoutMs: ERROR_TOAST_MS });
   }
 }
@@ -172,9 +203,19 @@ export async function callAppActionInvoke(args: {
     b.call('AppAction/invoke', args, [Capability.Core, Capability.HeroldApps]);
   });
   const [inv] = strict(responses);
-  const res = (inv?.[1] ?? {}) as { type?: string; url?: string; text?: string };
+  const res = (inv?.[1] ?? {}) as {
+    type?: string;
+    url?: string;
+    text?: string;
+    emailId?: string;
+    cc?: unknown;
+  };
   if (res.type === 'openUrl' && typeof res.url === 'string') return { type: 'openUrl', url: res.url };
   if (res.type === 'notice') return { type: 'notice', text: typeof res.text === 'string' ? res.text : '' };
+  if (res.type === 'composeReply' && typeof res.emailId === 'string' && typeof res.text === 'string') {
+    const cc = Array.isArray(res.cc) ? res.cc.filter((a): a is string => typeof a === 'string') : [];
+    return { type: 'composeReply', emailId: res.emailId, text: res.text, cc };
+  }
   throw new Error(`AppAction/invoke: unexpected response type ${String(res.type)}`);
 }
 
@@ -182,6 +223,10 @@ export const appInvoker = new AppInvoker({
   openWindow: (url) => window.open(url, '_blank'),
   callInvoke: callAppActionInvoke,
   showToast: (spec) => toast.show(spec),
+  openReplyDraft: async (threadId, draft) => {
+    toast.dismiss();
+    await openReplyDraft(threadId, draft);
+  },
   refreshSession: () => auth.refreshSession(),
   location: () => ({ origin: window.location.origin, pathname: window.location.pathname }),
   lang: () => i18n.locale,
