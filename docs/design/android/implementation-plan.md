@@ -50,7 +50,7 @@ mobile agent.
 
 The mobile toolchain must not leak into the Go pipeline:
 
-- A path-filtered Forgejo Actions workflow (`.forgejo/workflows/mobile.yml`)
+- A path-filtered CI pipeline (`ci/mobile.ts`)
   triggered only on `mobile/**` and `docs/design/android/**`, on `main` and
   on `android-*` milestone branches. It builds the KMP project and runs the
   host-JVM unit tests; the emulator lane is #256.
@@ -121,7 +121,7 @@ from the local store; compose, actions and search need connectivity.
   notifications with Archive and Mark Read actions; tap-through to the
   thread. FCM service-account key deployed to production. Release signing
   with a keystore held as CI secrets; the mobile workflow signs a release
-  APK and attaches it to a Forgejo release on an `android-v*` tag.
+  APK and attaches it to a release on an `android-v*` tag.
   Acceptance: a push emitted by dev-instance reaches the emulator; a tagged
   CI run produces an installable signed APK.
 - **1c — compose and search.** New, reply, reply-all and forward with

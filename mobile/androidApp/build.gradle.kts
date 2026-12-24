@@ -176,7 +176,7 @@ val releaseVersionCode: Int = androidVersionTag?.let { tag ->
 
 // ---------------------------------------------------------------------------
 // Release signing: the keystore and its passwords come from the environment
-// (Forgejo repository secrets in CI, a sourced env file locally), never from
+// (project secrets in CI, a sourced env file locally), never from
 // the tree. ANDROID_KEYSTORE_B64 is decoded into the build directory;
 // ANDROID_KEYSTORE_FILE points at one already on disk.
 // ---------------------------------------------------------------------------

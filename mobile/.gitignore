@@ -25,7 +25,7 @@ androidApp/firebase.properties
 androidApp/google-services.json
 
 # Release signing material. The keystore and its passwords reach the build
-# through the environment (Forgejo repository secrets in CI).
+# through the environment (project secrets in CI).
 *.keystore
 *.jks
 release-secrets.env

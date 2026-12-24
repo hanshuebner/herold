@@ -609,10 +609,10 @@ in the herold Ansible role); the client never holds it.
 
 ## Release
 
-An `android-vX.Y.Z` tag drives the `release` job in
-`.forgejo/workflows/mobile.yml`: it builds `assembleRelease`, verifies the
+An `android-vX.Y.Z` tag drives the step `release` of
+`ci/mobile.ts`: it builds `assembleRelease`, verifies the
 signature with `apksigner`, and attaches `herold-android-<version>.apk` plus
-its checksum to a Forgejo release. `versionName` is the tag without the
+its checksum to a release on code.netzhansa.com. `versionName` is the tag without the
 `android-v` prefix and `versionCode` is derived from it (1.4.2 -> 10402); an
 untagged build is 0.1.0 / 1.
 
@@ -622,7 +622,7 @@ Signing material reaches the build through the environment, never the tree:
   for a local path).
 - `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`.
 
-All four are Forgejo repository secrets. A PKCS12 keystore protects its key
+All four are secrets of the project on code.netzhansa.com. A PKCS12 keystore protects its key
 with the store password, so the build probes the configured key password and
 falls back to the store password when it does not open the key.
 

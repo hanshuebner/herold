@@ -4,7 +4,7 @@
 # both pre-commit and pre-push stages).
 #
 # The Go-specific hooks use local wrappers so the versions match what CI uses
-# (they read $(go env GOPATH)/bin). Keep this file and .github/workflows/ci.yml
+# (they read $(go env GOPATH)/bin). Keep this file and ci/_tools.ts
 # aligned — a contributor running pre-commit locally should see the same
 # failures that CI would report. CI enforces this parity by running
 # `pre-commit run --all-files` in its own job.

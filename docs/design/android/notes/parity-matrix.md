@@ -14,7 +14,7 @@ One row per user-facing suite feature.
   needs deliberate native re-implementation. These rows are the mobile backlog.
 - **Status** — `n/a` (protocol, automatic), `todo`, `in-progress`, `done`,
   or `deferred`.
-- **Ticket** — the `android-parity` Forgejo issue, when one exists.
+- **Ticket** — the `android-parity` issue, when one exists.
 
 When the suite adds or changes a user-facing feature, add or update its row
 here in the same change, and file an `android-parity` ticket if it is

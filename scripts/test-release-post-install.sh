@@ -13,9 +13,9 @@
 #   3. re-run idempotence: running the good set twice in a row succeeds
 #      both times and leaves the same binaries in place.
 #
-# Invoked from ci.yml's "release" job's "package release assets" step so a
-# regression in release-post-install.sh's atomicity fails CI before an
-# archive reaches outpost.
+# Invoked by the step "publish" of ci/deploy.ts, so a regression in
+# release-post-install.sh's atomicity fails the run before an archive
+# reaches outpost.
 
 set -euo pipefail
 

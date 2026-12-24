@@ -3,7 +3,7 @@
 Server work the mobile client depends on. These are herold (Go) changes owned
 by server specialists, not mobile work, and both gate mobile Phase 0 — until
 they land, the app cannot authenticate against or receive push from a real
-herold. Tracked as Forgejo issues in herold/herold.
+herold. Tracked as issues in herold/herold.
 
 ## Bearer-token auth grant (#199)
 

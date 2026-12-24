@@ -29,7 +29,7 @@ no Node toolchain at all (see [Backend-only build](#backend-only-build)).
 ## Clone and first build
 
 ```bash
-git clone https://code.netzhansa.com/hanshuebner/herold.git
+git clone https://code.netzhansa.com/herold/herold.git
 cd herold
 make build
 ```
@@ -357,7 +357,7 @@ FUZZTIME=5s make fuzz-short
 ## Bug reports
 
 Bug reports are filed from the herold-triage browser panel (repo
-`hanshuebner/bug-reporter`). The panel files each report as a Forgejo issue
+`hanshuebner/bug-reporter`). The panel files each report as an issue
 labelled `triage`: the description, an Environment line, the context and logs
 inside `<details>` blocks, and the screenshots. Hand-backs to the reporter
 arrive as comments on the issue. `/work-tickets` dedups the `triage` issues and
@@ -389,8 +389,9 @@ reports, files them as `triage` issues, and deletes them from the queue.
 - `web/CLAUDE.md` -- web workspace rules: build pipeline, UI verification
   requirements, patterns to avoid, and the ephemeral-instance contract.
 
-**CI** -- the authoritative remote and CI are hosted on the Forgejo
-instance at `code.netzhansa.com`. The `origin` remote points there.
-GitHub is a mirror. CI runs on every push to `main` via Forgejo Actions
-(`.forgejo/workflows/ci.yml`). A failure on `main` is fixed forward;
+**CI** -- the authoritative remote and CI are hosted at
+`code.netzhansa.com`. The `origin` remote points there. GitHub is a
+mirror. The pipelines are the TypeScript files under `ci/`: `ci/ci.ts`
+runs the full suite on every push to `train`, and `ci/deploy.ts`
+releases and deploys every push to `main`. A failure on `main` is fixed forward;
 the branch is not reverted.

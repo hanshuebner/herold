@@ -16,8 +16,8 @@ import { defineConfig, devices } from '@playwright/test';
  * have a live herold instance running (scripts/dev-instance.sh) and to
  * pass its Suite URL via SUITE_URL. This config is not part of the
  * `test:e2e` / `test:e2e:all` CI lane (see playwright.config.ts for
- * that); it runs in its own CI job (`.forgejo/workflows/ci.yml`'s
- * `web-e2e-live`) and can also be invoked by hand:
+ * that); it runs in its own CI job (the step `browser` of
+ * `ci/ci.ts`) and can also be invoked by hand:
  *
  *   SUITE_URL=http://localhost:PORT pnpm --filter @herold/suite \
  *     exec playwright test --config=playwright.live.config.ts
