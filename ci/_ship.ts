@@ -123,7 +123,7 @@ export function ship(p: Pipeline, { gate, proven }: { gate: Step[]; proven: Step
     const { $, api, from, retry, secrets, temp } = c;
     if (!from(deploy).live) return console.log(`${tag} is not live: nothing to announce`);
     // The newest come first.
-    const all = ((await retry(3, () => api("/releases?limit=100"))).releases as { tag: string; commit: string; body: string }[]).filter((r) => r.tag.startsWith("ci-"));
+    const all = (await retry(3, () => api("/releases?limit=100")) as { tag: string; commit: string; body: string }[]).filter((r) => r.tag.startsWith("ci-"));
     const here = all.findIndex((r) => r.tag === tag);
     if (here < 0) throw new Error(`there is no release ${tag}`);
     if (all[here].body) return console.log(`${tag} is announced already`);
