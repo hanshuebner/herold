@@ -119,20 +119,11 @@ export function ship(p: Pipeline, { gate, proven }: { gate: Step[]; proven: Step
 
   // Mails the changes since the last announced release, by ticket, and keeps
   // them as the release's text: a release with a text has been announced.
-  p.step("announce", { needs: [deploy], secrets: ["RELEASE_TOKEN", "RELEASE_NOTES_API_KEY", "RELEASE_NOTES_ADDRESS"] }, async (c) => {
-    const { $, from, retry, secrets, temp } = c;
+  p.step("announce", { needs: [deploy], publish: true, secrets: ["RELEASE_NOTES_API_KEY", "RELEASE_NOTES_ADDRESS"] }, async (c) => {
+    const { $, api, from, retry, secrets, temp } = c;
     if (!from(deploy).live) return console.log(`${tag} is not live: nothing to announce`);
-    const project = (await $`git remote get-url origin`.text()).replace(/\.git$/, "");
-    const ask = async (path: string, change?: unknown) => {
-      const r = await fetch(project + path, {
-        method: change ? "POST" : "GET", body: change ? JSON.stringify(change) : undefined,
-        headers: { Authorization: `Bearer ${secrets.RELEASE_TOKEN}`, Accept: "application/json", "Content-Type": "application/json" },
-      });
-      if (!r.ok) throw new Error(`${path}: ${r.status} ${(await r.text()).slice(0, 300)}`);
-      return await r.json();
-    };
     // The newest come first.
-    const all = (await retry(3, () => ask("/releases?limit=100")) as { tag: string; commit: string; body: string }[]).filter((r) => r.tag.startsWith("ci-"));
+    const all = ((await retry(3, () => api("/releases?limit=100"))).releases as { tag: string; commit: string; body: string }[]).filter((r) => r.tag.startsWith("ci-"));
     const here = all.findIndex((r) => r.tag === tag);
     if (here < 0) throw new Error(`there is no release ${tag}`);
     if (all[here].body) return console.log(`${tag} is announced already`);
@@ -145,8 +136,8 @@ export function ship(p: Pipeline, { gate, proven }: { gate: Step[]; proven: Step
     const messages = await $`git log --format=%B ${before}..${commit}`.text();
     for (const n of new Set([...messages.matchAll(/#(\d+)/g)].map((m) => m[1]))) {
       try {
-        const { title, labels } = await ask(`/issues/${n}`) as { title: string; labels: string[] };
-        await Deno.writeTextFile(`${issues}/${n}.json`, JSON.stringify({ number: Number(n), title, labels: labels.map((name) => ({ name })) }));
+        const { title, labels } = await api(`/issues/${n}`) as { title: string; labels: string[] };
+        await Deno.writeTextFile(`${issues}/${n}.json`, JSON.stringify({ number: Number(n), title, labels }));
       } catch (e) {
         console.log(`ticket ${n} cannot be read: ${e instanceof Error ? e.message : e}`);
       }
@@ -163,6 +154,6 @@ export function ship(p: Pipeline, { gate, proven }: { gate: Step[]; proven: Step
       if (!r.ok) throw new Error(`the mail was not accepted: ${r.status} ${(await r.text()).slice(0, 300)}`);
     });
     console.log(`mailed: ${subject}`);
-    await retry(3, () => ask(`/releases/${tag}`, { body: text }));
+    await retry(3, () => api(`/releases/${tag}`, { body: text }));
   });
 }

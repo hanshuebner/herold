@@ -9,7 +9,7 @@ const first = (dir: string) => Deno.env.set("PATH", `${dir}:${Deno.env.get("PATH
  * takes its outcome from an earlier run only if that run had the same files.
  */
 export const tree = [
-  ".claude", ".dockerignore", ".editorconfig", ".forgejo", ".github", ".gitignore", ".mcp.json", ".pre-commit-config.yaml",
+  ".claude", ".dockerignore", ".editorconfig", ".github", ".gitignore", ".mcp.json", ".pre-commit-config.yaml",
   "AGENTS.md", "CLAUDE.md", "LICENSE", "Makefile", "README.md", "STANDARDS.md",
   "cmd", "deploy", "docs", "go.mod", "go.sum", "internal", "mobile", "plugins", "scripts", "test", "third_party", "web",
 ];

@@ -66,16 +66,15 @@ pipeline({}, (p) => {
     await each(c, parts);
   });
 
-  // The push has the maintainer's token, so main's own pipelines start with it.
+  // The push starts main's own pipelines.
   const target = dry ? "hotfix-dry-run" : "main";
-  const push = p.step(`push to ${target}`, { needs: [plan, checks, tests], timeout: 10, secrets: ["RELEASE_TOKEN"] }, async ({ $, secrets }) => {
-    const env = { GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.extraHeader", GIT_CONFIG_VALUE_0: `Authorization: Bearer ${secrets.RELEASE_TOKEN}` };
-    await $`git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main`.env(env);
+  const forward = p.step(`push to ${target}`, { needs: [plan, checks, tests], timeout: 10, publish: true }, async ({ $, push }) => {
+    // The checkout has main as it is now.
     if (!await $`git merge-base --is-ancestor origin/main ${commit}`.ok()) {
       throw new Error("main moved while the gates ran: run scripts/train.sh verify and try again");
     }
     // main only moves forward: git refuses anything else.
-    await $`git push ${dry ? ["--force"] : []} origin ${commit}:refs/heads/${target}`.env(env);
+    await push(`${commit}:refs/heads/${target}`, { force: dry });
   });
-  if (!dry) ship(p, { gate: [push], proven: [push] });
+  if (!dry) ship(p, { gate: [forward], proven: [forward] });
 });
