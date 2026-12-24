@@ -4,7 +4,7 @@
 # at a stub script this test writes, so it runs the same on a CI runner
 # with no emulator as it does on a workstation with one attached.
 #
-# Run from anywhere; invoked by .forgejo/workflows/mobile.yml on every
+# Run from anywhere; invoked by ci/mobile.ts on every
 # mobile push and by a developer as
 #   mobile/scripts/check-attached-devices-guard-test.sh
 set -euo pipefail

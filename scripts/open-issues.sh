@@ -4,19 +4,20 @@
 #
 # Usage: scripts/open-issues.sh [--all]
 #
-# Prints `number<TAB>labels<TAB>updated_at<TAB>title`, sorted ascending by
+# Prints `number<TAB>labels<TAB>updated<TAB>title`, sorted ascending by
 # number, labels comma-separated. By default the parked issues (labels
 # waiting-for-feedback, decisions-required, deferred, superseded) are left
 # out; --all prints every open issue.
 #
-# Authenticates with $FORGEJO_TOKEN, which carries the read:issue scope.
-# Any response that is not a JSON array (an HTTP error, a scope refusal, a
-# truncated body) stops the script with a non-zero exit and the response on
-# stderr, so a failed listing never reads as a short or empty queue.
+# Authenticates with $SCHAUFENSTER_TOKEN, or else with the token in
+# ~/.config/schaufenster/token; the scope `read` is enough. Any response that
+# is not a JSON array (an HTTP error, a refusal, a truncated body) stops the
+# script with a non-zero exit and the response on stderr, so a failed listing
+# never reads as a short or empty queue.
 #
 # Environment:
-#   FORGEJO_TOKEN  required
-#   FORGEJO_API    default https://code.netzhansa.com/api/v1/repos/herold/herold
+#   SCHAUFENSTER_TOKEN    default: the content of ~/.config/schaufenster/token
+#   SCHAUFENSTER_PROJECT  default https://code.netzhansa.com/herold/herold
 
 set -euo pipefail
 
@@ -30,8 +31,12 @@ case "${1:-}" in
         ;;
 esac
 
-: "${FORGEJO_TOKEN:?open-issues.sh: FORGEJO_TOKEN is not set}"
-api=${FORGEJO_API:-https://code.netzhansa.com/api/v1/repos/herold/herold}
+token=${SCHAUFENSTER_TOKEN:-$(cat ~/.config/schaufenster/token 2>/dev/null || true)}
+if [[ -z $token ]]; then
+    echo "open-issues.sh: no token: set SCHAUFENSTER_TOKEN or write ~/.config/schaufenster/token" >&2
+    exit 1
+fi
+project=${SCHAUFENSTER_PROJECT:-https://code.netzhansa.com/herold/herold}
 parked='["waiting-for-feedback","decisions-required","deferred","superseded"]'
 # A queue far beyond the repo's size means the end-of-list signal is not
 # arriving; stop there with an error.
@@ -45,8 +50,9 @@ while :; do
         exit 1
     fi
     if ! body=$(curl -sS --fail-with-body --max-time 30 \
-        -H "Authorization: token $FORGEJO_TOKEN" \
-        "$api/issues?state=open&type=issues&limit=50&page=$page"); then
+        -H @<(printf 'Authorization: Bearer %s' "$token") \
+        -H "Accept: application/json" \
+        "$project/issues?state=open&limit=100&page=$page"); then
         echo "open-issues.sh: page $page request failed: $body" >&2
         exit 1
     fi
@@ -57,9 +63,10 @@ while :; do
     [[ $(jq length <<<"$body") -eq 0 ]] && break
     rows+=$(jq -r --argjson parked "$parked" --argjson all "$all" '
         .[]
-        | [.labels[].name] as $names
+        | select(.pull_request | not)
+        | .labels as $names
         | select($all == 1 or ($names - $parked) == $names)
-        | [.number, ($names | join(",")), .updated_at, .title]
+        | [.number, ($names | join(",")), .updated, .title]
         | @tsv' <<<"$body")$'\n'
     page=$((page + 1))
 done

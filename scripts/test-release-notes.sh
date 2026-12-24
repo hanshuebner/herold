@@ -7,8 +7,8 @@
 # an issue the API cannot return, and the range boundaries (the from
 # commit is excluded, the to commit included).
 #
-# Invoked from ci.yml's "release" job so a regression fails CI before
-# deploy.yml mails the notes.
+# Invoked by the step "publish" of ci/deploy.ts, so a regression fails the
+# run before the step "announce" mails the notes.
 
 set -euo pipefail
 
@@ -56,7 +56,7 @@ tip=$(commit "imap: fix with a ticket the API lacks (re #40)")
 
 mkdir "$WORK/issues"
 cat >"$WORK/issues/10.json" <<'EOF'
-{"number":10,"title":"A new feature","labels":[{"name":"enhancement"},{"name":"waiting-for-feedback"}]}
+{"number":10,"title":"A new feature","labels":["enhancement","waiting-for-feedback"]}
 EOF
 cat >"$WORK/issues/20.json" <<'EOF'
 {"number":20,"title":"A crash","labels":[{"name":"bug"}]}

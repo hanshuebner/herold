@@ -15,7 +15,7 @@
 # path with no enclosing Go package (docs, deploy, web) contributes no Go
 # package.
 #
-# Used by .forgejo/workflows/hotfix.yml; exercised by
+# Used by ci/hotfix.ts; exercised by
 # scripts/test-hotfix-plan.sh.
 
 set -euo pipefail

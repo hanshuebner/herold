@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # release-notes.sh -- composes the release-notes mail that
-# .forgejo/workflows/deploy.yml sends after a deploy is confirmed.
+# ci/deploy.ts sends after a deploy is confirmed.
 #
 # usage:
 #   release-notes.sh <git-dir> <from-sha> <to-sha> <release-ref>
@@ -14,12 +14,12 @@
 # labelled `waiting-for-feedback` is marked as awaiting the maintainer's
 # check.
 #
-# Issue titles and labels come from the Forgejo API
-# (${FORGEJO_API}/repos/herold/herold/issues/<N>, authenticated with
-# ${FORGEJO_TOKEN}). With RELEASE_NOTES_ISSUES_DIR set, they come from
-# <dir>/<N>.json instead (the shape the API returns), which is how
-# test-release-notes.sh runs without the network. An issue that cannot
-# be fetched is listed by number with its commits.
+# Issue titles and labels come from ${SCHAUFENSTER_PROJECT}/issues/<N>
+# (default https://code.netzhansa.com/herold/herold), read with the token
+# in ${SCHAUFENSTER_TOKEN}, whose scope `read` is enough. With
+# RELEASE_NOTES_ISSUES_DIR set, they come from <dir>/<N>.json: an object
+# with "title" and "labels", each label a name or an object with "name".
+# An issue that cannot be fetched is listed by number with its commits.
 #
 # Output: the subject on the first line, a blank line, then the plain
 # text body.
@@ -34,7 +34,8 @@ git_dir=$1
 from=$2
 to=$3
 ref=$4
-issue_base="${ISSUE_BASE_URL:-https://code.netzhansa.com/herold/herold/issues}"
+project="${SCHAUFENSTER_PROJECT:-https://code.netzhansa.com/herold/herold}"
+issue_base="${ISSUE_BASE_URL:-${project}/issues}"
 
 work=$(mktemp -d)
 trap 'rm -rf "${work}"' EXIT
@@ -44,8 +45,9 @@ issue_json() {
   if [ -n "${RELEASE_NOTES_ISSUES_DIR:-}" ]; then
     cat "${RELEASE_NOTES_ISSUES_DIR}/${n}.json" 2>/dev/null || true
   else
-    curl -fsS -H "Authorization: token ${FORGEJO_TOKEN:-}" \
-      "${FORGEJO_API}/repos/herold/herold/issues/${n}" \
+    curl -fsS --max-time 30 -H "Accept: application/json" \
+      -H @<(printf 'Authorization: Bearer %s' "${SCHAUFENSTER_TOKEN:-}") \
+      "${project}/issues/${n}" \
       || echo "release-notes: issue #${n} lookup failed; listing it by number" >&2
   fi
 }
@@ -70,7 +72,7 @@ done < <(git -C "${git_dir}" rev-list --reverse --no-merges "${from}..${to}")
 for n in $(cut -f1 "${work}/commits" | grep -v '^$' | awk '!seen[$0]++'); do
   json=$(issue_json "${n}")
   title=$(printf '%s' "${json}" | jq -r '.title // empty' 2>/dev/null || true)
-  labels=$(printf '%s' "${json}" | jq -r '[.labels[]?.name] | join(" ")' 2>/dev/null || true)
+  labels=$(printf '%s' "${json}" | jq -r '[.labels[]? | .name? // .] | join(" ")' 2>/dev/null || true)
   case " ${labels} " in
     *" enhancement "*) section=features ;;
     *" bug "*) section=fixes ;;

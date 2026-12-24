@@ -6,8 +6,8 @@
 # is not a descendant of the live commit is refused, even when its
 # release sorts newest by created_at or the live release was pruned).
 #
-# Invoked from ci.yml's "release" job so a regression in the decision
-# logic fails CI before deploy.yml ever runs against it.
+# Invoked by the step "publish" of ci/deploy.ts, so a regression in the
+# decision logic fails the run before the step "deploy" uses it.
 
 set -euo pipefail
 

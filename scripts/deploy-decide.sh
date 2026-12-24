@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# deploy-decide.sh -- pure decision logic for .forgejo/workflows/deploy.yml
+# deploy-decide.sh -- pure decision logic for the step "deploy" of ci/deploy.ts
 # (re #323). Given what outpost's read-only `status` forced command
-# reported and the release the workflow wants to deploy, decides whether
-# to deploy, skip, or fail. Kept separate from the workflow so it is
-# testable without ssh or the Forgejo API (see test-deploy-decide.sh).
+# reported and the release the pipeline wants to deploy, decides whether
+# to deploy, skip, or fail. Kept separate from the pipeline so it is
+# testable without ssh or the releases API (see test-deploy-decide.sh).
 #
 # usage:
 #   deploy-decide.sh <status-exit-code> <status-output> <target-ref> \
@@ -18,12 +18,12 @@
 #   other combination (nonzero exit, empty output on exit 0, garbage
 #   output) is treated as unreadable and fails closed.
 #
-# <target-ref> / <target-sha>: the release the workflow wants to deploy
-#   and the commit it was built from (release target_commitish).
+# <target-ref> / <target-sha>: the release the pipeline wants to deploy
+#   and the commit it was built from (the release's `commit`).
 #
 # <current-sha> / <git-dir>: when outpost reports a live ref that is
 #   NOT <target-ref>, the caller resolves that ref's commit (via the
-#   Forgejo releases API) and passes it as <current-sha>, together with
+#   releases API) and passes it as <current-sha>, together with
 #   a git working copy (<git-dir>) that has both commits available. This
 #   script then refuses to deploy a target that is not a descendant of
 #   the live commit (`git merge-base --is-ancestor`), so a stale release
