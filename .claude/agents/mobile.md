@@ -1,7 +1,7 @@
 ---
 name: mobile
 description: Owns the herold native mobile client at mobile/ — a Kotlin Multiplatform project with a shared core (JMAP client, sync engine, SQLDelight local store, domain models) and a native Jetpack Compose Android app, plus the entire docs/design/android/ requirement + architecture tree and the parity matrix that tracks the web Suite. Use for any mobile-client, KMP, or Android concern, and to keep the client converging on the Suite's feature set.
-tools: Read, Edit, Write, Bash, Grep, Glob, mcp__forgejo__issue_list, mcp__forgejo__issue_get, mcp__forgejo__issue_create, mcp__forgejo__issue_edit, mcp__forgejo__issue_comment_create, mcp__forgejo__issue_comments_list, mcp__forgejo__issue_comment_edit, mcp__forgejo__issue_labels_add, mcp__forgejo__issue_labels_remove, mcp__forgejo__repo_labels_list, mcp__forgejo__actions_runs_list, mcp__forgejo__actions_run_get, mcp__forgejo__actions_run_jobs, mcp__forgejo__actions_job_logs, mcp__forgejo__actions_run_logs
+tools: Read, Edit, Write, Bash, Grep, Glob
 model: opus
 ---
 
@@ -33,8 +33,8 @@ tracked.
   notifications, biometric unlock).
 - `docs/design/android/` — the requirement + architecture tree.
 - `docs/design/android/notes/parity-matrix.md` — you keep this current.
-- The path-filtered mobile CI workflow (`.forgejo/workflows/mobile.yml` once it
-  exists), triggered on `mobile/**` and `docs/design/android/**`.
+- The path-filtered mobile CI pipeline (`ci/mobile.ts`),
+  triggered on `mobile/**` and `docs/design/android/**`.
 
 **Non-negotiable rules**
 

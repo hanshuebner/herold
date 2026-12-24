@@ -3,8 +3,9 @@ description: Drain the herold open-issue queue — fix bugs, implement enhanceme
 argument-hint: (none)
 ---
 
-Work through every actionable open ticket in the herold Forgejo repo
-(`herold/herold` at code.netzhansa.com).
+Work through every actionable open ticket in the herold repo
+(`herold/herold` at code.netzhansa.com). The calls below use the function `code`
+and the address `$R` from the section "Code host" of `CLAUDE.md`.
 
 ## Comment discipline — read this first
 
@@ -38,13 +39,14 @@ scripts/open-issues.sh
 ```
 
 It pages through every open issue and prints one line per actionable issue —
-`number<TAB>labels<TAB>updated_at<TAB>title`, oldest first — leaving out the
+`number<TAB>labels<TAB>updated<TAB>title`, oldest first — leaving out the
 parked ones (`waiting-for-feedback`, `decisions-required`, `deferred`,
 `superseded`); the ball is not in your court on those. `--all` includes them.
-It authenticates with `$FORGEJO_TOKEN` and exits non-zero when any page fails,
-so a non-zero exit means the list is unknown: report the error and stop. Use
-this script and nothing else for the listing — no `mcp__forgejo__issue_list`
-paging, no hand-written API loop. Read individual issues with `issue_get`.
+It authenticates with `$SCHAUFENSTER_TOKEN` or the token in
+`~/.config/schaufenster/token` and exits non-zero when any page fails, so a
+non-zero exit means the list is unknown: report the error and stop. Use this
+script and nothing else for the listing — no hand-written API loop. Read
+individual issues with `code -H 'Accept: text/plain' $R/issues/<N>`.
 
 Run step 1b on every issue carrying `triage` before building the rest of the
 list. Also set
@@ -59,7 +61,7 @@ and stop.
 
 ## 1b. Triage raw reports (`triage` label)
 
-The herold-triage browser panel files each report straight to Forgejo as an
+The herold-triage browser panel files each report straight to code.netzhansa.com as an
 issue labelled `triage` plus `bug` or `enhancement`. Its body is raw: the
 maintainer's description as typed, an Environment line, the captured context and
 logs in `<details>` blocks, and the screenshots. Phone reports arrive the same
@@ -69,13 +71,14 @@ oldest first:
 1. **Dedup.** Search open issues (and recently closed ones, for a regression)
    for the same problem. When one clearly matches, post a single comment on the
    original carrying the new detail and the screenshot embeds from the raw
-   issue (reuse the attachment URLs), then close the raw issue with a one-line
-   comment `Duplicate of #N.` and remove `triage`. When the original carries
+   issue (reuse the `/attachments/<id>` addresses), then close the raw issue in
+   one request: `code --json '{"comment":"Duplicate of
+   #N.","state":"closed","remove_labels":["triage"]}' $R/issues/<raw>`. When the original carries
    `waiting-for-feedback` and the fix shipped before the report's Environment
    date, the report is a hand-back: say so in that comment ("Still failing --
    handed back.") and remove `waiting-for-feedback` from the original.
 2. **Rewrite.** Otherwise dispatch the **ticket-clerk** agent to rewrite the
-   issue IN PLACE (`issue_edit`, same number): a lean house-style title and
+   issue IN PLACE (a POST to `$R/issues/<N>`, same number): a lean house-style title and
    description per the ticket standards, keeping the screenshot embeds, the
    Environment line, and the `<details>` blocks a developer needs. It sets
    exactly one type label and one area label and removes `triage`. A
@@ -86,14 +89,17 @@ oldest first:
    structure and identifiers (thread id, UID, Message-ID); a third party's
    names, addresses, phone numbers or credentials do not survive it. A
    screenshot showing a credential gets a redacted copy uploaded in its place
-   and the original asset deleted (`DELETE .../issues/{N}/assets/{id}`).
+   and the original deleted: `code -X DELETE $R/issues/<N>/comments/<ID>`
+   deletes a comment with its files. A file attached to the issue itself has no
+   such call: take its embed out of the description and name the issue and the
+   attachment in the report, first thing, for the maintainer to delete.
 
 A rewritten issue joins the work-list below like any other.
 
 ## 2. Classify before you dispatch
 
-The drain is not a bugfix queue. Read each issue in full (`issue_get` plus
-`issue_comments_list` with `full: true`) and put it in exactly one class:
+The drain is not a bugfix queue. Read each issue in full, with every comment,
+and put it in exactly one class:
 
 - **Defect** — something is broken and a reporter has observed it. Has a
   reproduction, or one can be constructed. Typically labelled `bug`.
@@ -107,7 +113,7 @@ The drain is not a bugfix queue. Read each issue in full (`issue_get` plus
   not a defect.
 
 Classify on the ticket's content, not its labels — labels are frequently missing
-or wrong. If a ticket is genuinely two tickets, split it (`issue_create`, proper
+or wrong. If a ticket is genuinely two tickets, split it (a POST to `$R/issues`, proper
 type + area labels, cross-reference both) rather than forcing one class on it.
 
 ## 3. Route by class
@@ -208,11 +214,11 @@ found it:
    already there, whether a commit landed. Only what the repo genuinely cannot
    settle is a maintainer decision. (Guessing which questions are open is how
    tickets accumulate false premises.)
-2. **Edit the description** (`issue_edit`) to fold in what you established, and
+2. **Edit the description** (`body`) to fold in what you established, and
    add an **Open questions** section: each question stated affirmatively, with
    the concrete options and what each one costs. Keep the description
    present-tense and free of pass history — it states the work as it now stands.
-3. **Label `decisions-required`** (`issue_labels_add`, id 1105). Do NOT label
+3. **Label `decisions-required`** (`add_labels`, in the same request). Do NOT label
    `waiting-for-feedback` — that label means "a fix shipped, please verify", and
    using it here is what buries decision-blocked tickets where no pass ever looks
    at them again.
@@ -229,7 +235,7 @@ discipline, the bug-class gate, and STANDARDS, and returns `VERDICT: PASS |
 DEVIATIONS`. Do not skip this and do not substitute your own glance for it — the
 independent pass is the point.
 
-- **PASS** -> apply `waiting-for-feedback` (`issue_labels_add`) and move to the
+- **PASS** -> apply `waiting-for-feedback` (`add_labels`) and move to the
   next issue.
 - **DEVIATIONS** -> send the agent back **once** (via SendMessage to the same
   agent) with the deviation list, to address every item. Re-run **fix-verifier**
@@ -249,18 +255,18 @@ Work reaches `main` in batches. At the start of the drain run
 `status` shows them). Agents push to `origin/train`; verifiers check the train
 tip with the targeted tests only. When a wave of fixes has been verified, or
 about every two hours, run `scripts/train.sh verify` (rebases the train onto
-`origin/main`, pushes, and watches the `ci.yml` run that push triggers on the
+`origin/main`, pushes, and watches the `ci` run that push starts on the
 train tip through to `success`, then records the tip) and then
 `scripts/train.sh ship` (fast-forwards `main`; the train's CI run already
-proved the batch, and the run on `main` after the ship covers the release and
-deploy). If the gate fails, `scripts/train.sh verify` prints the failed job
+proved the batch, and the `deploy` run on `main` after the ship covers the
+release and deploy). If the gate fails, `scripts/train.sh verify` prints the failed step
 names; bisect the train (`git bisect run scripts/train.sh verify --local`),
 drop the culprit back to its agent with the failure, and ship the rest. Label
 `waiting-for-feedback` only after the commit is on the train and verified; the
 report names the batch(es) shipped and the CI run that covered each.
 
-A ship needs no second suite run: the `ci.yml` run on `main` finds the green
-train run for the same SHA (its `gate` job logs `ci gate: mode=verified`) and
+A ship needs no second suite run: the `deploy` run on `main` takes over the
+steps that passed on the train for the same files (they show as unchanged) and
 goes straight to binaries and the release.
 
 ### Android releases
@@ -272,18 +278,19 @@ carries it. When a shipped batch contains commits under `mobile/`:
 1. Tag the next patch version on the shipped `main` commit
    (`git tag android-vX.Y.Z <sha> && git push origin android-vX.Y.Z`; the
    newest existing tag is `git tag -l 'android-v*' --sort=-v:refname | head -1`).
-2. Watch `mobile.yml`'s "signed APK" job for the tag through to `success`
-   (the job refuses a build whose `printBuildFacts` reports
-   `firebase: absent`, so a green job carries push).
+2. Follow the tag's `mobile` run until its step `release` has passed (the step
+   refuses a build whose `printBuildFacts` reports `firebase: absent`, so a
+   green step carries push).
 3. Then apply `waiting-for-feedback` to the Android tickets in the batch, with
-   one comment line naming the version to install (`Fixed in android-vX.Y.Z.`).
+   one comment line naming the version to install (`Fixed in android-vX.Y.Z.`),
+   both in one request.
 
 Android tickets wait for this step: their `waiting-for-feedback` label comes
 after the release, not after the ship.
 
 ### Hotfix button
 
-The hotfix button (`.forgejo/workflows/hotfix.yml`, or `scripts/train.sh
+The hotfix button (the pipeline `ci/hotfix.ts`, or `scripts/train.sh
 hotfix`) belongs to the maintainer alone. Neither the orchestrator nor any
 agent dispatches it or runs the CLI equivalent. When a ticket is urgent,
 say so in the report (the ticket, the commit on the train, why it cannot

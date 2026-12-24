@@ -11,6 +11,28 @@ This file is the operating context the root agent reads first.
 5. The matching architecture file under `docs/design/server/architecture/` or `docs/design/web/architecture/`.
 6. For frontend work: `web/CLAUDE.md` — workspace-specific rules for the in-tree Svelte SPAs.
 
+## Code host
+
+`herold/herold` lives on code.netzhansa.com: git, issues, builds, releases and
+container images. GitHub is a mirror; never use `gh`. Agents use the HTTP API
+from Bash. Every instruction under `.claude/` refers to these names; define them
+in each Bash call that uses them, because a new call starts with a new shell:
+
+```sh
+code() { curl -sS --fail-with-body -H @<(printf 'Authorization: Bearer %s' "$(cat ~/.config/schaufenster/token)") "$@"; }
+C=https://code.netzhansa.com R=$C/herold/herold
+code -H 'Accept: text/plain' $R/issues/12        # an issue with its comments and history
+code --json '{"comment":"...","add_labels":["bug"],"remove_labels":["triage"]}' $R/issues/12
+code -F 'comment=<text.md' -F files=@shot.png $R/issues/12
+code "$R/builds?commit=$(git rev-parse HEAD)"    # the CI runs of a commit
+code "$R/results?run=7&bad=true"                 # what failed in run 7
+```
+
+One POST to an issue comments, labels and attaches files in one step. Never
+print the token. An error answers with `error` and `detail`; `detail` says what
+to do. Long texts go through a file:
+`jq -n --rawfile b text.md '{comment:$b}' | code --json @- $R/issues/12`.
+
 ## Delegation posture
 
 - Any substantive implementation work in a subsystem goes to that subsystem's specialist agent (see `AGENTS.md`). The root agent does not implement SMTP parsers, IMAP state machines, or store schemas directly.
@@ -66,7 +88,7 @@ ran end-to-end. These rules exist to break that pattern.
 
 ## Hard rules (restated because they are frequently overlooked)
 
-- **No pull requests during pre-release iteration. None. At all.** The maintainer is the sole reviewer; the PR surface adds friction without value. Commits land on the `train` branch (`git fetch origin && git rebase origin/train && git push origin HEAD:train`) once local verification is done (puppeteer for UI, targeted tests for backend, both backends for store changes). `scripts/train.sh verify` pushes the train and watches its Forgejo Actions CI run to completion; `scripts/train.sh ship` then fast-forwards `main` to the verified tip, so one CI run proves a batch and one deploy follows the ship: the CI run on `main` finds the successful train run for the same SHA and goes straight to binaries and the release, without repeating the suite. Nobody pushes to `main` directly; a failure on `main` is fixed forward on the next train, not reverted. Restated by the maintainer twice on 2026-05-05 after the agent kept opening PRs. This rule reverses only at release.
+- **No pull requests during pre-release iteration. None. At all.** The maintainer is the sole reviewer; the PR surface adds friction without value. Commits land on the `train` branch (`git fetch origin && git rebase origin/train && git push origin HEAD:train`) once local verification is done (puppeteer for UI, targeted tests for backend, both backends for store changes). `scripts/train.sh verify` pushes the train and watches its `ci` run to completion; `scripts/train.sh ship` then fast-forwards `main` to the verified tip, so one CI run proves a batch and one deploy follows the ship: the `deploy` run on `main` takes over the steps that passed on the train for the same files and goes straight to binaries and the release, without repeating the suite. Nobody pushes to `main` directly; a failure on `main` is fixed forward on the next train, not reverted. Restated by the maintainer twice on 2026-05-05 after the agent kept opening PRs. This rule reverses only at release.
 - **No emojis anywhere.** Code, commits, CLI output, logs, docs — all plain ASCII.
 - **No CGO in the default build.** Pure-Go SQLite, Postgres, Bleve, NATS.
 - **Both SQLite and Postgres in CI.** Code that only works on one is not mergeable.
@@ -88,10 +110,10 @@ Use `TaskCreate` / `TaskUpdate` / `TaskList` to coordinate. Agents claim unowned
 
 - One logical change per commit.
 - Commit message `subsystem: short imperative subject` on the first line, body explaining the *why*, affected REQ IDs, and the test plan run locally.
-- **Always reference the related issue(s) in commit messages, but never in a form that GitHub auto-closes.** GitHub closes issues whose number appears with any of `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved` (case-insensitive) in a commit pushed to the default branch. Use neutral phrasing instead: `re #N`, `refs #N`, `(see #N)`, `(addresses #N)`, `(part of #N)`. Issues are closed manually after the fix has been verified in a deployed build, not by the merge.
-- **Run pre-commit before every commit.** One-time setup: `make install-hooks`. The per-commit chain runs gofmt, goimports, go vet, go mod tidy, staticcheck, the schema-version invariant, gitleaks, and generic file hygiene; it takes seconds. The test suites (the diag round-trip, the race lane, the CI test lanes, svelte-check, vitest) are the batch gate: `.forgejo/workflows/ci.yml` runs them on every push to `train` (the same jobs it runs on `main`, minus the artefact-publishing jobs); `scripts/train.sh verify` pushes the train and watches that CI run to completion (`verify --local` runs the same suites locally via `make verify-batch` instead). `git push` runs no hooks. CI also runs `pre-commit run --all-files` plus the manual stage so local and CI never drift. Never bypass a hook with `--no-verify`.
+- **Always reference the related issue(s) in commit messages, but never in a form that auto-closes.** code.netzhansa.com and GitHub close issues whose number appears with any of `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved` (case-insensitive) in a commit pushed to the default branch. Use neutral phrasing instead: `re #N`, `refs #N`, `(see #N)`, `(addresses #N)`, `(part of #N)`. Issues are closed manually after the fix has been verified in a deployed build, not by the merge.
+- **Run pre-commit before every commit.** One-time setup: `make install-hooks`. The per-commit chain runs gofmt, goimports, go vet, go mod tidy, staticcheck, the schema-version invariant, gitleaks, and generic file hygiene; it takes seconds. The test suites (the diag round-trip, the race lane, the CI test lanes, svelte-check, vitest) are the batch gate: `ci/ci.ts` runs them on every push to `train` (the same steps that `ci/deploy.ts` requires on `main`, minus the publishing ones); `scripts/train.sh verify` pushes the train and watches that CI run to completion (`verify --local` runs the same suites locally via `make verify-batch` instead). `git push` runs no hooks. CI also runs `pre-commit run --all-files` plus the manual stage so local and CI never drift. Never bypass a hook with `--no-verify`.
 - **The train.** Every agent commit goes to `origin/train`; the orchestrator verifies the batch and ships it (`scripts/train.sh open | status | verify | ship`). Before pushing, run only the tests that cover your change (the failing test before the fix, the touched package on both backends where the store is involved); the whole-tree run happens once per batch, in the CI run on the train tip that `scripts/train.sh verify` watches.
-- **The hotfix button is the maintainer's alone.** `.forgejo/workflows/hotfix.yml` (a "Run workflow" button on branch `train` in the Forgejo Actions UI; `scripts/train.sh hotfix` from an interactive terminal) ships the train tip to production after fast gates only (pre-commit, lint, `go build`, `go test` of the changed packages, plus Postgres when a store package changed and the web build when `web/` changed), about 15 minutes to deploy; the full suite then runs on `main` without blocking the release. Agents never dispatch `hotfix.yml` and never run `scripts/train.sh hotfix`. When a fix is urgent, the agent says so in its report, names the commit and why it cannot wait for the batch, and the maintainer decides.
+- **The hotfix button is the maintainer's alone.** `ci/hotfix.ts` (started by hand on branch `train` on the project's builds page; `scripts/train.sh hotfix` from an interactive terminal) ships the train tip to production after fast gates only (pre-commit, lint, `go build`, `go test` of the changed packages, plus Postgres when a store package changed and the web build when `web/` changed), about 15 minutes to deploy; the full suite then runs on `main` without blocking the release. Agents never start the pipeline `hotfix`, by page or by API, and never run `scripts/train.sh hotfix`. When a fix is urgent, the agent says so in its report, names the commit and why it cannot wait for the batch, and the maintainer decides.
 
 ## When in doubt
 

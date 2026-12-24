@@ -3,12 +3,15 @@ description: Unblock stalled herold tickets — ask the maintainer the open deci
 argument-hint: [issue number] (omit to drain the whole decisions-required queue)
 ---
 
-Unblock stalled tickets in the herold Forgejo repo (`herold/herold` at
+Unblock stalled tickets in the herold repo (`herold/herold` at
 code.netzhansa.com).
 
 A ticket is stalled when it cannot be built to a single obvious outcome until the
 maintainer makes a call only they can make. Your job is to get those calls made
 and leave each ticket in a state an implementor picks up without asking anything.
+
+The calls below use the function `code` and the address `$R` from the section
+"Code host" of `CLAUDE.md`.
 
 Do not fix the tickets. Do not write code. This command ends with actionable
 tickets, not a commit.
@@ -17,8 +20,8 @@ tickets, not a commit.
 
 - **`/unblock <N>`** — work issue #N, whatever its labels.
 - **`/unblock`** (no argument) — **drain the queue**: list open issues
-  (`mcp__forgejo__issue_list`, `state: "open"`) and take every one carrying
-  `decisions-required` (label id 1105), oldest first. That label is applied by
+  (`code -H 'Accept: text/plain' "$R/issues?state=open&label=decisions-required&limit=1000"`)
+  and take every one, oldest first. That label is applied by
   `/work-tickets` when a pass finds a decision it cannot make; this command is
   the other half of that loop. If the queue is empty, say so and stop.
 
@@ -26,9 +29,8 @@ $ARGUMENTS
 
 ## 1. Read each ticket whole
 
-Fetch the issue (`mcp__forgejo__issue_get`) and **every** comment
-(`mcp__forgejo__issue_comments_list` with `full: true` — the truncated bodies
-hide exactly the detail you need). The open questions normally live in the
+Fetch the issue with **every** comment in full (`code -H 'Accept: text/plain'
+$R/issues/<N>`). The open questions normally live in the
 description's **Open questions** section; a comment may carry more.
 
 ## 2. Ground the questions before you ask them
@@ -75,7 +77,9 @@ one first and say why.
 
 ## 4. Fold the answers into the ticket
 
-Rewrite the description (`mcp__forgejo__issue_edit`) so it reads as the work that
+Rewrite the description (`jq -n --rawfile b body.md '{body:$b}' | code --json @-
+$R/issues/<N>`; `body` replaces the whole description, so start from the current
+one) so it reads as the work that
 now stands:
 
 - **Affirmative, present-tense.** State what the ticket *is*, not how it got
@@ -98,7 +102,7 @@ now stands:
 Then:
 
 - **Answers that push work out of scope get their own ticket.** File it
-  (`mcp__forgejo__issue_create`, or the ticket-clerk agent) with proper TYPE +
+  (a POST to `$R/issues`, or the ticket-clerk agent) with proper TYPE +
   AREA labels, and cross-reference it from the References section of both. An
   out-of-scope decision that lands nowhere is a decision that gets re-litigated.
 - **Never narrate the process on the ticket.** No "the maintainer decided X on
@@ -106,13 +110,15 @@ Then:
   decision shows up as a requirement in the description; that it was once open is
   not information the next reader needs. If an analysis comment exists and is now
   wrong, edit it in place to match reality (fetch the body first and merge — the
-  edit replaces the whole comment) or delete it if it carries nothing the
+  edit, a POST with `body` to `$R/issues/<N>/comments/<ID>`, replaces the whole
+  comment) or delete it (`code -X DELETE` on the same address) if it carries nothing the
   description does not.
 
 ## 5. Drop the label
 
-**As soon as the ticket is actionable, remove `decisions-required`** (label id
-1105, `mcp__forgejo__issue_labels_remove`), so the next `/work-tickets` pass
+**As soon as the ticket is actionable, remove `decisions-required`**
+(`"remove_labels":["decisions-required"]`, in the same request as the new
+description), so the next `/work-tickets` pass
 picks it up as work. Actionable means: every question that blocked an implementor
 is answered and written into the description.
 
