@@ -1,17 +1,14 @@
 #!/usr/bin/env bash
 # train.sh -- the batch train.
 #
-# Agent commits land on the `train` branch. `.forgejo/workflows/ci.yml`
-# runs on every push to `train`, the same jobs it runs on `main` (test,
-# lint, pre-commit, conformance, fuzz, web, e2e), except the jobs that
-# publish an artefact (docker, binaries, release), which run for `main`
-# only. `train.sh verify` rebases the train onto origin/main, pushes, and
-# watches that CI run to completion; `train.sh ship` then fast-forwards
-# `main` to the verified tip. Because the train's CI run already proved
-# the batch, the CI run that fires on `main` right after a ship finds that
-# successful train run for the same SHA (its `gate` job prints
-# "ci gate: mode=verified"), skips the suite, and goes straight to
-# binaries, docker and the release that triggers the deploy.
+# Agent commits land on the `train` branch. The pipeline ci/ci.ts runs the
+# full suite (static checks, tests on both backends, web, browser, fuzz,
+# conformance) on every push to `train`. `train.sh verify` rebases the
+# train onto origin/main, pushes, and watches that run to its end;
+# `train.sh ship` then fast-forwards `main` to the verified tip. The
+# pipeline ci/deploy.ts on `main` takes over the outcome of every step
+# that passed on the train for the same files, builds the binaries and the
+# image, publishes the release and deploys it.
 #
 # Commands:
 #   open              reset `train` to origin/main (refuses while unshipped
@@ -19,32 +16,34 @@
 #   status            what is on the train, whether main moved, verify
 #                     stamp, and the CI run for the tip when one exists
 #   land <sha>...     cherry-pick commits onto the train and push them
-#   verify            rebase the train onto origin/main, push, wait for
-#                     the ci.yml run on the train tip to reach `success`,
+#   verify            rebase the train onto origin/main, push, wait until
+#                     the ci run on the train tip has passed, record the
+#                     tip
+#   verify --local    run `make verify-batch` in the train worktree and
 #                     record the tip
-#   verify --local    the old path: run `make verify-batch` in the train
-#                     worktree instead of waiting on CI
 #   ship              fast-forward main to the verified commit (the train
 #                     may already carry newer, unverified commits)
 #   abort             drop the train's unshipped commits (needs --yes)
 #   hotfix            the maintainer's hotfix button from a terminal:
-#                     dispatch .forgejo/workflows/hotfix.yml on the train
-#                     tip, which ships it to main after fast gates only
-#                     (about 15 minutes to production) and runs the full
-#                     suite on main afterwards. Interactive terminals only;
+#                     start ci/hotfix.ts on the train tip, which moves main
+#                     to it after fast gates only, releases and deploys it;
+#                     the full suite runs on main meanwhile. Watches the run
+#                     until the tip is live. Interactive terminals only;
 #                     agents never run it (CLAUDE.md, train rules).
 #
 # Environment:
 #   TRAIN_BRANCH      branch name (default: train)
 #   TRAIN_WORKTREE    worktree used by verify/land
 #                     (default: <repo>/.claude/worktrees/train)
-#   TRAIN_API_BASE    Forgejo API base URL (default:
-#                     https://code.netzhansa.com/api/v1); override to
-#                     point `verify`'s polling at a stub for testing
+#   TRAIN_API_BASE    address of the server (default:
+#                     https://code.netzhansa.com); override to point
+#                     `verify`'s polling at a stub for testing
 #   TRAIN_CI_POLL_INTERVAL
 #                     seconds between CI status polls (default: 30)
-#   FORGEJO_TOKEN     Forgejo API token for reading run/job status; falls
-#                     back to ~/.config/cilog/token when unset
+#   SCHAUFENSTER_TOKEN
+#                     access token for reading runs, and for starting one
+#                     with `hotfix`; falls back to
+#                     ~/.config/schaufenster/token when unset
 #   HEROLD_PG_DSN     Postgres DSN for `verify --local`'s batch gate; when
 #                     unset, that path creates the throwaway database
 #                     herold_train through `psql -U <user> -d postgres`
@@ -69,15 +68,14 @@ esac
 stamp_file="$common_dir/train-verified"
 worktree=${TRAIN_WORKTREE:-$repo_root/.claude/worktrees/train}
 
-api_base=${TRAIN_API_BASE:-https://code.netzhansa.com/api/v1}
+api_base=${TRAIN_API_BASE:-https://code.netzhansa.com}
 poll_interval=${TRAIN_CI_POLL_INTERVAL:-30}
 # How many consecutive run-status fetches may fail before the watch gives
-# up. At the default interval that rides out six minutes of a forge or
+# up. At the default interval that rides out six minutes of a server or
 # resolver outage while a run continues.
 ci_fetch_attempts=${TRAIN_CI_FETCH_ATTEMPTS:-12}
-ci_repo_owner=herold
-ci_repo_name=herold
-ci_workflow_id=ci.yml
+ci_project=herold/herold
+ci_pipeline=ci
 
 usage() {
     sed -n '2,56p' "$0" | sed 's/^# \{0,1\}//'
@@ -107,64 +105,64 @@ main_ahead() {
     git rev-list "$REMOTE/$TRAIN..$REMOTE/main"
 }
 
-# forgejo_token prints the API token on stdout and returns 0, or returns 1
+# ci_token prints the access token on stdout and returns 0, or returns 1
 # with nothing printed when none is configured. It does not die: callers
 # that need the token (verify's CI wait) check explicitly and die with a
 # clear message; callers for whom CI info is a nice-to-have (status) treat
 # a missing token as "skip the CI line" rather than a hard failure.
-forgejo_token() {
-    if [ -n "${FORGEJO_TOKEN:-}" ]; then
-        printf '%s' "$FORGEJO_TOKEN"
+ci_token() {
+    if [ -n "${SCHAUFENSTER_TOKEN:-}" ]; then
+        printf '%s' "$SCHAUFENSTER_TOKEN"
         return 0
     fi
-    if [ -f "$HOME/.config/cilog/token" ]; then
-        cat "$HOME/.config/cilog/token"
+    if [ -f "$HOME/.config/schaufenster/token" ]; then
+        cat "$HOME/.config/schaufenster/token"
         return 0
     fi
     return 1
 }
 
-# api_get <path> issues an authenticated GET against $api_base and prints
-# the JSON body. A generous timeout: the runs-listing endpoint embeds each
-# run's full event_payload, which makes an unfiltered or large --limit
-# request slow (tens of seconds for a couple dozen runs); find_ci_run
-# below avoids that cost by filtering server-side instead.
+# api_get <path> issues an authenticated GET below $api_base and prints the
+# JSON body. curl reads the token from a file descriptor, which keeps it out
+# of the process list.
 api_get() {
-    curl -fsS --max-time 90 -H "Authorization: token $(forgejo_token 2>/dev/null)" "${api_base}$1"
+    curl -fsS --max-time 90 -H @<(printf 'Authorization: Bearer %s' "$(ci_token 2>/dev/null)") \
+        -H "Accept: application/json" "${api_base}$1"
 }
 
 urlencode() {
     jq -rn --arg v "$1" '$v | @uri'
 }
 
-# find_ci_run <sha> prints the numeric run id of the ci.yml run for commit
-# <sha> on the $TRAIN ref, or fails. The runs-listing endpoint supports
-# server-side workflow_id/head_sha/ref filters, so this is a single small
-# request rather than a client-side scan of the (event_payload-heavy)
-# unfiltered listing.
+run_address() {
+    printf '%s/%s/builds/%s' "$api_base" "$ci_project" "$1"
+}
+
+# find_ci_run <sha> prints the number of the newest ci run for commit <sha>
+# on the $TRAIN branch, or fails.
 find_ci_run() {
-    local sha=$1 workflow=${2:-$ci_workflow_id} body id
-    body=$(api_get "/repos/${ci_repo_owner}/${ci_repo_name}/actions/runs?workflow_id=$(urlencode "$workflow")&head_sha=$(urlencode "$sha")&ref=$(urlencode "refs/heads/$TRAIN")") || return 1
-    id=$(printf '%s' "$body" | jq -r '.workflow_runs[0]?.id // empty')
-    [ -n "$id" ] || return 1
-    printf '%s\n' "$id"
+    local sha=$1 body number
+    body=$(api_get "/${ci_project}/builds?pipeline=${ci_pipeline}&commit=$(urlencode "$sha")&ref=$(urlencode "refs/heads/$TRAIN")") || return 1
+    number=$(printf '%s' "$body" | jq -r '.[0]?.number // empty')
+    [ -n "$number" ] || return 1
+    printf '%s\n' "$number"
 }
 
 run_get() {
-    api_get "/repos/${ci_repo_owner}/${ci_repo_name}/actions/runs/$1"
+    api_get "/${ci_project}/builds/$1"
 }
 
-# run_get_persistent <run_id> prints the run JSON, re-trying while the
+# run_get_persistent <number> prints the run JSON, re-trying while the
 # fetch keeps failing. A CI run is watched for twenty minutes or more, so
 # a transient DNS or network failure during that window is expected;
 # ending the watch on one would discard a run that is still progressing
 # and leave the batch unstamped even when it goes on to succeed. Only
 # $ci_fetch_attempts consecutive failures end it, which distinguishes a
-# blip from the forge being genuinely unreachable.
+# blip from the server being genuinely unreachable.
 run_get_persistent() {
-    local run_id=$1 body attempt=1
+    local number=$1 body attempt=1
     while :; do
-        if body=$(run_get "$run_id" 2>/dev/null); then
+        if body=$(run_get "$number" 2>/dev/null); then
             printf '%s' "$body"
             return 0
         fi
@@ -177,87 +175,92 @@ run_get_persistent() {
     done
 }
 
-run_jobs() {
-    api_get "/repos/${ci_repo_owner}/${ci_repo_name}/actions/runs/$1/jobs"
-}
-
-# ci_run_in_progress <status> returns 0 (true) while the run is still
-# queued or executing. Anything else -- success, failure, cancelled, or a
-# status this script doesn't know about -- is treated as terminal so
+# ci_run_in_progress <state> returns 0 (true) while the run is still
+# planned or executing. Anything else -- passed, failed, cancelled, or a
+# state this script doesn't know about -- is treated as terminal so
 # `verify` never polls forever on an unrecognised state.
 ci_run_in_progress() {
     case "$1" in
-        waiting | running | blocked | pending | queued) return 0 ;;
+        waiting | ready | running) return 0 ;;
         *) return 1 ;;
     esac
 }
 
 # print_ci_status <sha> prints a one-line "ci run: ..." summary for the
-# newest ci.yml run of commit <sha>, or nothing at all when no token is
+# newest ci run of commit <sha>, or nothing at all when no token is
 # configured or no run is found yet -- this is best-effort status
 # decoration, not something `status` should fail over.
 print_ci_status() {
-    local sha=$1 run_id run_json
-    forgejo_token >/dev/null 2>&1 || return 0
-    run_id=$(find_ci_run "$sha" 2>/dev/null) || return 0
-    run_json=$(run_get "$run_id" 2>/dev/null) || return 0
-    echo "ci run:     #$(printf '%s' "$run_json" | jq -r '.index_in_repo') $(printf '%s' "$run_json" | jq -r '.status') ($(printf '%s' "$run_json" | jq -r '.html_url'))"
+    local sha=$1 number run_json
+    ci_token >/dev/null 2>&1 || return 0
+    number=$(find_ci_run "$sha" 2>/dev/null) || return 0
+    run_json=$(run_get "$number" 2>/dev/null) || return 0
+    echo "ci run:     #$number $(printf '%s' "$run_json" | jq -r '.state') ($(run_address "$number"))"
 }
 
-# summarize_ci_failure <jobs_json> prints the failure summary for a
-# non-success run: one "failed job" line per job that genuinely failed,
-# then one "did not run" line per job left blocked or cancelled as a
-# consequence of that failure. Skipped jobs are dropped entirely -- on a
-# train run, artefact-publishing jobs (docker, binaries, release) are
-# skipped by design because that job's own guard condition gates them to
-# main, and a skip carries no information about what went wrong. Mixing
-# all three into one "failed job" list (the pre-#466 behaviour) buried
-# the one real failure among five or six jobs that were behaving exactly
-# as designed (see #466, run 2530: one `failure` job surrounded by four
-# `skipped` and one `cancelled`, all printed as "failed job").
+# print_steps <run_json> prints one "state TAB name" line per step. A
+# reused step took over the outcome of an earlier run with the same files.
+print_steps() {
+    printf '%s' "$1" | jq -r '.steps[]? | "  " + .state + "\t" + .name'
+}
+
+# summarize_ci_failure <run_json> prints the failure summary for a run
+# that did not pass: what the server says about the run itself (a pipeline
+# that could not be planned has no steps), one "failed step" line with the
+# address of its log per step that genuinely failed, then one "did not
+# run" line per step that was skipped or cancelled as a consequence. The
+# two are kept apart so the real failure stands out (see #466).
 summarize_ci_failure() {
-    local jobs_json=$1 failed blocked
-    failed=$(printf '%s' "$jobs_json" | jq -r '.[] | select(.status == "failure") | "  failed job: " + .name')
-    blocked=$(printf '%s' "$jobs_json" | jq -r '.[] | select(.status != "success" and .status != "failure" and .status != "skipped") | "  did not run (" + .status + "), a consequence of the failure above: " + .name')
+    local run_json=$1 number failed blocked problem
+    number=$(printf '%s' "$run_json" | jq -r '.number')
+    problem=$(printf '%s' "$run_json" | jq -r '.problem // empty')
+    failed=$(printf '%s' "$run_json" | jq -r --arg run "$(run_address "$number")" \
+        '.steps[]? | select(.state == "failed") | "  failed step: " + .name + " (" + $run + "/steps/" + (.name | @uri) + ")"')
+    blocked=$(printf '%s' "$run_json" | jq -r '.steps[]? | select(.state != "passed" and .state != "reused" and .state != "failed") | "  did not run (" + .state + "), a consequence of the failure above: " + .name')
+    if [ -n "$problem" ]; then
+        printf '  %s\n' "$problem"
+    fi
     if [ -n "$failed" ]; then
         printf '%s\n' "$failed"
     else
-        echo "  (no job reported status \"failure\"; inspect the run status itself)"
+        echo "  (no step reported state \"failed\"; inspect the run itself)"
     fi
     if [ -n "$blocked" ]; then
         printf '%s\n' "$blocked"
     fi
 }
 
-# wait_for_ci_run <sha> polls the ci.yml run for commit <sha> until it
-# reaches a terminal status, printing job-level progress each poll. On
-# success it records <sha> in the stamp file; on any other terminal
-# status it prints the failure summary (summarize_ci_failure) and a
-# cilog hint, then exits 1.
-wait_for_ci_run() {
-    local sha=$1 run_id run_json status jobs_json run_number
-    forgejo_token >/dev/null 2>&1 || die "no Forgejo API token: set \$FORGEJO_TOKEN or ~/.config/cilog/token"
-    echo "train: locating the ci.yml run for $(git rev-parse --short "$sha") on $TRAIN..."
-    run_id=$(find_ci_run "$sha") || die "no ci.yml run found yet for $(git rev-parse --short "$sha"); the push may not have registered with Forgejo yet -- retry in a few seconds"
-    run_json=$(run_get_persistent "$run_id") || die "could not fetch run $run_id from $api_base after $ci_fetch_attempts consecutive attempts; the watch is abandoned, not the run -- re-run 'train.sh verify' to pick it up"
-    run_number=$(printf '%s' "$run_json" | jq -r '.index_in_repo')
-    echo "train: watching $(printf '%s' "$run_json" | jq -r '.html_url')"
+# watch_run <number> polls a run until it reaches a terminal state,
+# printing step-level progress each poll, and leaves its JSON in
+# $watched_run and its state in $watched_state.
+watch_run() {
+    local number=$1
+    echo "train: watching $(run_address "$number")"
     while :; do
-        status=$(printf '%s' "$run_json" | jq -r '.status')
-        jobs_json=$(run_jobs "$run_id") || jobs_json='[]'
-        echo "train: [$(date +%H:%M:%S)] run status: $status"
-        printf '%s' "$jobs_json" | jq -r '.[] | "  " + .status + "\t" + .name'
-        ci_run_in_progress "$status" || break
+        watched_run=$(run_get_persistent "$number") || die "could not fetch run $number from $api_base after $ci_fetch_attempts consecutive attempts; the watch is abandoned, not the run ($(run_address "$number"))"
+        watched_state=$(printf '%s' "$watched_run" | jq -r '.state')
+        echo "train: [$(date +%H:%M:%S)] run state: $watched_state"
+        print_steps "$watched_run"
+        ci_run_in_progress "$watched_state" || break
         sleep "$poll_interval"
-        run_json=$(run_get_persistent "$run_id") || die "could not fetch run $run_id from $api_base after $ci_fetch_attempts consecutive attempts; the watch is abandoned, not the run -- re-run 'train.sh verify' to pick it up"
     done
-    if [ "$status" = "success" ]; then
+}
+
+# wait_for_ci_run <sha> watches the ci run for commit <sha>. If it passes,
+# <sha> goes into the stamp file; any other end prints the failure summary
+# (summarize_ci_failure) and exits 1.
+wait_for_ci_run() {
+    local sha=$1 number
+    ci_token >/dev/null 2>&1 || die "no access token: set \$SCHAUFENSTER_TOKEN or ~/.config/schaufenster/token"
+    echo "train: locating the ci run for $(git rev-parse --short "$sha") on $TRAIN..."
+    number=$(find_ci_run "$sha") || die "no ci run found yet for $(git rev-parse --short "$sha"); the push may not have registered yet -- retry in a few seconds (a tip marked [skip ci] starts none)"
+    watch_run "$number"
+    if [ "$watched_state" = "passed" ]; then
         echo "$sha" >"$stamp_file"
-        echo "train: CI run #$run_number succeeded for $(git rev-parse --short "$sha"); run 'train.sh ship'"
+        echo "train: CI run #$number passed for $(git rev-parse --short "$sha"); run 'train.sh ship'"
     else
-        echo "train: CI run #$run_number ended with status $status" >&2
-        summarize_ci_failure "$jobs_json" >&2
-        echo "train: inspect with: cilog herold/herold $run_number" >&2
+        echo "train: CI run #$number ended with state $watched_state" >&2
+        summarize_ci_failure "$watched_run" >&2
         exit 1
     fi
 }
@@ -432,41 +435,19 @@ cmd_hotfix() {
     local answer
     read -r -p "type 'hotfix' to ship them after fast gates only: " answer
     [ "$answer" = hotfix ] || die "aborted"
-    forgejo_token >/dev/null 2>&1 || die "no Forgejo API token: set \$FORGEJO_TOKEN (needs write access to Actions)"
-    local before run_id
-    before=$(find_ci_run "$tip" hotfix.yml 2>/dev/null || true)
-    curl -fsS --max-time 60 -X POST \
-        -H "Authorization: token $(forgejo_token)" -H "Content-Type: application/json" \
-        "${api_base}/repos/${ci_repo_owner}/${ci_repo_name}/actions/workflows/hotfix.yml/dispatches" \
-        -d "{\"ref\":\"$TRAIN\"}" || die "dispatching hotfix.yml failed"
-    echo "train: hotfix.yml dispatched on $TRAIN; locating the run..."
-    local tries=0
-    while :; do
-        run_id=$(find_ci_run "$tip" hotfix.yml 2>/dev/null || true)
-        if [ -n "$run_id" ] && [ "$run_id" != "$before" ]; then
-            break
-        fi
-        tries=$((tries + 1))
-        [ "$tries" -lt 20 ] || die "the hotfix run did not appear; check the Actions page"
-        sleep 3
-    done
-    local run_json status jobs_json
-    run_json=$(run_get_persistent "$run_id") || die "could not fetch run $run_id"
-    echo "train: watching $(printf '%s' "$run_json" | jq -r '.html_url')"
-    while :; do
-        status=$(printf '%s' "$run_json" | jq -r '.status')
-        jobs_json=$(run_jobs "$run_id") || jobs_json='[]'
-        echo "train: [$(date +%H:%M:%S)] hotfix run status: $status"
-        printf '%s' "$jobs_json" | jq -r '.[] | "  " + .status + "\t" + .name'
-        ci_run_in_progress "$status" || break
-        sleep "$poll_interval"
-        run_json=$(run_get_persistent "$run_id") || die "could not fetch run $run_id"
-    done
-    if [ "$status" = "success" ]; then
-        echo "train: main is at the hotfix tip; ci.yml on main publishes the release and deploy.yml follows"
+    ci_token >/dev/null 2>&1 || die "no access token: set \$SCHAUFENSTER_TOKEN or ~/.config/schaufenster/token (scope write)"
+    local started number
+    started=$(curl -fsS --max-time 60 -X POST \
+        -H @<(printf 'Authorization: Bearer %s' "$(ci_token)") -H "Content-Type: application/json" \
+        "${api_base}/${ci_project}/builds" \
+        -d "{\"pipeline\":\"hotfix\",\"ref\":\"$TRAIN\"}") || die "starting the hotfix failed"
+    number=$(printf '%s' "$started" | jq -r '.number')
+    watch_run "$number"
+    if [ "$watched_state" = "passed" ]; then
+        echo "train: the hotfix is live and main is at its commit; the full suite runs on main (${api_base}/${ci_project}/builds?ref=main)"
     else
-        echo "train: hotfix run ended with status $status" >&2
-        summarize_ci_failure "$jobs_json" >&2
+        echo "train: hotfix run #$number ended with state $watched_state" >&2
+        summarize_ci_failure "$watched_run" >&2
         exit 1
     fi
 }
