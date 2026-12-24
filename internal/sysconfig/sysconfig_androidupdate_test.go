@@ -20,7 +20,7 @@ func TestAndroidUpdate_OffByDefault(t *testing.T) {
 func TestAndroidUpdate_DefaultPollInterval(t *testing.T) {
 	cfg := minimalCfgWithTranslation + `
 [android_update]
-releases_api_url = "https://code.example.com/api/v1/repos/o/r/releases"
+releases_api_url = "https://code.example.com/o/r/releases"
 token_ref = "$ANDROID_TOKEN"
 `
 	c, err := Parse([]byte(cfg))
@@ -32,6 +32,22 @@ token_ref = "$ANDROID_TOKEN"
 	}
 	if got := c.AndroidUpdate.PollInterval.AsDuration(); got != time.Hour {
 		t.Errorf("PollInterval = %s, want 1h", got)
+	}
+}
+
+// Any absolute http(s) address is a valid configuration: whether it serves a
+// release list shows when the poller asks, after the server has started.
+func TestAndroidUpdate_AcceptsAnyAbsoluteURL(t *testing.T) {
+	for _, u := range []string{
+		"https://code.example.com/o/r/releases",
+		"https://code.example.com/api/v1/repos/o/r/releases",
+	} {
+		c, err := Parse([]byte(minimalCfgWithTranslation + "\n[android_update]\nreleases_api_url = \"" + u + "\"\n"))
+		if err != nil {
+			t.Errorf("Parse(%s): %v", u, err)
+		} else if c.AndroidUpdate.ReleasesAPIURL != u {
+			t.Errorf("ReleasesAPIURL = %q, want %q", c.AndroidUpdate.ReleasesAPIURL, u)
+		}
 	}
 }
 

@@ -6,7 +6,7 @@ import com.netzhansa.herold.android.update.AppUpdates
 
 /**
  * The instrumented run's runner. Every dev instance serves a release
- * (`android-v99.0.0` from its fake Forgejo, issue #583), and the inbox
+ * (`android-v99.0.0` from its fake releases API, issue #583), and the inbox
  * shows the update bar for it, which moves the message list under the
  * suites that measure it. The installed versionCode is pinned above
  * every release before the application starts - ahead of the shell's

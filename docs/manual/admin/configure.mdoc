@@ -525,16 +525,17 @@ restart herold after changing the `[translation]` block.
 
 ```toml
 [android_update]
-releases_api_url = "https://code.example.com/api/v1/repos/org/herold/releases"
-                                # Forgejo releases list endpoint; empty or absent turns the feature off.
+releases_api_url = "https://code.example.com/org/herold/releases"
+                                # the releases page of the project on the code server, https://HOST/OWNER/NAME/releases;
+                                # empty or absent turns the feature off.
 token_ref = "file:/etc/herold/secrets/android-update-token"
-                                # secret reference ($VAR or file:/path) to a read-only API token;
-                                # optional for a public repository.
+                                # secret reference ($VAR or file:/path) to a token with the scope `read`,
+                                # sent as `Authorization: Bearer`; optional for a public project.
 poll_interval = "1h"            # cadence between release polls (default 1h, minimum 1m).
 ```
 
-herold polls the releases API for the newest non-draft, non-prerelease
-release tagged `android-vX.Y.Z` that carries the assets
+herold polls the newest 100 releases of the project for the newest
+non-prerelease release tagged `android-vX.Y.Z` that carries the assets
 `herold-android-X.Y.Z.apk` and `herold-android-X.Y.Z.apk.sha256`
 (`sha256sum` format). It downloads both into
 `<data_dir>/android-update/`, verifies the checksum (a mismatch discards
@@ -552,6 +553,16 @@ When a newly verified release arrives, herold sends an FCM data-only
 message `{"kind":"app-update","versionName","versionCode"}` to every
 verified Android push subscription (requires the FCM transport under
 `[server.push]`). The settings are read at startup.
+
+The asset addresses come from the release list. herold sends the token only
+to the host of `releases_api_url`, so that host must be the code server's own
+address.
+
+A poll that fails (server unreachable, `401` for a token that is not valid,
+`404` for a wrong address, an answer that is no release list) logs the warning
+`androidupdate: poll failed` with the reason and is repeated after
+`poll_interval`. The verified build on disk stays available, and mail service
+is unaffected.
 
 ### `[server.chat]` - chat ephemeral channel (Phase 2)
 

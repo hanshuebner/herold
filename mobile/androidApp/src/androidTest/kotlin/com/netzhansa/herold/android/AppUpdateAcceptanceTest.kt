@@ -22,7 +22,7 @@ import org.junit.runners.MethodSorters
 /**
  * The update bar against a dev instance (issue #583, REQ-AND-UPD-10/11).
  * `scripts/dev-instance.sh` points the server's poller at its fake
- * Forgejo, which publishes `android-v99.0.0` (versionCode 990000), so
+ * releases API, which publishes `android-v99.0.0` (versionCode 990000), so
  * the instance's `GET /api/v1/android/update` answers with that release.
  * [HeroldTestRunner] pins the installed versionCode above every release
  * so no other suite sees the bar; this class sets it on either side of

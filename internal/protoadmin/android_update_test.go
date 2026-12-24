@@ -2,7 +2,7 @@ package protoadmin_test
 
 // android_update_test.go covers GET /api/v1/android/update and
 // /api/v1/android/update/apk (re #583), including the end-to-end flow
-// fake Forgejo -> poller -> endpoint -> FCM fake on every available
+// fake releases API -> poller -> endpoint -> FCM fake on every available
 // store backend (SQLite always, Postgres when HEROLD_PG_DSN is set).
 
 import (
@@ -17,7 +17,7 @@ import (
 	"github.com/hanshuebner/herold/internal/protoadmin"
 	"github.com/hanshuebner/herold/internal/store"
 	"github.com/hanshuebner/herold/internal/testfakes/fakefcm"
-	"github.com/hanshuebner/herold/internal/testfakes/fakeforgejo"
+	"github.com/hanshuebner/herold/internal/testfakes/fakereleases"
 )
 
 func TestAndroidUpdate_Off(t *testing.T) {
@@ -35,7 +35,7 @@ func TestAndroidUpdate_Off(t *testing.T) {
 }
 
 func TestAndroidUpdate_AuthRequired(t *testing.T) {
-	fake := fakeforgejo.New(t, fakeforgejo.Options{})
+	fake := fakereleases.New(t, fakereleases.Options{})
 	fake.AddAndroidRelease("1.2.3", []byte("apk"))
 	p, err := androidupdate.New(androidupdate.Options{ReleasesURL: fake.ReleasesURL(), Dir: t.TempDir()})
 	if err != nil {
@@ -58,7 +58,7 @@ func TestAndroidUpdate_AuthRequired(t *testing.T) {
 }
 
 func TestAndroidUpdate_NoReleaseYet(t *testing.T) {
-	fake := fakeforgejo.New(t, fakeforgejo.Options{})
+	fake := fakereleases.New(t, fakereleases.Options{})
 	p, err := androidupdate.New(androidupdate.Options{ReleasesURL: fake.ReleasesURL(), Dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +73,7 @@ func TestAndroidUpdate_NoReleaseYet(t *testing.T) {
 	}
 }
 
-// TestAndroidUpdate_FlowBothBackends drives fake Forgejo -> poller ->
+// TestAndroidUpdate_FlowBothBackends drives fake releases API -> poller ->
 // endpoint -> FCM fake: a registered Android subscription receives the
 // app-update data message exactly once for a new release, and the endpoint
 // then serves the verified build.
@@ -87,7 +87,7 @@ func TestAndroidUpdate_FlowBothBackends(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			fake := fakeforgejo.New(t, fakeforgejo.Options{RequireToken: "read-token"})
+			fake := fakereleases.New(t, fakereleases.Options{RequireToken: "read-token"})
 			wantSum := fake.AddAndroidRelease("99.0.0", []byte("integration apk"))
 			p, err := androidupdate.New(androidupdate.Options{
 				ReleasesURL: fake.ReleasesURL(),

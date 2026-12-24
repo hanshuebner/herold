@@ -1,6 +1,6 @@
-// Command heroldfakeforgejo is a standalone deterministic fake of the
-// Forgejo releases API for dev instances. It runs the same server as
-// internal/testfakes/fakeforgejo as an independent process that
+// Command heroldfakereleases is a standalone deterministic fake of the
+// releases API of code.netzhansa.com for dev instances. It runs the same
+// server as internal/testfakes/fakereleases as an independent process that
 // scripts/dev-instance.sh can build and manage (re #583).
 //
 // On startup it binds a kernel-picked port on 127.0.0.1, publishes one
@@ -10,7 +10,7 @@
 //
 // Usage:
 //
-//	heroldfakeforgejo [--version 99.0.0] [--token T] --report-file PATH
+//	heroldfakereleases [--version 99.0.0] [--token T] --report-file PATH
 package main
 
 import (
@@ -21,7 +21,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/hanshuebner/herold/internal/testfakes/fakeforgejo"
+	"github.com/hanshuebner/herold/internal/testfakes/fakereleases"
 )
 
 func main() {
@@ -32,13 +32,13 @@ func main() {
 	)
 	flag.Parse()
 	if *reportFile == "" {
-		fmt.Fprintln(os.Stderr, "heroldfakeforgejo: --report-file is required")
+		fmt.Fprintln(os.Stderr, "heroldfakereleases: --report-file is required")
 		os.Exit(1)
 	}
 
-	s, err := fakeforgejo.NewServer(fakeforgejo.Options{RequireToken: *token})
+	s, err := fakereleases.NewServer(fakereleases.Options{RequireToken: *token})
 	if err != nil {
-		log.Fatalf("heroldfakeforgejo: start: %v", err)
+		log.Fatalf("heroldfakereleases: start: %v", err)
 	}
 	defer s.Close()
 	apk := []byte("herold dev instance stand-in APK " + *version + "\n")
@@ -49,15 +49,15 @@ func main() {
 	content := fmt.Sprintf("http_addr=%s\nreleases_url=%s\nversion=%s\nsha256=%s\n",
 		s.Addr(), s.ReleasesURL(), *version, sum)
 	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
-		log.Fatalf("heroldfakeforgejo: write report: %v", err)
+		log.Fatalf("heroldfakereleases: write report: %v", err)
 	}
 	if err := os.Rename(tmp, *reportFile); err != nil {
-		log.Fatalf("heroldfakeforgejo: rename report: %v", err)
+		log.Fatalf("heroldfakereleases: rename report: %v", err)
 	}
-	log.Printf("heroldfakeforgejo: releases at %s; report written to %s", s.ReleasesURL(), *reportFile)
+	log.Printf("heroldfakereleases: releases at %s; report written to %s", s.ReleasesURL(), *reportFile)
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	<-sig
-	log.Printf("heroldfakeforgejo: shutting down")
+	log.Printf("heroldfakereleases: shutting down")
 }

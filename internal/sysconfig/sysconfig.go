@@ -68,22 +68,22 @@ type Config struct {
 }
 
 // AndroidUpdateConfig is the [android_update] section of system.toml
-// (re #583). herold polls a Forgejo-style releases API for the newest
-// android-vX.Y.Z release, downloads the APK and its .sha256 into the
-// data directory, verifies the checksum, and serves the verified build
-// to signed-in clients through GET /api/v1/android/update and
-// /api/v1/android/update/apk.
+// (re #583). herold polls the releases of a project on
+// code.netzhansa.com for the newest android-vX.Y.Z release, downloads
+// the APK and its .sha256 into the data directory, verifies the
+// checksum, and serves the verified build to signed-in clients through
+// GET /api/v1/android/update and /api/v1/android/update/apk.
 //
 // Example:
 //
 //	[android_update]
-//	releases_api_url = "https://code.example.com/api/v1/repos/org/herold/releases"
+//	releases_api_url = "https://code.example.com/org/herold/releases"
 //	token_ref = "file:/etc/herold/secrets/android-update-token"
 //	poll_interval = "1h"
 type AndroidUpdateConfig struct {
-	// ReleasesAPIURL is the releases list endpoint of the Forgejo
-	// repository that publishes the Android builds. Empty turns the
-	// feature off.
+	// ReleasesAPIURL is the releases list of the project that publishes
+	// the Android builds, https://HOST/OWNER/NAME/releases. Empty turns
+	// the feature off.
 	ReleasesAPIURL string `toml:"releases_api_url,omitempty"`
 	// TokenRef is a secret reference ("$VAR" or "file:/path") resolving
 	// to a read-only API token for the releases API. Optional for a

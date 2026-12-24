@@ -33,9 +33,10 @@ const (
 	maxChecksumBytes = 4 << 10
 	// maxListBytes bounds the releases list response.
 	maxListBytes = 8 << 20
-	// listLimit is the page size requested from the releases API; the
-	// newest releases come first, so one page covers the candidates.
-	listLimit = 50
+	// listLimit is the page size requested from the releases API, the
+	// largest it grants; the newest releases come first, so one page
+	// covers the candidates.
+	listLimit = 100
 	// stateFile records the verified release inside Options.Dir.
 	stateFile = "current.json"
 )
@@ -83,7 +84,8 @@ type Announcer interface {
 
 // Options configures a Poller.
 type Options struct {
-	// ReleasesURL is the Forgejo releases list endpoint. Required.
+	// ReleasesURL is the releases list of the project that publishes the
+	// builds, https://HOST/OWNER/NAME/releases. Required.
 	ReleasesURL string
 	// Token returns the API token sent with release and asset requests.
 	// Nil or an empty result sends no Authorization header. It is called
@@ -215,12 +217,11 @@ func (p *Poller) Run(ctx context.Context) error {
 
 type apiAsset struct {
 	Name        string `json:"name"`
-	DownloadURL string `json:"browser_download_url"`
+	DownloadURL string `json:"url"`
 }
 
 type apiRelease struct {
-	TagName    string     `json:"tag_name"`
-	Draft      bool       `json:"draft"`
+	TagName    string     `json:"tag"`
 	Prerelease bool       `json:"prerelease"`
 	Assets     []apiAsset `json:"assets"`
 }
@@ -234,13 +235,13 @@ type candidate struct {
 }
 
 // selectRelease returns the eligible release with the highest
-// versionCode: non-draft, non-prerelease, tag android-vX.Y.Z, carrying
+// versionCode: non-prerelease, tag android-vX.Y.Z, carrying
 // both herold-android-X.Y.Z.apk and herold-android-X.Y.Z.apk.sha256.
 func selectRelease(rels []apiRelease) (candidate, bool) {
 	var best candidate
 	found := false
 	for _, r := range rels {
-		if r.Draft || r.Prerelease {
+		if r.Prerelease {
 			continue
 		}
 		m := tagRE.FindStringSubmatch(r.TagName)
@@ -332,6 +333,12 @@ func (p *Poller) listReleases(ctx context.Context, token string) ([]apiRelease, 
 	if err := json.Unmarshal(body, &rels); err != nil {
 		return nil, fmt.Errorf("androidupdate: decode releases: %w", err)
 	}
+	for _, r := range rels {
+		if r.TagName == "" {
+			return nil, fmt.Errorf("androidupdate: %s answers with releases that have no tag; "+
+				"releases_api_url must be https://HOST/OWNER/NAME/releases", redact(p.opts.ReleasesURL))
+		}
+	}
 	return rels, nil
 }
 
@@ -342,9 +349,12 @@ func (p *Poller) get(ctx context.Context, rawURL, token string, limit int64, dst
 	if err != nil {
 		return nil, err
 	}
+	// The releases address answers a browser with a page and a client that
+	// accepts JSON with the list.
+	req.Header.Set("Accept", "application/json")
 	// The token only goes to the host that serves the releases API.
 	if token != "" && sameHost(rawURL, p.opts.ReleasesURL) {
-		req.Header.Set("Authorization", "token "+token)
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	resp, err := p.opts.HTTPClient.Do(req)
 	if err != nil {

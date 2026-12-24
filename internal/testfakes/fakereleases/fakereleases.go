@@ -1,18 +1,19 @@
-// Package fakeforgejo is a stand-in for the Forgejo releases API for tests
-// and development. It lets herold's Android update poller
-// (internal/androidupdate) be exercised end to end without a Forgejo
-// instance (re #583).
+// Package fakereleases is a stand-in for the releases API of
+// code.netzhansa.com for tests and development. It lets herold's Android
+// update poller (internal/androidupdate) be exercised end to end without
+// the real server (re #583).
 //
-// The server answers GET <ReleasesPath> with the Forgejo release-list JSON
-// shape (tag_name, draft, prerelease, assets with name and
-// browser_download_url) and serves each asset's bytes under
-// /download/<tag>/<name>. Releases are added programmatically with
-// AddRelease; a required bearer token can be configured to exercise the
-// poller's token handling.
+// The server answers GET <ReleasesPath> with the release list as JSON (tag,
+// prerelease, assets with name, size, sha256 and url), a page of limit
+// releases at a time, and serves each asset's bytes under
+// <ReleasesPath>/download/<tag>/<name>. Like the real server it answers a
+// request that neither accepts JSON nor carries a bearer token with an HTML
+// page. Releases are added programmatically with AddRelease; a required
+// bearer token can be configured to exercise the poller's token handling.
 //
 // For tests, use New which registers cleanup on testing.TB. For standalone
 // dev-tooling outside a test, use NewServer and call Close when done.
-package fakeforgejo
+package fakereleases
 
 import (
 	"crypto/sha256"
@@ -21,15 +22,17 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 )
 
-// ReleasesPath is the path of the releases list endpoint, matching the
-// layout of a real Forgejo repository API.
-const ReleasesPath = "/api/v1/repos/herold/herold/releases"
+// ReleasesPath is the path of the releases list, /{owner}/{name}/releases.
+const ReleasesPath = "/herold/herold/releases"
+
+const downloadPath = ReleasesPath + "/download/"
 
 // Asset is one downloadable file attached to a release.
 type Asset struct {
@@ -41,7 +44,6 @@ type Asset struct {
 type Release struct {
 	// Tag is the release tag, e.g. "android-v99.0.0".
 	Tag        string
-	Draft      bool
 	Prerelease bool
 	Assets     []Asset
 }
@@ -49,12 +51,11 @@ type Release struct {
 // Options configures a Server. The zero value is usable.
 type Options struct {
 	// RequireToken, when non-empty, makes every request fail with 401
-	// unless it carries "Authorization: token <RequireToken>" or
-	// "Authorization: Bearer <RequireToken>".
+	// unless it carries "Authorization: Bearer <RequireToken>".
 	RequireToken string
 }
 
-// Server is a running fake Forgejo releases API.
+// Server is a running fake releases API.
 type Server struct {
 	ln    net.Listener
 	srv   *http.Server
@@ -72,12 +73,12 @@ type Server struct {
 func NewServer(opts Options) (*Server, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return nil, fmt.Errorf("fakeforgejo: listen: %w", err)
+		return nil, fmt.Errorf("fakereleases: listen: %w", err)
 	}
 	s := &Server{ln: ln, token: opts.RequireToken}
 	mux := http.NewServeMux()
 	mux.HandleFunc(ReleasesPath, s.handleList)
-	mux.HandleFunc("/download/", s.handleDownload)
+	mux.HandleFunc(downloadPath, s.handleDownload)
 	s.srv = &http.Server{Handler: mux}
 	go func() { _ = s.srv.Serve(ln) }()
 	return s, nil
@@ -88,7 +89,7 @@ func New(t testing.TB, opts Options) *Server {
 	t.Helper()
 	s, err := NewServer(opts)
 	if err != nil {
-		t.Fatalf("fakeforgejo.New: %v", err)
+		t.Fatalf("fakereleases.New: %v", err)
 	}
 	t.Cleanup(s.Close)
 	return s
@@ -111,7 +112,7 @@ func (s *Server) ListCalls() int { return int(s.listCalls.Load()) }
 func (s *Server) DownloadCalls() int { return int(s.downloadCalls.Load()) }
 
 // AddRelease appends r to the served list (newest last; the list endpoint
-// returns newest first, as Forgejo does).
+// returns newest first).
 func (s *Server) AddRelease(r Release) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -146,42 +147,70 @@ func (s *Server) authorized(r *http.Request) bool {
 	if s.token == "" {
 		return true
 	}
-	h := r.Header.Get("Authorization")
-	return h == "token "+s.token || h == "Bearer "+s.token
+	return r.Header.Get("Authorization") == "Bearer "+s.token
+}
+
+func unauthorized(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusUnauthorized)
+	_, _ = w.Write([]byte(`{"error":"Token not valid","detail":"Create one at /account."}`))
+}
+
+// wantsJSON tells whether the client asks for the list as JSON: by name, or
+// as a program with a bearer token.
+func wantsJSON(r *http.Request) bool {
+	return strings.Contains(r.Header.Get("Accept"), "application/json") ||
+		strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
+}
+
+// number reads a positive number of the query, or takes otherwise.
+func number(r *http.Request, name string, otherwise int) int {
+	n, err := strconv.Atoi(r.URL.Query().Get(name))
+	if err != nil || n < 1 {
+		return otherwise
+	}
+	return n
 }
 
 type wireAsset struct {
-	ID          int    `json:"id"`
-	Name        string `json:"name"`
-	Size        int    `json:"size"`
-	DownloadURL string `json:"browser_download_url"`
+	Name   string `json:"name"`
+	Size   int    `json:"size"`
+	SHA256 string `json:"sha256"`
+	URL    string `json:"url"`
 }
 
 type wireRelease struct {
-	ID         int         `json:"id"`
-	TagName    string      `json:"tag_name"`
-	Draft      bool        `json:"draft"`
+	Tag        string      `json:"tag"`
+	Name       string      `json:"name"`
 	Prerelease bool        `json:"prerelease"`
 	Assets     []wireAsset `json:"assets"`
 }
 
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	if !s.authorized(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		unauthorized(w)
 		return
 	}
 	s.listCalls.Add(1)
+	if !wantsJSON(r) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<!DOCTYPE html><title>Releases</title>"))
+		return
+	}
+	limit := min(number(r, "limit", 20), 100)
+	skip := (number(r, "page", 1) - 1) * limit
 	s.mu.Lock()
 	out := make([]wireRelease, 0, len(s.releases))
-	for i := len(s.releases) - 1; i >= 0; i-- {
+	for i := len(s.releases) - 1 - skip; i >= 0 && len(out) < limit; i-- {
 		rel := s.releases[i]
-		wr := wireRelease{ID: i + 1, TagName: rel.Tag, Draft: rel.Draft, Prerelease: rel.Prerelease, Assets: []wireAsset{}}
-		for j, a := range rel.Assets {
+		wr := wireRelease{Tag: rel.Tag, Name: rel.Tag, Prerelease: rel.Prerelease, Assets: []wireAsset{}}
+		for _, a := range rel.Assets {
+			sum := sha256.Sum256(a.Data)
 			wr.Assets = append(wr.Assets, wireAsset{
-				ID:          j + 1,
-				Name:        a.Name,
-				Size:        len(a.Data),
-				DownloadURL: fmt.Sprintf("http://%s/download/%s/%s", r.Host, rel.Tag, a.Name),
+				Name:   a.Name,
+				Size:   len(a.Data),
+				SHA256: hex.EncodeToString(sum[:]),
+				URL:    fmt.Sprintf("http://%s%s%s/%s", r.Host, downloadPath, rel.Tag, a.Name),
 			})
 		}
 		out = append(out, wr)
@@ -193,10 +222,10 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	if !s.authorized(r) {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		unauthorized(w)
 		return
 	}
-	parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/download/"), "/", 2)
+	parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, downloadPath), "/", 2)
 	if len(parts) != 2 {
 		http.NotFound(w, r)
 		return

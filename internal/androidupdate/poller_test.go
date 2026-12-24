@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/hanshuebner/herold/internal/clock"
-	"github.com/hanshuebner/herold/internal/testfakes/fakeforgejo"
+	"github.com/hanshuebner/herold/internal/testfakes/fakereleases"
 )
 
 func TestVersionCode(t *testing.T) {
@@ -45,7 +45,6 @@ func assets(version string) []apiAsset {
 func TestSelectRelease(t *testing.T) {
 	rels := []apiRelease{
 		{TagName: "v1.0.0", Assets: assets("1.0.0")},                                             // wrong tag family
-		{TagName: "android-v0.12.0", Draft: true, Assets: assets("0.12.0")},                      // draft
 		{TagName: "android-v0.13.0", Prerelease: true, Assets: assets("0.13.0")},                 // prerelease
 		{TagName: "android-v0.14.0", Assets: assets("0.14.0")[:1]},                               // no checksum
 		{TagName: "android-v0.15.0", Assets: assets("0.14.9")},                                   // assets for another version
@@ -63,7 +62,7 @@ func TestSelectRelease(t *testing.T) {
 	if c.name != "0.11.10" || c.code != 1110 {
 		t.Errorf("selected %s (%d), want 0.11.10 (1110)", c.name, c.code)
 	}
-	if _, ok := selectRelease(rels[:5]); ok {
+	if _, ok := selectRelease(rels[:4]); ok {
 		t.Error("selected a release from an ineligible-only list")
 	}
 	if _, ok := selectRelease(nil); ok {
@@ -104,7 +103,7 @@ func (r *recordingAnnouncer) all() []Release {
 	return append([]Release(nil), r.rels...)
 }
 
-func newPoller(t *testing.T, fake *fakeforgejo.Server, dir string, ann Announcer, clk clock.Clock) *Poller {
+func newPoller(t *testing.T, fake *fakereleases.Server, dir string, ann Announcer, clk clock.Clock) *Poller {
 	t.Helper()
 	p, err := New(Options{
 		ReleasesURL: fake.ReleasesURL(),
@@ -121,7 +120,7 @@ func newPoller(t *testing.T, fake *fakeforgejo.Server, dir string, ann Announcer
 }
 
 func TestPollOnce_VerifiesAndAnnounces(t *testing.T) {
-	fake := fakeforgejo.New(t, fakeforgejo.Options{RequireToken: "tok"})
+	fake := fakereleases.New(t, fakereleases.Options{RequireToken: "tok"})
 	apk := []byte("apk-bytes-1")
 	want := fake.AddAndroidRelease("0.11.5", apk)
 	ann := &recordingAnnouncer{}
@@ -190,7 +189,7 @@ func TestPollOnce_VerifiesAndAnnounces(t *testing.T) {
 }
 
 func TestPollOnce_ChecksumMismatchKeepsPrevious(t *testing.T) {
-	fake := fakeforgejo.New(t, fakeforgejo.Options{})
+	fake := fakereleases.New(t, fakereleases.Options{})
 	fake.AddAndroidRelease("0.11.5", []byte("good-apk"))
 	ann := &recordingAnnouncer{}
 	dir := t.TempDir()
@@ -202,9 +201,9 @@ func TestPollOnce_ChecksumMismatchKeepsPrevious(t *testing.T) {
 	// Newer release whose published digest does not match its APK.
 	bad := sha256.Sum256([]byte("something else"))
 	name := apkName("0.11.6")
-	fake.AddRelease(fakeforgejo.Release{
+	fake.AddRelease(fakereleases.Release{
 		Tag: "android-v0.11.6",
-		Assets: []fakeforgejo.Asset{
+		Assets: []fakereleases.Asset{
 			{Name: name, Data: []byte("tampered-apk")},
 			{Name: name + ".sha256", Data: []byte(hex.EncodeToString(bad[:]) + "  " + name + "\n")},
 		},
@@ -228,12 +227,12 @@ func TestPollOnce_ChecksumMismatchKeepsPrevious(t *testing.T) {
 }
 
 func TestPollOnce_ChecksumMismatchWithNoPreviousServesNothing(t *testing.T) {
-	fake := fakeforgejo.New(t, fakeforgejo.Options{})
+	fake := fakereleases.New(t, fakereleases.Options{})
 	name := apkName("1.0.0")
 	bad := sha256.Sum256([]byte("x"))
-	fake.AddRelease(fakeforgejo.Release{
+	fake.AddRelease(fakereleases.Release{
 		Tag: "android-v1.0.0",
-		Assets: []fakeforgejo.Asset{
+		Assets: []fakereleases.Asset{
 			{Name: name, Data: []byte("apk")},
 			{Name: name + ".sha256", Data: []byte(hex.EncodeToString(bad[:]) + "  " + name)},
 		},
@@ -251,8 +250,8 @@ func TestPollOnce_ChecksumMismatchWithNoPreviousServesNothing(t *testing.T) {
 }
 
 func TestPollOnce_NoEligibleRelease(t *testing.T) {
-	fake := fakeforgejo.New(t, fakeforgejo.Options{})
-	fake.AddRelease(fakeforgejo.Release{Tag: "v1.2.3"})
+	fake := fakereleases.New(t, fakereleases.Options{})
+	fake.AddRelease(fakereleases.Release{Tag: "v1.2.3"})
 	p := newPoller(t, fake, t.TempDir(), nil, clock.NewFake(time.Unix(0, 0)))
 	if err := p.PollOnce(context.Background()); err != nil {
 		t.Fatalf("PollOnce: %v", err)
@@ -262,8 +261,50 @@ func TestPollOnce_NoEligibleRelease(t *testing.T) {
 	}
 }
 
+// TestPollOnce_UnusableAnswerKeepsPrevious polls addresses that answer with
+// something other than the release list. The poll reports an error and the
+// verified build stays available.
+func TestPollOnce_UnusableAnswerKeepsPrevious(t *testing.T) {
+	fake := fakereleases.New(t, fakereleases.Options{})
+	fake.AddAndroidRelease("0.11.5", []byte("good-apk"))
+	dir := t.TempDir()
+	if err := newPoller(t, fake, dir, nil, clock.NewFake(time.Unix(0, 0))).PollOnce(context.Background()); err != nil {
+		t.Fatalf("PollOnce: %v", err)
+	}
+	answers := map[string]struct {
+		status int
+		body   string
+	}{
+		"not found":             {http.StatusNotFound, `{"error":"Not found"}`},
+		"unauthorized":          {http.StatusUnauthorized, `{"error":"Token not valid"}`},
+		"server error":          {http.StatusInternalServerError, ""},
+		"page":                  {http.StatusOK, "<!DOCTYPE html><title>Releases</title>"},
+		"object":                {http.StatusOK, `{"releases":[]}`},
+		"releases without tags": {http.StatusOK, `[{"tag_name":"android-v0.11.6","assets":[]}]`},
+	}
+	for name, a := range answers {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(a.status)
+				_, _ = w.Write([]byte(a.body))
+			}))
+			t.Cleanup(srv.Close)
+			p, err := New(Options{ReleasesURL: srv.URL + "/api/v1/repos/o/r/releases", Dir: dir, Clock: clock.NewFake(time.Unix(0, 0))})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			if err := p.PollOnce(context.Background()); err == nil {
+				t.Error("PollOnce accepted the answer")
+			}
+			if rel, ok := p.Current(); !ok || rel.VersionName != "0.11.5" {
+				t.Errorf("Current = %+v, %v; want 0.11.5 kept", rel, ok)
+			}
+		})
+	}
+}
+
 func TestPollOnce_TamperedStoredBuildIsIgnoredOnRestart(t *testing.T) {
-	fake := fakeforgejo.New(t, fakeforgejo.Options{})
+	fake := fakereleases.New(t, fakereleases.Options{})
 	fake.AddAndroidRelease("0.11.5", []byte("good-apk"))
 	dir := t.TempDir()
 	p := newPoller(t, fake, dir, nil, clock.NewFake(time.Unix(0, 0)))
@@ -291,9 +332,9 @@ func TestPollOnce_TokenOnlyGoesToReleasesHost(t *testing.T) {
 	t.Cleanup(other.Close)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := apkName("1.0.0")
-		_, _ = w.Write([]byte(`[{"tag_name":"android-v1.0.0","assets":[` +
-			`{"name":"` + n + `","browser_download_url":"` + other.URL + `/a"},` +
-			`{"name":"` + n + `.sha256","browser_download_url":"` + other.URL + `/b"}]}]`))
+		_, _ = w.Write([]byte(`[{"tag":"android-v1.0.0","assets":[` +
+			`{"name":"` + n + `","url":"` + other.URL + `/a"},` +
+			`{"name":"` + n + `.sha256","url":"` + other.URL + `/b"}]}]`))
 	}))
 	t.Cleanup(api.Close)
 	p, err := New(Options{
@@ -321,7 +362,7 @@ func TestPollOnce_TokenOnlyGoesToReleasesHost(t *testing.T) {
 }
 
 func TestRun_PollsOnClockSchedule(t *testing.T) {
-	fake := fakeforgejo.New(t, fakeforgejo.Options{})
+	fake := fakereleases.New(t, fakereleases.Options{})
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	p := newPoller(t, fake, t.TempDir(), nil, clk)
 	ctx, cancel := context.WithCancel(context.Background())
