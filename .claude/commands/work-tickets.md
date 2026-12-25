@@ -42,8 +42,8 @@ It pages through every open issue and prints one line per actionable issue —
 `number<TAB>labels<TAB>updated<TAB>title`, oldest first — leaving out the
 parked ones (`waiting-for-feedback`, `decisions-required`, `deferred`,
 `superseded`); the ball is not in your court on those. `--all` includes them.
-It authenticates with `$SCHAUFENSTER_TOKEN` or the token in
-`~/.config/schaufenster/token` and exits non-zero when any page fails, so a
+It authenticates with `$TRESEN_TOKEN` or the token in
+`~/.config/tresen/token` and exits non-zero when any page fails, so a
 non-zero exit means the list is unknown: report the error and stop. Use this
 script and nothing else for the listing — no hand-written API loop. Read
 individual issues with `code -H 'Accept: text/plain' $R/issues/<N>`.

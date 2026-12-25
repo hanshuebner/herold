@@ -63,7 +63,7 @@ JSON
 
 run() {
     PATH="$WORK/bin:$PATH" STUB_PAGES="$WORK/pages" HOME="$WORK/home" \
-        SCHAUFENSTER_TOKEN="${token-stub}" SCHAUFENSTER_PROJECT=https://stub.invalid/o/r \
+        TRESEN_TOKEN="${token-stub}" TRESEN_PROJECT=https://stub.invalid/o/r \
         "$SCRIPT_DIR/open-issues.sh" "$@"
 }
 
@@ -89,8 +89,8 @@ if err=$(token="" run 2>&1); then
 fi
 [[ $err == *"no token"* ]] || fail "message without a token: $err"
 
-mkdir -p "$WORK/home/.config/schaufenster"
-echo stub >"$WORK/home/.config/schaufenster/token"
+mkdir -p "$WORK/home/.config/tresen"
+echo stub >"$WORK/home/.config/tresen/token"
 [[ $(token="" run) == "$expected" ]] || fail "listing with the token from its file"
 
 STUB_MODE=refuse

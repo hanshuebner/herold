@@ -19,7 +19,7 @@ from Bash. Every instruction under `.claude/` refers to these names; define them
 in each Bash call that uses them, because a new call starts with a new shell:
 
 ```sh
-code() { curl -sS --fail-with-body -H @<(printf 'Authorization: Bearer %s' "$(cat ~/.config/schaufenster/token)") "$@"; }
+code() { curl -sS --fail-with-body -H @<(printf 'Authorization: Bearer %s' "$(cat ~/.config/tresen/token)") "$@"; }
 C=https://code.netzhansa.com R=$C/herold/herold
 code -H 'Accept: text/plain' $R/issues/12        # an issue with its comments and history
 code --json '{"comment":"...","add_labels":["bug"],"remove_labels":["triage"]}' $R/issues/12

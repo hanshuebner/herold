@@ -9,15 +9,15 @@
 # waiting-for-feedback, decisions-required, deferred, superseded) are left
 # out; --all prints every open issue.
 #
-# Authenticates with $SCHAUFENSTER_TOKEN, or else with the token in
-# ~/.config/schaufenster/token; the scope `read` is enough. Any response that
+# Authenticates with $TRESEN_TOKEN, or else with the token in
+# ~/.config/tresen/token; the scope `read` is enough. Any response that
 # is not a JSON array (an HTTP error, a refusal, a truncated body) stops the
 # script with a non-zero exit and the response on stderr, so a failed listing
 # never reads as a short or empty queue.
 #
 # Environment:
-#   SCHAUFENSTER_TOKEN    default: the content of ~/.config/schaufenster/token
-#   SCHAUFENSTER_PROJECT  default https://code.netzhansa.com/herold/herold
+#   TRESEN_TOKEN    default: the content of ~/.config/tresen/token
+#   TRESEN_PROJECT  default https://code.netzhansa.com/herold/herold
 
 set -euo pipefail
 
@@ -31,12 +31,12 @@ case "${1:-}" in
         ;;
 esac
 
-token=${SCHAUFENSTER_TOKEN:-$(cat ~/.config/schaufenster/token 2>/dev/null || true)}
+token=${TRESEN_TOKEN:-$(cat ~/.config/tresen/token 2>/dev/null || true)}
 if [[ -z $token ]]; then
-    echo "open-issues.sh: no token: set SCHAUFENSTER_TOKEN or write ~/.config/schaufenster/token" >&2
+    echo "open-issues.sh: no token: set TRESEN_TOKEN or write ~/.config/tresen/token" >&2
     exit 1
 fi
-project=${SCHAUFENSTER_PROJECT:-https://code.netzhansa.com/herold/herold}
+project=${TRESEN_PROJECT:-https://code.netzhansa.com/herold/herold}
 parked='["waiting-for-feedback","decisions-required","deferred","superseded"]'
 # A queue far beyond the repo's size means the end-of-list signal is not
 # arriving; stop there with an error.

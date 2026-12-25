@@ -40,10 +40,10 @@
 #                     `verify`'s polling at a stub for testing
 #   TRAIN_CI_POLL_INTERVAL
 #                     seconds between CI status polls (default: 30)
-#   SCHAUFENSTER_TOKEN
+#   TRESEN_TOKEN
 #                     access token for reading runs, and for starting one
 #                     with `hotfix`; falls back to
-#                     ~/.config/schaufenster/token when unset
+#                     ~/.config/tresen/token when unset
 #   HEROLD_PG_DSN     Postgres DSN for `verify --local`'s batch gate; when
 #                     unset, that path creates the throwaway database
 #                     herold_train through `psql -U <user> -d postgres`
@@ -111,12 +111,12 @@ main_ahead() {
 # clear message; callers for whom CI info is a nice-to-have (status) treat
 # a missing token as "skip the CI line" rather than a hard failure.
 ci_token() {
-    if [ -n "${SCHAUFENSTER_TOKEN:-}" ]; then
-        printf '%s' "$SCHAUFENSTER_TOKEN"
+    if [ -n "${TRESEN_TOKEN:-}" ]; then
+        printf '%s' "$TRESEN_TOKEN"
         return 0
     fi
-    if [ -f "$HOME/.config/schaufenster/token" ]; then
-        cat "$HOME/.config/schaufenster/token"
+    if [ -f "$HOME/.config/tresen/token" ]; then
+        cat "$HOME/.config/tresen/token"
         return 0
     fi
     return 1
@@ -251,7 +251,7 @@ watch_run() {
 # (summarize_ci_failure) and exits 1.
 wait_for_ci_run() {
     local sha=$1 number
-    ci_token >/dev/null 2>&1 || die "no access token: set \$SCHAUFENSTER_TOKEN or ~/.config/schaufenster/token"
+    ci_token >/dev/null 2>&1 || die "no access token: set \$TRESEN_TOKEN or ~/.config/tresen/token"
     echo "train: locating the ci run for $(git rev-parse --short "$sha") on $TRAIN..."
     number=$(find_ci_run "$sha") || die "no ci run found yet for $(git rev-parse --short "$sha"); the push may not have registered yet -- retry in a few seconds (a tip marked [skip ci] starts none)"
     watch_run "$number"
@@ -435,7 +435,7 @@ cmd_hotfix() {
     local answer
     read -r -p "type 'hotfix' to ship them after fast gates only: " answer
     [ "$answer" = hotfix ] || die "aborted"
-    ci_token >/dev/null 2>&1 || die "no access token: set \$SCHAUFENSTER_TOKEN or ~/.config/schaufenster/token (scope write)"
+    ci_token >/dev/null 2>&1 || die "no access token: set \$TRESEN_TOKEN or ~/.config/tresen/token (scope write)"
     local started number
     started=$(curl -fsS --max-time 60 -X POST \
         -H @<(printf 'Authorization: Bearer %s' "$(ci_token)") -H "Content-Type: application/json" \
