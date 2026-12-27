@@ -10,9 +10,9 @@ The `infra/freebsd/` directory referenced throughout the older entries
 below has been removed -- the FreeBSD VM is scheduled for retirement.
 The `infra/hetzner/` runner-VM bakery (`bake.sh` + `provision.sh`,
 referenced throughout the entries below) has likewise moved out of this
-repo into the `runner-bakery` role in `netzhansa-infra`; only
-`cmd/herold-runner-orchestrator/` (which consumes the baked snapshots
-by their `herold-ci=runner` label) still lives here.
+repo into the `runner-bakery` role in `netzhansa-infra`. Since
+2026-12-24 builds run on our own machines; the bakery, its snapshots and
+`cmd/herold-runner-orchestrator/` were removed on 2026-12-27.
 
 The plan + execution log below documents the whole journey including
 the Codeberg phase and the self-hosted FreeBSD interlude; it's kept
