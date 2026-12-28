@@ -109,6 +109,27 @@ func testCalendar_Grants(t *testing.T, s store.Store) {
 		t.Fatalf("Get = %+v", got)
 	}
 
+	// The grant's last error is set, kept beside the status, cleared by an
+	// empty message and by a new consent (issue #595).
+	if err := meta.SetCalendarGrantError(ctx, alice, "google", "calendar list failed"); err != nil {
+		t.Fatalf("SetCalendarGrantError: %v", err)
+	}
+	if got, _ = meta.GetCalendarGrant(ctx, alice, "google"); got.LastError != "calendar list failed" ||
+		got.Status != store.CalendarGrantStatusActive {
+		t.Fatalf("after SetCalendarGrantError: %+v", got)
+	}
+	if err := meta.SetCalendarGrantError(ctx, alice, "google", ""); err != nil {
+		t.Fatalf("clear SetCalendarGrantError: %v", err)
+	}
+	if got, _ = meta.GetCalendarGrant(ctx, alice, "google"); got.LastError != "" {
+		t.Fatalf("LastError not cleared: %q", got.LastError)
+	}
+	if err := meta.SetCalendarGrantError(ctx, bob, "google", "x"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("SetCalendarGrantError without grant = %v", err)
+	}
+	if err := meta.SetCalendarGrantError(ctx, alice, "google", "stale"); err != nil {
+		t.Fatalf("SetCalendarGrantError: %v", err)
+	}
 	if err := meta.SetCalendarGrantStatus(ctx, alice, "google", store.CalendarGrantStatusNeedsConsent); err != nil {
 		t.Fatalf("SetStatus: %v", err)
 	}
@@ -135,6 +156,9 @@ func testCalendar_Grants(t *testing.T, s store.Store) {
 		t.Fatalf("replace not applied: %+v", got)
 	}
 
+	if got.LastError != "" {
+		t.Fatalf("re-upsert kept LastError %q", got.LastError)
+	}
 	if err := meta.UpsertCalendarGrant(ctx, store.CalendarGrant{PrincipalID: alice, Provider: "other"}); err != nil {
 		t.Fatalf("Upsert other: %v", err)
 	}

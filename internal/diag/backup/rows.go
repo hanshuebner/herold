@@ -1563,6 +1563,7 @@ type CalendarGrantRow struct {
 	AccountEmail       string `json:"account_email"`
 	ConnectedAtUs      int64  `json:"connected_at_us"`
 	UpdatedAtUs        int64  `json:"updated_at_us"`
+	LastError          string `json:"last_error"`
 }
 
 // CalendarEventLinkRow mirrors one row of calendar_event_links (issue

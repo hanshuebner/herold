@@ -1194,6 +1194,7 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 	// plugin is the first [[plugin]] of type "calendar". Without a data key
 	// the grant endpoints answer 503 and the iMIP auto-sync stays off.
 	var calendarGrants *calendargrant.Service
+	var calendarImport *gimport.Supervisor
 	var calendarClient *plugin.CalendarClient
 	if len(imapImportDataKey) > 0 {
 		calendarGrants = &calendargrant.Service{Store: st, DataKey: imapImportDataKey, Clock: clk}
@@ -1206,6 +1207,14 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 		adminServerOpts.CalendarGrants = protoadmin.CalendarGrantOptions{Service: calendarGrants}
 		if calendarClient != nil {
 			adminServerOpts.CalendarGrants.Plugin = calendarClient
+			calendarImport = gimport.New(gimport.Options{
+				Store:    st,
+				Tokens:   calendarGrants,
+				Calendar: calendarClient,
+				Clock:    clk,
+				Logger:   logger.With("subsystem", "calendar-import"),
+			})
+			adminServerOpts.CalendarGrants.Changed = calendarImport.Nudge
 		}
 	}
 	adminServer := protoadmin.NewServer(
@@ -1867,14 +1876,7 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 
 	// Google Calendar import (issue #594): one worker per active grant
 	// mirrors the account's calendars into read-only Herold calendars.
-	if calendarGrants != nil && calendarClient != nil {
-		calendarImport := gimport.New(gimport.Options{
-			Store:    st,
-			Tokens:   calendarGrants,
-			Calendar: calendarClient,
-			Clock:    clk,
-			Logger:   logger.With("subsystem", "calendar-import"),
-		})
+	if calendarImport != nil {
 		g.Go(func() error {
 			if err := calendarImport.Run(gctx); err != nil && !errors.Is(err, context.Canceled) {
 				logger.LogAttrs(context.Background(), slog.LevelWarn, "calendar import exited", slog.String("err", err.Error()))

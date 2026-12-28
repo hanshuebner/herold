@@ -105,14 +105,17 @@ func (s *Supervisor) recordCalendarError(ctx context.Context, c store.Calendar, 
 func (s *Supervisor) syncGrant(ctx context.Context, pid store.PrincipalID) error {
 	token, err := s.opts.Tokens.AccessToken(ctx, pid, s.opts.Provider)
 	if err != nil {
+		s.setGrantError(ctx, pid, tokenErrorMessage(err))
 		return err
 	}
 	if err := s.giveBack(ctx, pid); err != nil {
 		return err
 	}
 	if err := s.syncCalendarList(ctx, pid, token); err != nil {
+		s.setGrantError(ctx, pid, listErrorMessage(err))
 		return err
 	}
+	s.setGrantError(ctx, pid, "")
 	cals, err := s.opts.Store.Meta().ListImportedCalendars(ctx, pid, s.opts.Provider)
 	if err != nil {
 		return err

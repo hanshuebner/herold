@@ -53,6 +53,13 @@ func EffectiveStatus(g store.CalendarGrant) string {
 // ErrNotConfigured is returned when the provider has no OAuth client row.
 var ErrNotConfigured = errors.New("calendargrant: oauth client not configured")
 
+// ErrClientSecret and ErrRefreshToken mark a sealed credential that does not
+// open with the data key.
+var (
+	ErrClientSecret = errors.New("calendargrant: open client secret")
+	ErrRefreshToken = errors.New("calendargrant: open refresh token")
+)
+
 // expiryMargin is how long before its stated expiry a cached access token is
 // treated as stale.
 const expiryMargin = time.Minute
@@ -151,7 +158,7 @@ func (s *Service) Forget(pid store.PrincipalID, provider string) {
 func (s *Service) ClientSecret(c store.CalendarOAuthClient) (string, error) {
 	pt, err := secrets.Open(s.DataKey, c.ClientSecretSealed)
 	if err != nil {
-		return "", fmt.Errorf("calendargrant: open client secret: %w", err)
+		return "", fmt.Errorf("%w: %w", ErrClientSecret, err)
 	}
 	return string(pt), nil
 }
@@ -258,7 +265,7 @@ func (s *Service) AccessToken(ctx context.Context, pid store.PrincipalID, provid
 	}
 	rt, err := secrets.Open(s.DataKey, g.RefreshTokenSealed)
 	if err != nil {
-		return "", fmt.Errorf("calendargrant: open refresh token: %w", err)
+		return "", fmt.Errorf("%w: %w", ErrRefreshToken, err)
 	}
 	form := url.Values{}
 	form.Set("grant_type", "refresh_token")

@@ -3700,6 +3700,11 @@ type Metadata interface {
 	// ErrInvalidArgument for an unknown status.
 	SetCalendarGrantStatus(ctx context.Context, pid PrincipalID, provider, status string) error
 
+	// SetCalendarGrantError sets LastError of the grant for
+	// (pid, provider); an empty message clears it. Returns ErrNotFound
+	// when no grant exists.
+	SetCalendarGrantError(ctx context.Context, pid PrincipalID, provider, message string) error
+
 	// ListActiveCalendarGrants returns the grants of provider whose status
 	// is CalendarGrantStatusActive, across all principals, ordered by
 	// principal id. The import supervisor runs one worker per entry.

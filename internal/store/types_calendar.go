@@ -48,8 +48,12 @@ type CalendarGrant struct {
 	// token at consent. Empty means the grant predates the address and
 	// needs consent again.
 	AccountEmail string
-	ConnectedAt  time.Time
-	UpdatedAt    time.Time
+	// LastError is the user-facing message of the last import failure
+	// that concerns the grant as a whole (token renewal, calendar list).
+	// Empty means none.
+	LastError   string
+	ConnectedAt time.Time
+	UpdatedAt   time.Time
 }
 
 // CalendarEventLink maps an iCalendar UID to the provider's event id for

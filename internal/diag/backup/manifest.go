@@ -1009,7 +1009,13 @@ const CurrentBackupVersion = 1
 //	import_enabled), calendar_events.remote_event_id and lookup
 //	indexes. No new table; CalendarRow and CalendarEventRow gain the
 //	fields.
-const CurrentSchemaVersion = 126
+//
+// 127 — 0127_calendar_grant_error.sql (issue #595). Adds
+//
+//	calendar_grants.last_error (user-facing message of the last import
+//	failure of the grant, empty when none). CalendarGrantRow gains the
+//	one field.
+const CurrentSchemaVersion = 127
 
 // Manifest is the metadata block written to <bundle>/manifest.json. It
 // summarises the backup so operators (and the verify subcommand) can

@@ -60,6 +60,9 @@ type CalendarGrantOptions struct {
 	// CalendarID is the remote calendar events are written to; empty means
 	// "primary".
 	CalendarID string
+	// Changed, when set, is called after a grant or the enabled flag of an
+	// imported calendar changed, so the import worker runs at once.
+	Changed func(pid store.PrincipalID)
 }
 
 const (
@@ -330,6 +333,9 @@ type calendarGrantDTO struct {
 	// AccountEmail is the address of the connected provider account.
 	AccountEmail string    `json:"account_email,omitempty"`
 	ConnectedAt  time.Time `json:"connected_at"`
+	// LastError is the last import failure that concerns the grant as a
+	// whole.
+	LastError string `json:"last_error,omitempty"`
 	// Calendars are the grant's imported calendars, enabled and disabled.
 	Calendars []importedCalendarDTO `json:"calendars"`
 }
@@ -392,7 +398,7 @@ func (s *Server) handleListCalendarGrants(w http.ResponseWriter, r *http.Request
 		}
 		out = append(out, calendarGrantDTO{
 			Provider: g.Provider, Status: calendargrant.EffectiveStatus(g),
-			AccountEmail: g.AccountEmail, ConnectedAt: g.ConnectedAt, Calendars: calendars,
+			AccountEmail: g.AccountEmail, ConnectedAt: g.ConnectedAt, LastError: g.LastError, Calendars: calendars,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -589,6 +595,7 @@ func (s *Server) handleCalendarGrantCallback(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	s.appendAudit(r.Context(), "calendar.grant.create", subject, store.OutcomeSuccess, "", nil)
+	s.calendarChanged(st.pid)
 	redirect("connected")
 }
 
@@ -644,7 +651,15 @@ func (s *Server) handleDeleteCalendarGrant(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.appendAudit(r.Context(), "calendar.grant.delete", fmt.Sprintf("principal:%d", pid), store.OutcomeSuccess, "", nil)
+	s.calendarChanged(pid)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// calendarChanged reports a change of pid's grant to the import worker.
+func (s *Server) calendarChanged(pid store.PrincipalID) {
+	if f := s.opts.CalendarGrants.Changed; f != nil {
+		f(pid)
+	}
 }
 
 // ---- imported calendars ----
@@ -710,6 +725,7 @@ func (s *Server) handlePatchImportedCalendar(w http.ResponseWriter, r *http.Requ
 			"provider": provider, "calendar_id": strconv.FormatUint(raw, 10),
 			"enabled": strconv.FormatBool(*req.Enabled),
 		})
+	s.calendarChanged(pid)
 	cal.Import.Enabled = *req.Enabled
 	writeJSON(w, http.StatusOK, toImportedCalendarDTO(cal))
 }

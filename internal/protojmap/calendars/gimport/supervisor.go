@@ -61,6 +61,10 @@ type Supervisor struct {
 	// skipped holds, per calendar and provider event id, the events left out
 	// as duplicates.
 	skipped map[store.CalendarID]map[string]duplicateKey
+	// wake holds, per running worker, the channel that ends its pause.
+	wake map[store.PrincipalID]chan struct{}
+	// reconcile ends the pause between two reads of the active grants.
+	reconcile chan struct{}
 }
 
 // New returns a Supervisor.
@@ -89,7 +93,34 @@ func New(opts Options) *Supervisor {
 		givenBack: map[store.PrincipalID][2]int64{},
 		read:      map[store.CalendarID]bool{},
 		skipped:   map[store.CalendarID]map[string]duplicateKey{},
+		wake:      map[store.PrincipalID]chan struct{}{},
+		reconcile: make(chan struct{}, 1),
 	}
+}
+
+// Nudge makes the import act on a change of pid's grant at once: the set of
+// active grants is read again and a running worker starts its next cycle.
+// It does not block.
+func (s *Supervisor) Nudge(pid store.PrincipalID) {
+	select {
+	case s.wakeChan(pid) <- struct{}{}:
+	default:
+	}
+	select {
+	case s.reconcile <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Supervisor) wakeChan(pid store.PrincipalID) chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ch, ok := s.wake[pid]
+	if !ok {
+		ch = make(chan struct{}, 1)
+		s.wake[pid] = ch
+	}
+	return ch
 }
 
 type runningWorker struct {
@@ -149,6 +180,7 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-s.reconcile:
 		case <-s.opts.Clock.After(s.opts.ReconcileInterval):
 		}
 	}
@@ -158,6 +190,7 @@ func (s *Supervisor) Run(ctx context.Context) error {
 // Consecutive failures double the pause up to MaxBackoff.
 func (s *Supervisor) runWorker(ctx context.Context, pid store.PrincipalID) {
 	wait := s.opts.PollInterval
+	wake := s.wakeChan(pid)
 	for {
 		err := s.SyncOnce(ctx, pid)
 		switch {
@@ -178,6 +211,7 @@ func (s *Supervisor) runWorker(ctx context.Context, pid store.PrincipalID) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-wake:
 		case <-s.opts.Clock.After(wait):
 		}
 	}
