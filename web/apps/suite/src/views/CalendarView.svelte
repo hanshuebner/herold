@@ -2,11 +2,14 @@
   /**
    * Calendar view (re #595): the occurrences of four weeks as a list by day,
    * with a read-only detail panel. Imported calendars are marked with their
-   * provider.
+   * provider. A narrow window shows the detail panel as a full-screen layer
+   * over the list, which keeps its scroll position.
    */
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import Button from '@herold/design-system/Button.svelte';
   import { sync } from '../lib/jmap/sync.svelte';
+  import { keyboard } from '../lib/keyboard/engine.svelte';
+  import { loadGoogleGrant } from '../lib/calendar/grants';
   import {
     addDays,
     groupByDay,
@@ -27,23 +30,46 @@
   let loading = $state(true);
   let error = $state<string | null>(null);
   let selectedId = $state<string | null>(null);
+  /** Imported calendars whose import is switched off. */
+  let switchedOff = $state<ReadonlySet<string>>(new Set<string>());
   let request = 0;
+  let panel = $state<HTMLElement | null>(null);
+  let opener: HTMLElement | null = null;
+
+  /** The width up to which the Shell uses its phone layout. */
+  const media = window.matchMedia?.('(max-width: 768px)');
+  let narrow = $state(media?.matches ?? false);
+  const onMedia = (): void => {
+    narrow = media?.matches ?? false;
+  };
+  media?.addEventListener('change', onMedia);
 
   let byId = $derived(new Map(calendars.map((c) => [c.id, c])));
+  let shown = $derived(calendars.filter((c) => c.isVisible !== false && !switchedOff.has(c.id)));
   let days = $derived(
     groupByDay(
-      events.filter((e) => byId.get(e.calendarId)?.isVisible !== false),
+      events.filter(
+        (e) => byId.get(e.calendarId)?.isVisible !== false && !switchedOff.has(e.calendarId),
+      ),
       from,
       to,
     ),
   );
   let selected = $derived(events.find((e) => e.id === selectedId) ?? null);
+  let open = $derived(selected !== null);
+  let modal = $derived(open && narrow);
 
   async function load(): Promise<void> {
     const mine = ++request;
     try {
-      const agenda = await loadAgenda(from, to);
+      const [agenda, google] = await Promise.all([
+        loadAgenda(from, to),
+        // The calendars show without the grant view when it cannot be read.
+        loadGoogleGrant().catch(() => null),
+      ]);
       if (mine !== request) return;
+      const imported = google?.kind === 'connected' ? (google.grant.calendars ?? []) : [];
+      switchedOff = new Set(imported.filter((c) => !c.enabled).map((c) => c.id));
       calendars = agenda.calendars;
       events = agenda.events;
       error = null;
@@ -61,7 +87,29 @@
 
   const unsubscribe = sync.on('Calendar', () => void load());
   const unsubscribeEvents = sync.on('CalendarEvent', () => void load());
+  async function show(id: string, from: HTMLElement): Promise<void> {
+    opener = from;
+    selectedId = id;
+    await tick();
+    panel?.querySelector('button')?.focus({ preventScroll: true });
+  }
+
+  async function close(): Promise<void> {
+    selectedId = null;
+    // The list is inert while the layer covers it; focus it once it is not.
+    await tick();
+    opener?.focus({ preventScroll: true });
+  }
+
+  $effect(() => {
+    if (!open) return;
+    return keyboard.pushLayer([
+      { key: 'Escape', description: t('calendar.close'), action: () => void close() },
+    ]);
+  });
+
   onDestroy(() => {
+    media?.removeEventListener('change', onMedia);
     unsubscribe();
     unsubscribeEvents();
   });
@@ -89,7 +137,7 @@
 </script>
 
 <div class="calendar">
-  <header>
+  <header inert={modal}>
     <h1>{t('app.calendar')}</h1>
     <div class="nav">
       <Button variant="secondary" compact onclick={() => (from = addDays(from, -SPAN))}>
@@ -107,9 +155,9 @@
     {format(from, { dateStyle: 'medium' })} - {format(addDays(to, -1), { dateStyle: 'medium' })}
   </p>
 
-  {#if calendars.length}
+  {#if shown.length}
     <ul class="legend" aria-label={t('calendar.calendars')}>
-      {#each calendars as c (c.id)}
+      {#each shown as c (c.id)}
         <li data-testid="calendar-legend">
           <span class="swatch" style:background={c.color ?? 'var(--border-strong-01)'}></span>
           {c.name}
@@ -124,7 +172,7 @@
   {/if}
 
   <div class="body">
-    <div class="agenda">
+    <div class="agenda" inert={modal}>
       {#if loading}
         <p class="muted">{t('calendar.loading')}</p>
       {:else if !days.length}
@@ -142,7 +190,7 @@
                   class:selected={e.id === selectedId}
                   class:cancelled={e.cancelled}
                   data-testid="calendar-event"
-                  onclick={() => (selectedId = e.id)}
+                  onclick={(ev) => void show(e.id, ev.currentTarget)}
                 >
                   <span class="swatch" style:background={c?.color ?? 'var(--border-strong-01)'}
                   ></span>
@@ -159,7 +207,13 @@
 
     {#if selected}
       {@const c = byId.get(selected.calendarId)}
-      <aside data-testid="calendar-detail" aria-label={t('calendar.detail')}>
+      <aside
+        bind:this={panel}
+        data-testid="calendar-detail"
+        role={narrow ? 'dialog' : undefined}
+        aria-modal={narrow ? 'true' : undefined}
+        aria-label={t('calendar.detail')}
+      >
         <h2>{selected.title || t('calendar.untitled')}</h2>
         <p>{format(selected.start, dayOptions)}, {timeRange(selected)}</p>
         {#if selected.recurring}<p class="muted">{t('calendar.recurring')}</p>{/if}
@@ -171,7 +225,7 @@
             {t('calendar.readOnly', { provider: sourceLabel(c) ?? '', account: c.source.account })}
           </p>
         {/if}
-        <Button variant="secondary" compact onclick={() => (selectedId = null)}>
+        <Button variant="secondary" compact onclick={() => void close()}>
           {t('calendar.close')}
         </Button>
       </aside>
@@ -224,6 +278,7 @@
   .agenda {
     flex: 2 1 320px;
     min-width: 0;
+    container-type: inline-size;
   }
   .agenda h2 {
     font-size: var(--type-heading-compact-02-size);
@@ -231,9 +286,11 @@
     margin: var(--spacing-05) 0 var(--spacing-02);
   }
   .event {
-    display: flex;
+    display: grid;
+    grid-template-columns: 10px 9em minmax(0, 1fr) auto;
+    grid-template-areas: 'swatch time title tag';
     align-items: center;
-    gap: var(--spacing-04);
+    column-gap: var(--spacing-04);
     width: 100%;
     min-height: var(--touch-min);
     padding: var(--spacing-02) var(--spacing-03);
@@ -254,13 +311,28 @@
     border-radius: 50%;
     flex: 0 0 auto;
   }
+  .event .swatch {
+    grid-area: swatch;
+  }
   .time {
-    flex: 0 0 9em;
+    grid-area: time;
     color: var(--text-secondary);
   }
   .title {
-    flex: 1;
-    min-width: 0;
+    grid-area: title;
+    overflow-wrap: anywhere;
+  }
+  .event .tag {
+    grid-area: tag;
+    justify-self: end;
+  }
+  @container (max-width: 520px) {
+    .event {
+      grid-template-columns: 10px minmax(0, 1fr) auto;
+      grid-template-areas:
+        'swatch time tag'
+        '. title title';
+    }
   }
   .tag {
     font-size: var(--type-body-compact-01-size);
@@ -284,6 +356,20 @@
   }
   .description {
     white-space: pre-wrap;
+  }
+  aside p,
+  aside h2 {
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 768px) {
+    aside {
+      position: fixed;
+      inset: 0;
+      z-index: 300;
+      overflow: auto;
+      border: 0;
+      border-radius: 0;
+    }
   }
   .muted {
     color: var(--text-secondary);

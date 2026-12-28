@@ -53,6 +53,15 @@ describe('CalendarSettingsSection', () => {
     expect(screen.getByText('Switched off')).toBeInTheDocument();
   });
 
+  it("shows a calendar's error only when it differs from the grant's", async () => {
+    const view = connected();
+    view.grant.calendars[0]!.last_error = view.grant.last_error;
+    load.mockResolvedValue(view);
+    render(CalendarSettingsSection);
+    await screen.findByRole('switch', { name: 'Import Team' });
+    expect(screen.getAllByText(view.grant.last_error)).toHaveLength(1);
+  });
+
   it('restores the switch when the server refuses', async () => {
     setEnabled.mockRejectedValue(new Error('imported calendar not found'));
     render(CalendarSettingsSection);

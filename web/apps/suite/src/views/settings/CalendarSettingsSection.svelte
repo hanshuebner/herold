@@ -191,7 +191,7 @@
                   ? t('settings.calendar.lastSync', { when: when(cal.last_sync_at) })
                   : t('settings.calendar.notSynced')}
             </span>
-            {#if cal.last_error}
+            {#if cal.last_error && cal.last_error !== grant.last_error}
               <span class="error">{cal.last_error}</span>
             {/if}
           </span>
