@@ -136,6 +136,8 @@ Calendar (plugin type `calendar`): reads and writes a user's external calendars.
 
 The grant stores that address. The consent request asks for the scopes `openid email` and `https://www.googleapis.com/auth/calendar.calendarlist.readonly` in addition to the calendar scope, and the callback reads the `email` claim of the token response's `id_token`; a token response without a usable address is a failed consent and stores no grant. A grant without a stored address, or whose granted scope lacks the calendar list scope, is reported as `needs-consent`, so the Suite offers "Connect Google Calendar" and the events endpoint answers 409 `needs_consent` for it. The server passes the grant's address as `owner_email` on every `calendar.upsert_event`, from the events endpoint and from the iMIP auto-sync alike.
 
+`GET /api/v1/principals/{pid}/calendar-grants` answers an array of `{provider, status, account_email, connected_at, calendars}`. `calendars` lists the grant's imported calendars, enabled and disabled, as `{id, name, color, enabled, last_sync_at, last_error}`; `id` is the JMAP Calendar id, and `color`, `last_sync_at` and `last_error` are absent while unset. `PATCH /api/v1/principals/{pid}/calendar-grants/{provider}/calendars/{calendar_id}` with `{"enabled": bool}` switches the import of one calendar and answers with that entry. It is open to the owning principal only; an id that is not an imported calendar of that principal answers 404. `DELETE /api/v1/principals/{pid}/calendar-grants/{provider}` removes the grant with its imported calendars.
+
 ```json
 {"jsonrpc":"2.0","method":"calendar.list_calendars","id":9,"params":{"access_token":"ya29..."}}
 // response: every calendar of the account

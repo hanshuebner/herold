@@ -126,6 +126,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/principals/{pid}/calendar-grants", auth1(s.handleListCalendarGrants))
 	mux.HandleFunc("POST /api/v1/principals/{pid}/calendar-grants/{provider}/begin", auth1(s.handleBeginCalendarGrant))
 	mux.HandleFunc("DELETE /api/v1/principals/{pid}/calendar-grants/{provider}", auth1(s.handleDeleteCalendarGrant))
+	mux.HandleFunc("PATCH /api/v1/principals/{pid}/calendar-grants/{provider}/calendars/{calendar_id}", auth1(s.handlePatchImportedCalendar))
 	mux.HandleFunc("POST /api/v1/principals/{pid}/calendar-grants/{provider}/events", auth1(s.handleAddCalendarEvent))
 	mux.HandleFunc("GET /api/v1/calendar-grants/google/callback", s.handleCalendarGrantCallback)
 
@@ -505,6 +506,7 @@ func (s *Server) RegisterSelfServiceRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/principals/{pid}/calendar-grants", auth1(s.handleListCalendarGrants))
 	mux.HandleFunc("POST /api/v1/principals/{pid}/calendar-grants/{provider}/begin", auth1(s.handleBeginCalendarGrant))
 	mux.HandleFunc("DELETE /api/v1/principals/{pid}/calendar-grants/{provider}", auth1(s.handleDeleteCalendarGrant))
+	mux.HandleFunc("PATCH /api/v1/principals/{pid}/calendar-grants/{provider}/calendars/{calendar_id}", auth1(s.handlePatchImportedCalendar))
 	mux.HandleFunc("POST /api/v1/principals/{pid}/calendar-grants/{provider}/events", auth1(s.handleAddCalendarEvent))
 	mux.HandleFunc("GET /api/v1/calendar-grants/google/callback", s.handleCalendarGrantCallback)
 

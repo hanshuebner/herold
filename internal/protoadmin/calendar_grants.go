@@ -325,9 +325,38 @@ func (s *Server) handleDeleteCalendarOAuthClient(w http.ResponseWriter, r *http.
 // ---- per-principal grants ----
 
 type calendarGrantDTO struct {
-	Provider    string    `json:"provider"`
-	Status      string    `json:"status"`
-	ConnectedAt time.Time `json:"connected_at"`
+	Provider string `json:"provider"`
+	Status   string `json:"status"`
+	// AccountEmail is the address of the connected provider account.
+	AccountEmail string    `json:"account_email,omitempty"`
+	ConnectedAt  time.Time `json:"connected_at"`
+	// Calendars are the grant's imported calendars, enabled and disabled.
+	Calendars []importedCalendarDTO `json:"calendars"`
+}
+
+// importedCalendarDTO is one calendar imported through a grant.
+type importedCalendarDTO struct {
+	// ID is the JMAP Calendar id.
+	ID    string  `json:"id"`
+	Name  string  `json:"name"`
+	Color *string `json:"color,omitempty"`
+	// Enabled reports whether the import of this calendar is switched on.
+	Enabled    bool       `json:"enabled"`
+	LastSyncAt *time.Time `json:"last_sync_at,omitempty"`
+	LastError  string     `json:"last_error,omitempty"`
+}
+
+// toImportedCalendarDTO renders c, whose Import is non-nil.
+func toImportedCalendarDTO(c store.Calendar) importedCalendarDTO {
+	dto := importedCalendarDTO{
+		ID: strconv.FormatUint(uint64(c.ID), 10), Name: c.Name, Color: c.Color,
+		Enabled: c.Import.Enabled, LastError: c.Import.LastError,
+	}
+	if !c.Import.LastSyncAt.IsZero() {
+		at := c.Import.LastSyncAt
+		dto.LastSyncAt = &at
+	}
+	return dto
 }
 
 func (s *Server) handleListCalendarGrants(w http.ResponseWriter, r *http.Request) {
@@ -352,8 +381,18 @@ func (s *Server) handleListCalendarGrants(w http.ResponseWriter, r *http.Request
 	}
 	out := make([]calendarGrantDTO, 0, len(rows))
 	for _, g := range rows {
+		imported, err := s.store.Meta().ListImportedCalendars(r.Context(), pid, g.Provider)
+		if err != nil {
+			s.writeStoreError(w, r, err)
+			return
+		}
+		calendars := make([]importedCalendarDTO, 0, len(imported))
+		for _, c := range imported {
+			calendars = append(calendars, toImportedCalendarDTO(c))
+		}
 		out = append(out, calendarGrantDTO{
-			Provider: g.Provider, Status: calendargrant.EffectiveStatus(g), ConnectedAt: g.ConnectedAt,
+			Provider: g.Provider, Status: calendargrant.EffectiveStatus(g),
+			AccountEmail: g.AccountEmail, ConnectedAt: g.ConnectedAt, Calendars: calendars,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -575,6 +614,73 @@ func (s *Server) handleDeleteCalendarGrant(w http.ResponseWriter, r *http.Reques
 	}
 	s.appendAudit(r.Context(), "calendar.grant.delete", fmt.Sprintf("principal:%d", pid), store.OutcomeSuccess, "", nil)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- imported calendars ----
+
+type patchImportedCalendarRequest struct {
+	Enabled *bool `json:"enabled"`
+}
+
+// handlePatchImportedCalendar switches the import of one calendar on or off
+// and answers with the calendar. Only the owning principal may do so; a
+// calendar id that is not an imported calendar of that principal and provider
+// answers 404.
+func (s *Server) handlePatchImportedCalendar(w http.ResponseWriter, r *http.Request) {
+	pid, ok := parsePID(w, r)
+	if !ok {
+		return
+	}
+	caller, _ := principalFrom(r.Context())
+	if !requireSelfOnly(w, r, caller, pid) {
+		return
+	}
+	provider := r.PathValue("provider")
+	if provider != store.CalendarProviderGoogle {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "unknown calendar provider", "")
+		return
+	}
+	var req patchImportedCalendarRequest
+	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+	if req.Enabled == nil {
+		writeProblem(w, r, http.StatusBadRequest, "validation_failed", "enabled is required", "")
+		return
+	}
+	notFound := func() {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "imported calendar not found", "")
+	}
+	raw, err := strconv.ParseUint(r.PathValue("calendar_id"), 10, 64)
+	if err != nil || raw == 0 {
+		notFound()
+		return
+	}
+	id := store.CalendarID(raw)
+	cal, err := s.store.Meta().GetCalendar(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			notFound()
+			return
+		}
+		s.writeStoreError(w, r, err)
+		return
+	}
+	if cal.PrincipalID != pid || cal.Import == nil || cal.Import.Provider != provider {
+		notFound()
+		return
+	}
+	if err := s.store.Meta().SetImportedCalendarEnabled(r.Context(), id, *req.Enabled); err != nil {
+		s.writeStoreError(w, r, err)
+		return
+	}
+	s.appendAudit(r.Context(), "calendar.import.set_enabled", fmt.Sprintf("principal:%d", pid),
+		store.OutcomeSuccess, "", map[string]string{
+			"provider": provider, "calendar_id": strconv.FormatUint(raw, 10),
+			"enabled": strconv.FormatBool(*req.Enabled),
+		})
+	cal.Import.Enabled = *req.Enabled
+	writeJSON(w, http.StatusOK, toImportedCalendarDTO(cal))
 }
 
 // ---- add event ----
