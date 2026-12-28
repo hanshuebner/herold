@@ -447,6 +447,9 @@ func (h *handlerSet) createEvent(
 			Description: "calendarId is not accessible to this principal",
 		}, nil
 	}
+	if cal.Import != nil {
+		return store.CalendarEvent{}, forbiddenImported(), nil
+	}
 	// Strip JMAP-projected properties before deriving the JSCalendar
 	// body.
 	delete(probe, "calendarId")
@@ -495,6 +498,24 @@ func (h *handlerSet) createEvent(
 		return store.CalendarEvent{}, nil, fmt.Errorf("calendars: reload event: %w", err)
 	}
 	return loaded, nil, nil
+}
+
+// forbiddenImported is the SetError for a change to an imported calendar or
+// one of its events.
+func forbiddenImported() *setError {
+	return &setError{Type: "forbidden", Description: "the calendar is imported and read-only"}
+}
+
+// refuseImported returns forbidden when calendar id is imported.
+func (h *handlerSet) refuseImported(ctx context.Context, id store.CalendarID) (*setError, error) {
+	cal, err := h.store.Meta().GetCalendar(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("calendars: load calendar: %w", err)
+	}
+	if cal.Import != nil {
+		return forbiddenImported(), nil
+	}
+	return nil, nil
 }
 
 // parsedEvent is the shape parseAndDeriveEvent returns: the validated
@@ -599,6 +620,9 @@ func (h *handlerSet) updateEvent(
 	if ev.PrincipalID != pid {
 		return &setError{Type: "notFound"}, nil
 	}
+	if serr, err := h.refuseImported(ctx, ev.CalendarID); serr != nil || err != nil {
+		return serr, err
+	}
 	var patch map[string]json.RawMessage
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &patch); err != nil {
@@ -638,6 +662,9 @@ func (h *handlerSet) updateEvent(
 					Type: "invalidProperties", Properties: []string{"calendarId"},
 					Description: "calendarId is not accessible to this principal",
 				}, nil
+			}
+			if cal.Import != nil {
+				return forbiddenImported(), nil
 			}
 			ev.CalendarID = newCalID
 			continue
@@ -711,6 +738,9 @@ func (h *handlerSet) destroyEvent(
 	}
 	if ev.PrincipalID != pid {
 		return &setError{Type: "notFound"}, nil
+	}
+	if serr, err := h.refuseImported(ctx, ev.CalendarID); serr != nil || err != nil {
+		return serr, err
 	}
 	if err := h.store.Meta().DeleteCalendarEvent(ctx, id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {

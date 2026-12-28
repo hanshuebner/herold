@@ -84,6 +84,12 @@ func rightsForCalendarOwner() calMyRights {
 	}
 }
 
+// rightsForImportedCalendar is the mask of an imported calendar: its content
+// mirrors an external account and protocol clients only read it.
+func rightsForImportedCalendar() calMyRights {
+	return calMyRights{MayReadFreeBusy: true, MayReadItems: true}
+}
+
 // jmapCalendar is the wire-form Calendar object per the JMAP-Calendars
 // binding draft.
 type jmapCalendar struct {

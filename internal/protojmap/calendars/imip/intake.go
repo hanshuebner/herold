@@ -438,22 +438,30 @@ func (i *Intake) ensureDefaultCalendar(ctx context.Context, pid store.PrincipalI
 	return i.store.Meta().GetCalendar(ctx, id)
 }
 
-// findEventByUID returns the principal-owned CalendarEvent with the
-// given UID, or ErrNotFound. The store's ListCalendarEvents filter
-// supports UID; we use it.
+// findEventByUID returns the event with the given UID in one of the
+// principal's own calendars, or ErrNotFound. Imported calendars mirror an
+// external account and scheduling messages leave them alone.
 func (i *Intake) findEventByUID(ctx context.Context, pid store.PrincipalID, uid string) (store.CalendarEvent, error) {
 	rows, err := i.store.Meta().ListCalendarEvents(ctx, store.CalendarEventFilter{
 		PrincipalID: &pid,
 		UID:         &uid,
-		Limit:       1,
 	})
 	if err != nil {
 		return store.CalendarEvent{}, err
 	}
-	if len(rows) == 0 {
-		return store.CalendarEvent{}, store.ErrNotFound
+	for _, row := range rows {
+		cal, err := i.store.Meta().GetCalendar(ctx, row.CalendarID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			return store.CalendarEvent{}, err
+		}
+		if cal.Import == nil {
+			return row, nil
+		}
 	}
-	return rows[0], nil
+	return store.CalendarEvent{}, store.ErrNotFound
 }
 
 // readBody slurps the message blob into memory, capped at MaxBlobBytes.

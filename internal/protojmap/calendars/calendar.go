@@ -127,6 +127,9 @@ func renderCalendar(c store.Calendar, defID store.CalendarID) jmapCalendar {
 		IsVisible:    c.IsVisible,
 		MyRights:     rightsForCalendarOwner(),
 	}
+	if c.Import != nil {
+		out.MyRights = rightsForImportedCalendar()
+	}
 	if c.Description != "" {
 		s := c.Description
 		out.Description = &s
@@ -487,6 +490,9 @@ func (h *handlerSet) updateCalendar(
 	if c.PrincipalID != pid {
 		return &setError{Type: "notFound"}, nil
 	}
+	if c.Import != nil {
+		return forbiddenImported(), nil
+	}
 	var in calUpdateInput
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &in); err != nil {
@@ -600,6 +606,9 @@ func (h *handlerSet) destroyCalendar(
 	}
 	if c.PrincipalID != pid {
 		return &setError{Type: "notFound"}, nil
+	}
+	if c.Import != nil {
+		return forbiddenImported(), nil
 	}
 	// Cascade is handled by ON DELETE CASCADE in the schema.
 	if err := h.store.Meta().DeleteCalendar(ctx, id); err != nil {

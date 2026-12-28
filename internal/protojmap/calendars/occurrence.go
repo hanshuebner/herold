@@ -207,6 +207,9 @@ func (h *handlerSet) updateOccurrence(
 	if !found {
 		return &setError{Type: "notFound"}, nil
 	}
+	if serr, err := h.refuseImported(ctx, ev.CalendarID); serr != nil || err != nil {
+		return serr, err
+	}
 	var changes map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &changes); err != nil {
 		return &setError{Type: "invalidPatch", Description: err.Error()}, nil
@@ -278,6 +281,9 @@ func (h *handlerSet) destroyOccurrence(
 	}
 	if !found {
 		return &setError{Type: "notFound"}, nil
+	}
+	if serr, err := h.refuseImported(ctx, ev.CalendarID); serr != nil || err != nil {
+		return serr, err
 	}
 	produced, err := occ.master.RuleProduces(occ.rid)
 	if err != nil {

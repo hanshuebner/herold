@@ -521,3 +521,46 @@ func TestIMIP_Reply_UpdatesAttendeePARTSTAT(t *testing.T) {
 		t.Errorf("expected JSCalendar body to carry 'accepted' participationStatus, got: %s", body)
 	}
 }
+
+// TestIMIP_LeavesImportedCalendarsAlone: a REQUEST and a CANCEL for a UID
+// held by an imported calendar leave that event as it is and apply to the
+// principal's own calendar (issue #594).
+func TestIMIP_LeavesImportedCalendarsAlone(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	if err := f.store.Meta().UpsertCalendarGrant(ctx, store.CalendarGrant{
+		PrincipalID: f.pid, Provider: store.CalendarProviderGoogle,
+		Status: store.CalendarGrantStatusActive, RefreshTokenSealed: []byte("x"),
+	}); err != nil {
+		t.Fatalf("grant: %v", err)
+	}
+	calID, err := f.store.Meta().UpsertImportedCalendar(ctx, store.Calendar{
+		PrincipalID: f.pid, Name: "Google",
+		Import: &store.CalendarImport{Provider: store.CalendarProviderGoogle, RemoteCalendarID: "primary", Enabled: true},
+	})
+	if err != nil {
+		t.Fatalf("imported calendar: %v", err)
+	}
+	const body = `{"@type":"Event","uid":"imp-1@example.test","title":"At Google"}`
+	evID, err := f.store.Meta().InsertCalendarEvent(ctx, store.CalendarEvent{
+		PrincipalID: f.pid, CalendarID: calID, UID: "imp-1@example.test",
+		RemoteEventID: "r1", JSCalendarJSON: []byte(body),
+	})
+	if err != nil {
+		t.Fatalf("imported event: %v", err)
+	}
+	for _, method := range []string{"REQUEST", "CANCEL"} {
+		deliverIMIP(t, f, []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:"+method+"\r\nBEGIN:VEVENT\r\n"+
+			"UID:imp-1@example.test\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20260315T100000Z\r\n"+
+			"DTEND:20260315T110000Z\r\nSUMMARY:By mail\r\nSEQUENCE:5\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"))
+		runIntakeOnce(t, f)
+	}
+	imported, err := f.store.Meta().GetCalendarEvent(ctx, evID)
+	if err != nil || string(imported.JSCalendarJSON) != body {
+		t.Fatalf("imported event changed: %s err=%v", imported.JSCalendarJSON, err)
+	}
+	rows, err := f.store.Meta().ListCalendarEvents(ctx, store.CalendarEventFilter{PrincipalID: &f.pid})
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("events = %d err=%v, want the imported one and the invitation", len(rows), err)
+	}
+}
