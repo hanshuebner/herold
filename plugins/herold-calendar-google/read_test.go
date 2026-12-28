@@ -163,8 +163,24 @@ func TestPlugin_ListChanges(t *testing.T) {
 		t.Fatalf("cancelled occurrence = %+v", gone)
 	}
 
-	// An expired token is its own kind; a full read restarts the sync.
+	// Removing the modified occurrence, with its series kept, reports a
+	// cancelled occurrence.
 	params.SyncToken = delta.NextSyncToken
+	fake.DeleteEvent("primary", exID)
+	removed, err := cc.ListChanges(ctx, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantGone := []plugin.CalendarChange{{
+		RemoteEventID: exID, Status: plugin.CalendarEventStatusCancelled,
+		RecurringEventID: sID, OriginalStart: wantStart,
+	}}
+	if !reflect.DeepEqual(removed.Events, wantGone) {
+		t.Fatalf("removed occurrence = %+v", removed.Events)
+	}
+
+	// An expired token is its own kind; a full read restarts the sync.
+	params.SyncToken = removed.NextSyncToken
 	fake.ExpireSyncTokens("primary")
 	_, err = cc.ListChanges(ctx, params)
 	if !errors.Is(err, plugin.ErrCalendarSyncTokenExpired) || errors.Is(err, plugin.ErrCalendarNotFound) {

@@ -400,3 +400,36 @@ func TestExpireSyncEndpoint(t *testing.T) {
 		t.Fatalf("sync after expiry = %d %v", st, body)
 	}
 }
+
+func TestSyncAfterDeletingAnException(t *testing.T) {
+	s := fakegcal.New(t, fakegcal.Options{})
+	tok := s.NewAccessToken()
+	start := func(v string) map[string]any {
+		return map[string]any{"dateTime": v, "timeZone": "Europe/Berlin"}
+	}
+	series := s.PutEvent("primary", map[string]any{
+		"start": start("2026-12-07T09:00:00+01:00"), "end": start("2026-12-07T09:15:00+01:00"),
+		"recurrence": []any{"RRULE:FREQ=WEEKLY;COUNT=5"},
+	})
+	ex := s.PutException("primary", series, start("2026-12-14T09:00:00+01:00"), map[string]any{
+		"start": start("2026-12-14T11:00:00+01:00"), "end": start("2026-12-14T11:15:00+01:00"),
+	})
+	events := s.BaseURL() + "/calendar/v3/calendars/primary/events"
+	_, m := getJSON(t, events, tok)
+	sync, _ := m["nextSyncToken"].(string)
+
+	if !s.DeleteEvent("primary", ex) {
+		t.Fatal("exception not deleted")
+	}
+	st, m := getJSON(t, events+"?syncToken="+url.QueryEscape(sync), tok)
+	items, _ := m["items"].([]any)
+	if st != http.StatusOK || len(items) != 1 {
+		t.Fatalf("sync = %d %v", st, m)
+	}
+	got, _ := items[0].(map[string]any)
+	original, _ := got["originalStartTime"].(map[string]any)
+	if got["id"] != ex || got["status"] != "cancelled" || got["recurringEventId"] != series ||
+		original["dateTime"] != "2026-12-14T09:00:00+01:00" || original["timeZone"] != "Europe/Berlin" {
+		t.Fatalf("cancelled exception = %v", got)
+	}
+}

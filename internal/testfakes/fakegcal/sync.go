@@ -175,21 +175,29 @@ func (s *Server) touchLocked(cal, id string) {
 // removeLocked deletes the event and, for a series, its modified occurrences.
 func (s *Server) removeLocked(cal, id string) bool {
 	found := false
-	var gone []string
+	var gone []*Event
 	s.events = slices.DeleteFunc(s.events, func(e *Event) bool {
 		if e.CalendarID != cal || (e.ID != id && e.Body["recurringEventId"] != id) {
 			return false
 		}
 		found = found || e.ID == id
-		gone = append(gone, e.ID)
+		gone = append(gone, e)
 		return true
 	})
-	for _, g := range gone {
-		key := cal + "/" + g
+	for _, e := range gone {
+		key := cal + "/" + e.ID
 		s.deleted[key] = true
-		// A removed event is guaranteed to carry its id and status only.
-		s.tombs[key] = map[string]any{"id": g, "status": "cancelled"}
-		s.touchLocked(cal, g)
+		// A removed event is guaranteed to carry its id and status. An
+		// occurrence removed while its series stays is a cancelled exception,
+		// which also names the series and the original start.
+		tomb := map[string]any{"id": e.ID, "status": "cancelled"}
+		// Occurrences that go with their series carry id and status only.
+		if series := e.Body["recurringEventId"]; series != nil && e.ID == id {
+			tomb["recurringEventId"] = series
+			tomb["originalStartTime"] = e.Body["originalStartTime"]
+		}
+		s.tombs[key] = cloneMap(tomb)
+		s.touchLocked(cal, e.ID)
 	}
 	return found
 }
