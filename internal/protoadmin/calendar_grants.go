@@ -72,17 +72,19 @@ const (
 	// begin request carried no return_url.
 	calendarGrantLanding = "/#/settings"
 	// defaultGoogleCalendarScope is the scope stored when the admin omits one.
-	defaultGoogleCalendarScope = "openid email https://www.googleapis.com/auth/calendar.events"
+	defaultGoogleCalendarScope = "openid email https://www.googleapis.com/auth/calendar.events " +
+		calendargrant.ScopeCalendarList
 )
 
 // consentScope returns the scope string of the authorize request: the client
-// row's stored scopes plus "openid" and "email", deduplicated, in first-seen
-// order. The ID token those two scopes yield carries the account address the
-// grant stores.
+// row's stored scopes plus "openid", "email" and the calendar list scope,
+// deduplicated, in first-seen order. The ID token the first two yield carries
+// the account address the grant stores; the third lets the grant list the
+// account's calendars.
 func consentScope(stored string) string {
 	seen := map[string]bool{}
 	var out []string
-	for _, sc := range append(strings.Fields(stored), "openid", "email") {
+	for _, sc := range append(strings.Fields(stored), "openid", "email", calendargrant.ScopeCalendarList) {
 		if !seen[sc] {
 			seen[sc] = true
 			out = append(out, sc)
@@ -350,13 +352,9 @@ func (s *Server) handleListCalendarGrants(w http.ResponseWriter, r *http.Request
 	}
 	out := make([]calendarGrantDTO, 0, len(rows))
 	for _, g := range rows {
-		status := g.Status
-		if g.AccountEmail == "" {
-			// A grant stored before the account address was collected cannot
-			// import events; it needs consent again.
-			status = store.CalendarGrantStatusNeedsConsent
-		}
-		out = append(out, calendarGrantDTO{Provider: g.Provider, Status: status, ConnectedAt: g.ConnectedAt})
+		out = append(out, calendarGrantDTO{
+			Provider: g.Provider, Status: calendargrant.EffectiveStatus(g), ConnectedAt: g.ConnectedAt,
+		})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -521,9 +519,11 @@ func (s *Server) handleCalendarGrantCallback(w http.ResponseWriter, r *http.Requ
 		redirect("failed")
 		return
 	}
+	// An omitted scope in the token response means the requested one was
+	// granted (RFC 6749 section 5.1).
 	scope := tr.Scope
 	if scope == "" {
-		scope = client.Scope
+		scope = consentScope(client.Scope)
 	}
 	if err := s.store.Meta().UpsertCalendarGrant(r.Context(), store.CalendarGrant{
 		PrincipalID: st.pid, Provider: store.CalendarProviderGoogle,
@@ -747,8 +747,9 @@ func (s *Server) handleAddCalendarEvent(w http.ResponseWriter, r *http.Request) 
 
 // calendarGrantWithEmail returns the principal's grant for provider. Its
 // account address names the calendar owner on the written event; a missing
-// grant or one without an address awaits (re-)consent. It has written the
-// response when ok is false.
+// grant, or one calendargrant.EffectiveStatus reports as needs-consent for a
+// missing address or scope, awaits (re-)consent. It has written the response
+// when ok is false.
 func (s *Server) calendarGrantWithEmail(w http.ResponseWriter, r *http.Request, pid store.PrincipalID, provider string) (store.CalendarGrant, bool) {
 	grant, err := s.store.Meta().GetCalendarGrant(r.Context(), pid, provider)
 	if err != nil {
@@ -759,7 +760,7 @@ func (s *Server) calendarGrantWithEmail(w http.ResponseWriter, r *http.Request, 
 		s.writeStoreError(w, r, err)
 		return store.CalendarGrant{}, false
 	}
-	if grant.AccountEmail == "" {
+	if calendargrant.EffectiveStatus(grant) != store.CalendarGrantStatusActive {
 		s.needsConsent(w, r, "")
 		return store.CalendarGrant{}, false
 	}

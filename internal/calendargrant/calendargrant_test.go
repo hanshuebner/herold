@@ -40,7 +40,7 @@ func newEnv(t *testing.T) *env {
 	cl := store.CalendarOAuthClient{
 		Provider: store.CalendarProviderGoogle, ClientID: "cid", ClientSecretSealed: sealed,
 		AuthURL: fake.AuthURL(), TokenURL: fake.TokenURL(), RevokeURL: fake.RevokeURL(),
-		Scope: "https://www.googleapis.com/auth/calendar.events",
+		Scope: "https://www.googleapis.com/auth/calendar.events " + calendargrant.ScopeCalendarList,
 	}
 	if err := st.Meta().UpsertCalendarOAuthClient(ctx, cl); err != nil {
 		t.Fatal(err)
@@ -77,7 +77,7 @@ func newEnv(t *testing.T) *env {
 	if err := st.Meta().UpsertCalendarGrant(ctx, store.CalendarGrant{
 		PrincipalID: p.ID, Provider: store.CalendarProviderGoogle,
 		RefreshTokenSealed: rt, Status: store.CalendarGrantStatusActive,
-		AccountEmail: "alice@gmail.example.test",
+		AccountEmail: "alice@gmail.example.test", Scope: cl.Scope,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -153,5 +153,27 @@ func TestRevoke_InvalidatesRefreshToken(t *testing.T) {
 	}
 	if _, err := e.svc.AccessToken(ctx, e.pid, store.CalendarProviderGoogle); !errors.Is(err, calendargrant.ErrNoGrant) {
 		t.Fatalf("AccessToken after revoke: %v, want ErrNoGrant", err)
+	}
+}
+
+func TestAccessToken_GrantWithoutCalendarListScopeNeedsConsent(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	g, err := e.st.Meta().GetCalendarGrant(ctx, e.pid, store.CalendarProviderGoogle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := calendargrant.EffectiveStatus(g); got != store.CalendarGrantStatusActive {
+		t.Fatalf("status with the list scope = %q", got)
+	}
+	g.Scope = "openid email https://www.googleapis.com/auth/calendar.events"
+	if got := calendargrant.EffectiveStatus(g); got != store.CalendarGrantStatusNeedsConsent {
+		t.Fatalf("status without the list scope = %q", got)
+	}
+	if err := e.st.Meta().UpsertCalendarGrant(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.AccessToken(ctx, e.pid, store.CalendarProviderGoogle); !errors.Is(err, calendargrant.ErrNoGrant) {
+		t.Fatalf("err = %v, want ErrNoGrant", err)
 	}
 }

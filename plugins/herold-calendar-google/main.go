@@ -1,5 +1,6 @@
 // Command herold-calendar-google is the first-party calendar plugin for
-// Google Calendar. It implements calendar.upsert_event and
+// Google Calendar. It implements calendar.list_calendars and
+// calendar.list_changes (read.go) and calendar.upsert_event and
 // calendar.delete_event against the Calendar API v3: events.import creates an
 // event keyed by its iCalendar UID and, repeated with the same UID, updates
 // the existing copy (an event the Google account does not organize is always
@@ -13,7 +14,8 @@
 // insufficientPermissions) become "unauthorized" (the grant needs
 // re-consent), 404 and 410 become "not_found", 5xx, 429, rate-limit 403s and
 // network errors become "transient", and every other 4xx response, including
-// any other 403, becomes "invalid" with Google's message.
+// any other 403, becomes "invalid" with Google's message. A 410 answer to an
+// event listing is "sync-token-expired".
 package main
 
 import (
@@ -198,6 +200,11 @@ func (h *handler) CalendarDeleteEvent(ctx context.Context, in sdk.CalendarDelete
 // do performs one Calendar API request and maps the outcome onto the
 // plugin's error kinds. A non-nil out receives the decoded JSON response.
 func (h *handler) do(ctx context.Context, method, target, token string, body, out any) error {
+	return h.doLimited(ctx, method, target, token, body, out, maxResponseBytes)
+}
+
+// doLimited is do with a bound on the response size.
+func (h *handler) doLimited(ctx context.Context, method, target, token string, body, out any, limit int64) error {
 	var rdr io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -222,9 +229,12 @@ func (h *handler) do(ctx context.Context, method, target, token string, body, ou
 		return sdk.NewKindError(sdk.KindTransient, "calendar API request: %v", err)
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return sdk.NewKindError(sdk.KindTransient, "read calendar API response: %v", err)
+	}
+	if int64(len(data)) > limit {
+		return sdk.NewKindError(sdk.KindInvalid, "calendar API response exceeds %d bytes", limit)
 	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		if out != nil && len(data) > 0 {
@@ -234,11 +244,21 @@ func (h *handler) do(ctx context.Context, method, target, token string, body, ou
 		}
 		return nil
 	}
-	return statusError(resp.StatusCode, data)
+	return &statusKindError{status: resp.StatusCode, kind: statusError(resp.StatusCode, data)}
 }
 
+// statusKindError keeps the HTTP status beside the classified failure, so a
+// caller can single one status out. The SDK reports the wrapped KindError.
+type statusKindError struct {
+	status int
+	kind   *sdk.KindError
+}
+
+func (e *statusKindError) Error() string { return e.kind.Error() }
+func (e *statusKindError) Unwrap() error { return e.kind }
+
 // statusError classifies a non-2xx Calendar API response.
-func statusError(status int, data []byte) error {
+func statusError(status int, data []byte) *sdk.KindError {
 	reason, message := apiErrorDetail(data)
 	desc := fmt.Sprintf("calendar API status %d", status)
 	if reason != "" {
@@ -297,7 +317,10 @@ func main() {
 		ABIVersion:            plug.ABIVersion,
 		ShutdownGraceSec:      10,
 		HealthIntervalSec:     60,
-		Capabilities:          []string{sdk.MethodCalendarUpsertEvent, sdk.MethodCalendarDeleteEvent},
+		Capabilities: []string{
+			sdk.MethodCalendarUpsertEvent, sdk.MethodCalendarDeleteEvent,
+			sdk.MethodCalendarListCalendars, sdk.MethodCalendarListChanges,
+		},
 		OptionsSchema: map[string]plug.OptionSchema{
 			"api_base_url":            {Type: "string", Default: defaultAPIBaseURL},
 			"request_timeout_seconds": {Type: "integer", Default: defaultRequestTimeout},

@@ -235,7 +235,7 @@ func TestCalendarGoogle_ConsentAddUpdateCancel(t *testing.T) {
 		if err != nil || !strings.HasPrefix(begin.RedirectURL, fake.AuthURL()) {
 			t.Fatalf("redirect_url = %q", begin.RedirectURL)
 		}
-		for k, want := range map[string]string{"scope": "openid email https://www.googleapis.com/auth/calendar.events", "access_type": "offline", "prompt": "consent", "code_challenge_method": "S256", "response_type": "code"} {
+		for k, want := range map[string]string{"scope": "openid email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly", "access_type": "offline", "prompt": "consent", "code_challenge_method": "S256", "response_type": "code"} {
 			if got := bu.Query().Get(k); got != want {
 				t.Errorf("authorize param %s = %q, want %q", k, got, want)
 			}

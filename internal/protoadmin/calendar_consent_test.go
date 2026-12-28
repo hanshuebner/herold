@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hanshuebner/herold/internal/calendargrant"
 	"github.com/hanshuebner/herold/internal/protoadmin"
 	"github.com/hanshuebner/herold/internal/store"
 )
@@ -47,7 +48,7 @@ func newCalendarConsentEnvWith(t *testing.T, storedScope string, p protoadmin.Ca
 	tok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		resp := map[string]any{
 			"access_token": "at", "refresh_token": "rt", "expires_in": 3599,
-			"scope": "openid email https://www.googleapis.com/auth/calendar.events",
+			"scope": "openid email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly",
 		}
 		if *e.idToken != "" {
 			resp["id_token"] = *e.idToken
@@ -96,11 +97,11 @@ func (e *calendarConsentEnv) consent(t *testing.T) (location, scope string) {
 func TestCalendarConsent_ScopeAlwaysIncludesOpenIDEmail(t *testing.T) {
 	cases := []struct{ name, stored, want string }{
 		{"calendar scope only", "https://www.googleapis.com/auth/calendar.events",
-			"https://www.googleapis.com/auth/calendar.events openid email"},
-		{"already complete", "openid email https://www.googleapis.com/auth/calendar.events",
-			"openid email https://www.googleapis.com/auth/calendar.events"},
-		{"partly present, duplicated", "email x email", "email x openid"},
-		{"default", "", "openid email https://www.googleapis.com/auth/calendar.events"},
+			"https://www.googleapis.com/auth/calendar.events openid email " + calendargrant.ScopeCalendarList},
+		{"already complete", "openid email https://www.googleapis.com/auth/calendar.events " + calendargrant.ScopeCalendarList,
+			"openid email https://www.googleapis.com/auth/calendar.events " + calendargrant.ScopeCalendarList},
+		{"partly present, duplicated", "email x email", "email x openid " + calendargrant.ScopeCalendarList},
+		{"default", "", "openid email https://www.googleapis.com/auth/calendar.events " + calendargrant.ScopeCalendarList},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -169,6 +170,7 @@ func TestCalendarGrants_GrantWithoutEmailNeedsConsent(t *testing.T) {
 	if err := e.h.Store().UpsertCalendarGrant(ctx, store.CalendarGrant{
 		PrincipalID: pid, Provider: store.CalendarProviderGoogle,
 		RefreshTokenSealed: []byte("sealed"), Status: store.CalendarGrantStatusActive,
+		Scope: calendargrant.ScopeCalendarList,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -187,6 +189,7 @@ func TestCalendarGrants_GrantWithoutEmailNeedsConsent(t *testing.T) {
 	if err := e.h.Store().UpsertCalendarGrant(ctx, store.CalendarGrant{
 		PrincipalID: pid, Provider: store.CalendarProviderGoogle,
 		RefreshTokenSealed: []byte("sealed"), Status: store.CalendarGrantStatusActive,
+		Scope:        calendargrant.ScopeCalendarList,
 		AccountEmail: "me@gmail.example.test",
 	}); err != nil {
 		t.Fatal(err)
@@ -198,5 +201,41 @@ func TestCalendarGrants_GrantWithoutEmailNeedsConsent(t *testing.T) {
 	res, buf = e.h.doRequest("POST", add, e.key, body)
 	if res.StatusCode == http.StatusConflict {
 		t.Fatalf("add with email = 409: %s", buf)
+	}
+}
+
+// TestCalendarGrants_GrantWithoutListScopeNeedsConsent: a grant whose stored
+// scope lacks the calendar list scope is listed as needs-consent and the
+// events endpoint answers 409 needs_consent for it.
+func TestCalendarGrants_GrantWithoutListScopeNeedsConsent(t *testing.T) {
+	e := newCalendarConsentEnv(t, "")
+	ctx := context.Background()
+	pid := store.PrincipalID(e.pid)
+	g := store.CalendarGrant{
+		PrincipalID: pid, Provider: store.CalendarProviderGoogle,
+		RefreshTokenSealed: []byte("sealed"), Status: store.CalendarGrantStatusActive,
+		AccountEmail: "me@gmail.example.test",
+		Scope:        "openid email https://www.googleapis.com/auth/calendar.events",
+	}
+	if err := e.h.Store().UpsertCalendarGrant(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	list := "/api/v1/principals/" + pidStr(e.pid) + "/calendar-grants"
+	res, buf := e.h.doRequest("GET", list, e.key, nil)
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(buf), `"status":"needs-consent"`) {
+		t.Fatalf("list = %d: %s", res.StatusCode, buf)
+	}
+	res, buf = e.h.doRequest("POST", list+"/google/events", e.key, map[string]any{"email_id": "1", "part_id": "1"})
+	if res.StatusCode != http.StatusConflict || !strings.Contains(string(buf), "needs_consent") {
+		t.Fatalf("add = %d: %s", res.StatusCode, buf)
+	}
+
+	g.Scope += " " + calendargrant.ScopeCalendarList
+	if err := e.h.Store().UpsertCalendarGrant(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	res, buf = e.h.doRequest("GET", list, e.key, nil)
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(buf), `"status":"active"`) {
+		t.Fatalf("list with the scope = %d: %s", res.StatusCode, buf)
 	}
 }

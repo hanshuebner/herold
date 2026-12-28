@@ -183,6 +183,8 @@ type DeliveryHandler interface {
 type CalendarHandler interface {
 	CalendarUpsertEvent(ctx context.Context, in CalendarUpsertEventParams) (CalendarUpsertEventResult, error)
 	CalendarDeleteEvent(ctx context.Context, in CalendarDeleteEventParams) error
+	CalendarListCalendars(ctx context.Context, in CalendarListCalendarsParams) (CalendarListCalendarsResult, error)
+	CalendarListChanges(ctx context.Context, in CalendarListChangesParams) (CalendarListChangesResult, error)
 }
 
 // Calendar param / result types are shared with the server-side typed client.
@@ -190,6 +192,14 @@ type (
 	CalendarUpsertEventParams = plug.CalendarUpsertEventParams
 	CalendarUpsertEventResult = plug.CalendarUpsertEventResult
 	CalendarDeleteEventParams = plug.CalendarDeleteEventParams
+
+	CalendarListCalendarsParams = plug.CalendarListCalendarsParams
+	CalendarListCalendarsResult = plug.CalendarListCalendarsResult
+	CalendarInfo                = plug.CalendarInfo
+	CalendarListChangesParams   = plug.CalendarListChangesParams
+	CalendarListChangesResult   = plug.CalendarListChangesResult
+	CalendarChange              = plug.CalendarChange
+	CalendarEventTime           = plug.CalendarEventTime
 )
 
 // Calendar error kinds carried in the JSON-RPC error's data.kind.
@@ -198,6 +208,8 @@ const (
 	KindNotFound     = plug.CalendarKindNotFound
 	KindTransient    = plug.CalendarKindTransient
 	KindInvalid      = plug.CalendarKindInvalid
+
+	KindSyncTokenExpired = plug.CalendarKindSyncTokenExpired
 )
 
 // KindError is a handler error that the SDK reports with a structured
@@ -207,8 +219,8 @@ type KindError struct {
 	Msg  string
 }
 
-// NewKindError returns a *KindError of the given kind (KindUnauthorized,
-// KindNotFound or KindTransient).
+// NewKindError returns a *KindError of the given kind (one of the Kind*
+// constants).
 func NewKindError(kind, format string, args ...any) *KindError {
 	return &KindError{Kind: kind, Msg: fmt.Sprintf(format, args...)}
 }
@@ -542,6 +554,9 @@ const (
 
 	MethodCalendarUpsertEvent = plug.MethodCalendarUpsertEvent
 	MethodCalendarDeleteEvent = plug.MethodCalendarDeleteEvent
+
+	MethodCalendarListCalendars = plug.MethodCalendarListCalendars
+	MethodCalendarListChanges   = plug.MethodCalendarListChanges
 )
 
 // writerMu guards every write to the outbound stream (responses and
@@ -1035,6 +1050,40 @@ func dispatchTypeSpecific(ctx context.Context, req plug.Request, handler Handler
 			return
 		}
 		writeResult(req.ID, map[string]any{})
+	case MethodCalendarListCalendars:
+		h, ok := handler.(CalendarHandler)
+		if !ok {
+			writeErr(req.ID, plug.ErrCodeMethodNotFound, "plugin does not implement calendar handler")
+			return
+		}
+		var p CalendarListCalendarsParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			writeErr(req.ID, plug.ErrCodeInvalidParams, err.Error())
+			return
+		}
+		res, err := h.CalendarListCalendars(ctx, p)
+		if err != nil {
+			writeHandlerErr(req.ID, err)
+			return
+		}
+		writeResult(req.ID, res)
+	case MethodCalendarListChanges:
+		h, ok := handler.(CalendarHandler)
+		if !ok {
+			writeErr(req.ID, plug.ErrCodeMethodNotFound, "plugin does not implement calendar handler")
+			return
+		}
+		var p CalendarListChangesParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			writeErr(req.ID, plug.ErrCodeInvalidParams, err.Error())
+			return
+		}
+		res, err := h.CalendarListChanges(ctx, p)
+		if err != nil {
+			writeHandlerErr(req.ID, err)
+			return
+		}
+		writeResult(req.ID, res)
 	default:
 		// Arbitrary custom method: defer to CustomHandler if the plugin
 		// opts in. Plugins like herold-echo use this for echo.Ping /

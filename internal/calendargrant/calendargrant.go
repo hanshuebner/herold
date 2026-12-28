@@ -19,6 +19,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,21 @@ import (
 // for the provider (never connected, or awaiting re-consent). It is the same
 // sentinel the iMIP worker matches.
 var ErrNoGrant = imip.ErrNoCalendarGrant
+
+// ScopeCalendarList is the OAuth scope that lets a grant list the account's
+// calendars.
+const ScopeCalendarList = "https://www.googleapis.com/auth/calendar.calendarlist.readonly"
+
+// EffectiveStatus is the status a grant is reported and used with. A grant
+// without an account address (which events.import needs) or without
+// ScopeCalendarList is store.CalendarGrantStatusNeedsConsent; otherwise it is
+// the stored status.
+func EffectiveStatus(g store.CalendarGrant) string {
+	if g.AccountEmail == "" || !slices.Contains(strings.Fields(g.Scope), ScopeCalendarList) {
+		return store.CalendarGrantStatusNeedsConsent
+	}
+	return g.Status
+}
 
 // ErrNotConfigured is returned when the provider has no OAuth client row.
 var ErrNotConfigured = errors.New("calendargrant: oauth client not configured")
@@ -226,11 +242,8 @@ func (s *Service) AccessToken(ctx context.Context, pid store.PrincipalID, provid
 		}
 		return "", err
 	}
-	if g.Status != store.CalendarGrantStatusActive {
-		return "", fmt.Errorf("%w: status %s", ErrNoGrant, g.Status)
-	}
-	if g.AccountEmail == "" {
-		return "", fmt.Errorf("%w: grant has no account address", ErrNoGrant)
+	if st := EffectiveStatus(g); st != store.CalendarGrantStatusActive {
+		return "", fmt.Errorf("%w: status %s", ErrNoGrant, st)
 	}
 	client, err := s.Store.Meta().GetCalendarOAuthClient(ctx, provider)
 	if err != nil {

@@ -64,7 +64,7 @@ func TestCalendarOAuthClient_CRUD(t *testing.T) {
 		Scope    string `json:"scope"`
 	}
 	if err := json.Unmarshal(buf, &dto); err != nil || dto.Provider != "google" ||
-		dto.Scope != "openid email https://www.googleapis.com/auth/calendar.events" {
+		dto.Scope != "openid email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly" {
 		t.Fatalf("create body = %s (%v)", buf, err)
 	}
 	row, err := h.h.Store.Meta().GetCalendarOAuthClient(t.Context(), "google")

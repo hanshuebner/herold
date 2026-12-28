@@ -11,8 +11,9 @@ import (
 
 type calendarHandler struct {
 	handler
-	upsert sdk.CalendarUpsertEventParams
-	err    error
+	upsert  sdk.CalendarUpsertEventParams
+	changes sdk.CalendarListChangesParams
+	err     error
 }
 
 func (c *calendarHandler) CalendarUpsertEvent(_ context.Context, in sdk.CalendarUpsertEventParams) (sdk.CalendarUpsertEventResult, error) {

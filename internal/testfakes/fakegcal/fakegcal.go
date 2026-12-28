@@ -10,6 +10,8 @@
 //	POST /token              authorization_code (PKCE S256 checked) and
 //	                         refresh_token grants
 //	POST /revoke             revokes a refresh or access token
+//	GET    /calendar/v3/users/me/calendarList
+//	GET    /calendar/v3/calendars/{cal}/events
 //	POST   /calendar/v3/calendars/{cal}/events/import
 //	PATCH  /calendar/v3/calendars/{cal}/events/{id}
 //	GET    /calendar/v3/calendars/{cal}/events/{id}
@@ -19,6 +21,19 @@
 //	POST /_inject          {"status":503,"count":1,"reason":"x"}: fail the
 //	                         next Calendar API calls with that status and
 //	                         error reason (default backendError)
+//	POST /_expire_sync       {"calendar_id":"x"}: expire the sync tokens
+//	                         of that calendar (of all calendars without one)
+//
+// The account has a primary calendar, listed under the account address and
+// addressed by it or by "primary", plus those added with AddCalendar. Every
+// write (through the API or through PutEvent, DeleteEvent, PutException and
+// CancelInstance) enters the calendar's change log, which events.list serves:
+// all events without a syncToken, the changes since it with one, paged by
+// maxResults and pageToken. Removed events are listed with status cancelled
+// and only the members Google guarantees. An expired or unknown sync token is
+// answered with 410 and reason fullSyncRequired. An access token whose scope
+// does not cover the calendar list gets 403 insufficientPermissions from
+// calendarList.list.
 //
 // Calendar API calls require a live access token minted by the token
 // endpoint (or by NewAccessToken); anything else gets 401.
@@ -65,6 +80,8 @@ type Options struct {
 	// UserEmail is the address of the Google account the fake consents as
 	// and that every token belongs to. Defaults to "user@gmail.example".
 	UserEmail string
+	// PageSize, when positive, caps the page size of the list methods.
+	PageSize int
 }
 
 // ImportOwnerMessage is the error message events.import answers with when the
@@ -112,6 +129,7 @@ type authCode struct {
 }
 
 type tokenInfo struct {
+	scope   string
 	refresh string
 	email   string
 	expires time.Time
@@ -132,6 +150,13 @@ type Server struct {
 	deleted  map[string]bool // calendar+"/"+id of deleted events
 	nextID   int
 	failures []injected // queued injected failures
+
+	calendars []*Calendar
+	seq       int64                     // position in the change log
+	changed   map[string]int64          // calendar+"/"+id -> seq of the last write
+	tombs     map[string]map[string]any // calendar+"/"+id -> removed event
+	epochs    map[string]int            // calendar -> sync token generation
+	epoch     int                       // generation shared by all calendars
 }
 
 // NewServer starts a fake Google server on 127.0.0.1 at a kernel-picked port.
@@ -151,6 +176,9 @@ func NewServer(opts Options) (*Server, error) {
 		refEmail: map[string]string{},
 		access:   map[string]tokenInfo{},
 		deleted:  map[string]bool{},
+		changed:  map[string]int64{},
+		tombs:    map[string]map[string]any{},
+		epochs:   map[string]int{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/o/oauth2/v2/auth", s.handleAuthorize)
@@ -159,6 +187,8 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("/calendar/v3/calendars/", s.handleCalendar)
 	mux.HandleFunc("/_events", s.handleEvents)
 	mux.HandleFunc("/_inject", s.handleInject)
+	mux.HandleFunc("/calendar/v3/users/me/calendarList", s.handleCalendarList)
+	mux.HandleFunc("/_expire_sync", s.handleExpireSync)
 	s.srv = &http.Server{Handler: mux}
 	go func() { _ = s.srv.Serve(ln) }()
 	return s, nil
@@ -228,7 +258,7 @@ func (s *Server) NewAccessTokenFor(email string) string {
 	if email != "" {
 		s.refEmail[rt] = email
 	}
-	return s.mintAccessLocked(rt)
+	return s.mintAccessLocked(rt, "")
 }
 
 // RevokeAll invalidates every refresh and access token.
@@ -240,13 +270,13 @@ func (s *Server) RevokeAll() {
 	s.access = map[string]tokenInfo{}
 }
 
-func (s *Server) mintAccessLocked(refresh string) string {
+func (s *Server) mintAccessLocked(refresh, scope string) string {
 	at := "ya29." + randHex(12)
 	email := s.opts.UserEmail
 	if e, ok := s.refEmail[refresh]; ok {
 		email = e
 	}
-	s.access[at] = tokenInfo{refresh: refresh, email: email, expires: time.Now().Add(time.Hour)}
+	s.access[at] = tokenInfo{scope: scope, refresh: refresh, email: email, expires: time.Now().Add(time.Hour)}
 	return at
 }
 
@@ -373,7 +403,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 			s.refresh[rt] = ac.scope
 			resp["refresh_token"] = rt
 		}
-		resp["access_token"] = s.mintAccessLocked(rt)
+		resp["access_token"] = s.mintAccessLocked(rt, ac.scope)
 		for _, sc := range strings.Fields(ac.scope) {
 			if sc == "openid" {
 				resp["id_token"] = s.idToken(ac.clientID)
@@ -389,7 +419,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"access_token": s.mintAccessLocked(rt),
+			"access_token": s.mintAccessLocked(rt, scope),
 			"token_type":   "Bearer",
 			"expires_in":   3599,
 			"scope":        scope,
@@ -489,7 +519,10 @@ func (s *Server) handleCalendar(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	cal = s.canonical(cal)
 	switch {
+	case len(parts) == 2 && r.Method == http.MethodGet:
+		s.listEvents(w, r, cal)
 	case len(parts) == 3 && parts[2] == "import" && r.Method == http.MethodPost:
 		s.importEvent(w, r, cal, account)
 	case len(parts) == 3 && parts[2] != "":
@@ -544,10 +577,11 @@ func (s *Server) importEvent(w http.ResponseWriter, r *http.Request, cal, accoun
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, e := range s.events {
-		if e.CalendarID == cal && e.Body["iCalUID"] == uid {
+		if e.CalendarID == cal && e.Body["iCalUID"] == uid && e.Body["recurringEventId"] == nil {
 			// Import of a known iCalUID replaces the stored event.
 			body["id"] = e.ID
 			e.Body = body
+			s.touchLocked(cal, e.ID)
 			writeJSON(w, http.StatusOK, cloneMap(e.Body))
 			return
 		}
@@ -557,6 +591,7 @@ func (s *Server) importEvent(w http.ResponseWriter, r *http.Request, cal, accoun
 	body["id"] = id
 	e := &Event{CalendarID: cal, ID: id, Body: body}
 	s.events = append(s.events, e)
+	s.touchLocked(cal, id)
 	writeJSON(w, http.StatusOK, cloneMap(e.Body))
 }
 
@@ -637,19 +672,16 @@ func (s *Server) patchEvent(w http.ResponseWriter, r *http.Request, cal, id, acc
 		}
 		e.Body[k] = v
 	}
+	s.touchLocked(cal, e.ID)
 	writeJSON(w, http.StatusOK, cloneMap(e.Body))
 }
 
 func (s *Server) deleteEvent(w http.ResponseWriter, cal, id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i, e := range s.events {
-		if e.CalendarID == cal && e.ID == id {
-			s.events = append(s.events[:i], s.events[i+1:]...)
-			s.deleted[cal+"/"+id] = true
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
+	if s.removeLocked(cal, id) {
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
 	s.missing(w, cal, id)
 }
@@ -662,6 +694,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.events = nil
 		s.deleted = map[string]bool{}
+		s.changed = map[string]int64{}
+		s.tombs = map[string]map[string]any{}
+		s.epoch++
 		s.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	default:

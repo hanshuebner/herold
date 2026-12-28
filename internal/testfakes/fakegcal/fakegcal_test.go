@@ -342,3 +342,61 @@ func TestAttendeeResponseStatusKeptAndExposed(t *testing.T) {
 		t.Fatalf("/_events lacks the status: %s", raw)
 	}
 }
+
+func getJSON(t *testing.T, target, token string) (int, map[string]any) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var m map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&m)
+	return resp.StatusCode, m
+}
+
+func TestCalendarListNeedsItsScope(t *testing.T) {
+	s := fakegcal.New(t, fakegcal.Options{ClientID: "cid"})
+	// authorize asks for calendar.events only.
+	st, m := tokenCall(t, s, url.Values{"grant_type": {"authorization_code"}, "code": {authorize(t, s, "")},
+		"redirect_uri": {"http://localhost/cb"}, "client_id": {"cid"}})
+	if st != 200 {
+		t.Fatalf("exchange: %d %v", st, m)
+	}
+	list := s.BaseURL() + "/calendar/v3/users/me/calendarList"
+	at, _ := m["access_token"].(string)
+	if st, body := getJSON(t, list, at); st != http.StatusForbidden {
+		t.Fatalf("list without the scope = %d %v", st, body)
+	}
+	if st, body := getJSON(t, list, s.NewAccessToken()); st != http.StatusOK {
+		t.Fatalf("list = %d %v", st, body)
+	}
+}
+
+func TestExpireSyncEndpoint(t *testing.T) {
+	s := fakegcal.New(t, fakegcal.Options{})
+	tok := s.NewAccessToken()
+	events := s.BaseURL() + "/calendar/v3/calendars/primary/events"
+	_, m := getJSON(t, events, tok)
+	sync, _ := m["nextSyncToken"].(string)
+	if sync == "" {
+		t.Fatalf("no sync token: %v", m)
+	}
+	withToken := events + "?syncToken=" + url.QueryEscape(sync)
+	if st, body := getJSON(t, withToken, tok); st != http.StatusOK {
+		t.Fatalf("sync = %d %v", st, body)
+	}
+	resp, err := http.Post(s.BaseURL()+"/_expire_sync", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if st, body := getJSON(t, withToken, tok); st != http.StatusGone {
+		t.Fatalf("sync after expiry = %d %v", st, body)
+	}
+}

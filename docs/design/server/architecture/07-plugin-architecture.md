@@ -115,7 +115,7 @@ Event publisher:
 
 The server-side event dispatcher owns a bounded in-process channel per plugin (default 1000). Events beyond capacity are dropped with a counter + warning log. Dispatch is non-blocking from the hot path.
 
-Calendar (plugin type `calendar`): writes events into a user's external calendar. The server owns the user's grant and passes a fresh access token on every call; the plugin holds no credentials.
+Calendar (plugin type `calendar`): reads and writes a user's external calendars. The server owns the user's grant and passes a fresh access token on every call; the plugin holds no credentials.
 ```json
 {"jsonrpc":"2.0","method":"calendar.upsert_event","id":7,
  "params":{"access_token":"ya29...","calendar_id":"primary","ical_uid":"uid-1@example.org",
@@ -134,9 +134,26 @@ Calendar (plugin type `calendar`): writes events into a user's external calendar
 
 `response_status` (`accepted`, `tentative` or `needsAction`) is the Google `responseStatus` of the owner attendee, whether the invitation already names `owner_email` or the plugin adds it; an absent value adds the owner as `needsAction` and leaves a named owner's invitation status in place. Any other value is refused as `invalid`. The events endpoint of `POST /api/v1/principals/{pid}/calendar-grants/google/events` takes the same answer as `response_status` (`accepted`, `tentative` or `declined`): `accepted` and `tentative` write the event (updating the linked copy) and store the status on the event link, and `declined` calls `calendar.delete_event` for the linked copy and removes the link, answering `200 {}` (without a plugin call when no link exists). The iMIP auto-sync of a higher-SEQUENCE REQUEST passes the link's stored status, so an update keeps the user's answer.
 
-The grant stores that address. The consent request asks for the scope `openid email` in addition to the calendar scope, and the callback reads the `email` claim of the token response's `id_token`; a token response without a usable address is a failed consent and stores no grant. A grant without a stored address is reported as `needs-consent`, so the Suite offers "Connect Google Calendar" and the events endpoint answers 409 `needs_consent` for it. The server passes the grant's address as `owner_email` on every `calendar.upsert_event`, from the events endpoint and from the iMIP auto-sync alike.
+The grant stores that address. The consent request asks for the scopes `openid email` and `https://www.googleapis.com/auth/calendar.calendarlist.readonly` in addition to the calendar scope, and the callback reads the `email` claim of the token response's `id_token`; a token response without a usable address is a failed consent and stores no grant. A grant without a stored address, or whose granted scope lacks the calendar list scope, is reported as `needs-consent`, so the Suite offers "Connect Google Calendar" and the events endpoint answers 409 `needs_consent` for it. The server passes the grant's address as `owner_email` on every `calendar.upsert_event`, from the events endpoint and from the iMIP auto-sync alike.
 
-Failures carry `error.data.kind`: `unauthorized` (the grant needs re-consent), `not_found`, `transient` (retry later) or `invalid` (the request itself was refused). The server-side typed client is `plugin.Manager.CalendarClient(name)`; it maps these kinds to `ErrCalendarUnauthorized`, `ErrCalendarNotFound`, `ErrCalendarTransient` and `ErrCalendarInvalid`. The first-party plugin is `herold-calendar-google` (Google Calendar API v3; option `api_base_url`).
+```json
+{"jsonrpc":"2.0","method":"calendar.list_calendars","id":9,"params":{"access_token":"ya29..."}}
+// response: every calendar of the account
+{"jsonrpc":"2.0","id":9,"result":{"calendars":[{"id":"me@gmail.example","summary":"Work",
+  "time_zone":"Europe/Berlin","color":"#9fe1e7","access_role":"owner","primary":true}]}}
+
+{"jsonrpc":"2.0","method":"calendar.list_changes","id":10,
+ "params":{"access_token":"ya29...","calendar_id":"me@gmail.example","sync_token":"CPj..."}}
+// response: one page
+{"jsonrpc":"2.0","id":10,"result":{"events":[
+  {"remote_event_id":"abc123","ical_uid":"uid-1@example.org","status":"confirmed","ics":"BEGIN:VCALENDAR..."},
+  {"remote_event_id":"s1_20261221T080000Z","status":"cancelled","recurring_event_id":"s1",
+   "original_start":{"date_time":"2026-12-21T09:00:00+01:00","time_zone":"Europe/Berlin"}}],
+  "next_sync_token":"CPk..."}}
+```
+`calendar.list_changes` without `sync_token` is a full read. One call answers one page, so each answer stays within the frame limit and each page has its own deadline: a result with `next_page_token` is followed by a call with that value as `page_token` and the same `calendar_id` and `sync_token`, and the last page carries `next_sync_token`. `plugin.CalendarClient.ListChanges` follows all pages. An event carries `ics` (one VEVENT, with `RECURRENCE-ID` for a modified occurrence) unless it is `cancelled`; a cancelled event may carry no `ical_uid`, so callers identify events by `remote_event_id`. A token the service no longer accepts fails with kind `sync-token-expired`, and the caller restarts with a full read. `calendar.list_calendars` includes hidden and deleted calendars; deleted ones are flagged.
+
+Failures carry `error.data.kind`: `unauthorized` (the grant needs re-consent), `not_found`, `transient` (retry later), `invalid` (the request itself was refused) or `sync-token-expired`. The server-side typed client is `plugin.Manager.CalendarClient(name)`; it maps these kinds to `ErrCalendarUnauthorized`, `ErrCalendarNotFound`, `ErrCalendarTransient`, `ErrCalendarInvalid` and `ErrCalendarSyncTokenExpired`. The first-party plugin is `herold-calendar-google` (Google Calendar API v3; option `api_base_url`).
 
 ### Plugin-to-server calls
 
