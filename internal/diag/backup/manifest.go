@@ -1001,7 +1001,15 @@ const CurrentBackupVersion = 1
 //	calendar_event_links.response_status (the owner's accepted /
 //	tentative answer carried to the provider, empty when none).
 //	CalendarEventLinkRow gains the one field.
-const CurrentSchemaVersion = 125
+//
+// 126 — 0126_calendar_import.sql (issue #594). Adds the import source of
+//
+//	a calendar (calendars.import_provider, import_remote_id,
+//	import_sync_token, import_last_sync_at_us, import_last_error,
+//	import_enabled), calendar_events.remote_event_id and lookup
+//	indexes. No new table; CalendarRow and CalendarEventRow gain the
+//	fields.
+const CurrentSchemaVersion = 126
 
 // Manifest is the metadata block written to <bundle>/manifest.json. It
 // summarises the backup so operators (and the verify subcommand) can

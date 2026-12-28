@@ -202,7 +202,11 @@ func (m *metadata) DeleteCalendarGrant(ctx context.Context, pid store.PrincipalI
 		_, err = tx.ExecContext(ctx,
 			`DELETE FROM calendar_event_links WHERE principal_id = ? AND provider = ?`,
 			int64(pid), provider)
-		return mapErr(err)
+		if err != nil {
+			return mapErr(err)
+		}
+		_, err = m.deleteImportedCalendarsTx(ctx, tx, pid, provider)
+		return err
 	})
 }
 

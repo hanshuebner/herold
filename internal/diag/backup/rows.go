@@ -823,6 +823,14 @@ type CalendarRow struct {
 	CreatedAtUs  int64   `json:"created_at_us"`
 	UpdatedAtUs  int64   `json:"updated_at_us"`
 	ModSeq       int64   `json:"modseq"`
+	// Migration 0126 import source; ImportProvider is empty for a
+	// calendar owned in Herold.
+	ImportProvider     string `json:"import_provider,omitempty"`
+	ImportRemoteID     string `json:"import_remote_id,omitempty"`
+	ImportSyncToken    string `json:"import_sync_token,omitempty"`
+	ImportLastSyncAtUs int64  `json:"import_last_sync_at_us,omitempty"`
+	ImportLastError    string `json:"import_last_error,omitempty"`
+	ImportEnabled      bool   `json:"import_enabled,omitempty"`
 }
 
 type CalendarEventRow struct {
@@ -841,6 +849,8 @@ type CalendarEventRow struct {
 	CreatedAtUs    int64   `json:"created_at_us"`
 	UpdatedAtUs    int64   `json:"updated_at_us"`
 	ModSeq         int64   `json:"modseq"`
+	// RemoteEventID is the provider event id (migration 0126).
+	RemoteEventID string `json:"remote_event_id,omitempty"`
 }
 
 type ChatConversationRow struct {

@@ -587,6 +587,11 @@ func seedFidelityRows(t *testing.T, db *sql.DB) {
 		2, 1, "Work", "", nil, 1, 0, 0, 1, "UTC",
 		7, int64(3000000), int64(4000000), 2)
 
+	// Calendar 2 is imported (migration 0126).
+	exec(`UPDATE calendars SET import_provider = ?, import_remote_id = ?, import_sync_token = ?,
+	        import_last_sync_at_us = ?, import_last_error = ?, import_enabled = ? WHERE id = ?`,
+		"google", "team@group.calendar.google.com", "sync-token-7", int64(5000000), "rate limited", 1, 2)
+
 	// calendar_events
 	exec(`INSERT INTO calendar_events (id, calendar_id, principal_id, uid, jscalendar_json,
 	        start_us, end_us, is_recurring, rrule_json, summary, organizer_email, status,
@@ -604,6 +609,8 @@ func seedFidelityRows(t *testing.T, db *sql.DB) {
 		int64(3000000), int64(4000000), 1, binaryBlob, "Daily standup",
 		nil, "tentative",
 		int64(3000000), int64(4000000), 2)
+
+	exec(`UPDATE calendar_events SET remote_event_id = ? WHERE id = ?`, "gcal-evt-9", 2)
 
 	// chat_conversations
 	exec(`INSERT INTO chat_conversations (id, kind, name, topic, created_by_principal_id,

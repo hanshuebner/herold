@@ -3700,7 +3700,80 @@ type Metadata interface {
 	// ErrInvalidArgument for an unknown status.
 	SetCalendarGrantStatus(ctx context.Context, pid PrincipalID, provider, status string) error
 
-	// DeleteCalendarGrant removes the grant for (pid, provider) and every
+	// ListActiveCalendarGrants returns the grants of provider whose status
+	// is CalendarGrantStatusActive, across all principals, ordered by
+	// principal id. The import supervisor runs one worker per entry.
+	ListActiveCalendarGrants(ctx context.Context, provider string) ([]CalendarGrant, error)
+
+	// -- Imported calendars (issue #594, migration 0126) --
+	//
+	// An imported calendar is a Calendar with a non-nil Import. Its events
+	// are written with InsertCalendarEvent / UpdateCalendarEvent /
+	// DeleteCalendarEvent, which append change-feed rows; the caller also
+	// advances the JMAP CalendarEvent state (IncrementJMAPState) after
+	// those event writes.
+	//
+	// The methods below that create, change or remove a calendar append
+	// the change-feed rows of the corresponding calendar write and advance
+	// the principal's JMAP Calendar state (plus the CalendarEvent state
+	// when events are removed) in the same transaction.
+
+	// UpsertImportedCalendar creates or refreshes the imported calendar
+	// keyed by (c.PrincipalID, c.Import.Provider,
+	// c.Import.RemoteCalendarID) and returns its id. On create it stores
+	// the fields of c and c.Import.Enabled, with IsDefault false and an
+	// empty sync state. On refresh it replaces the provider-owned fields
+	// (Name, Description, Color, TimeZoneID) and keeps the rest; when
+	// those four are unchanged nothing is written. Color is nil or
+	// "#RRGGBB". Returns ErrInvalidArgument when c.Import, its Provider or
+	// its RemoteCalendarID is empty, and ErrNotFound when the grant does
+	// not exist.
+	UpsertImportedCalendar(ctx context.Context, c Calendar) (CalendarID, error)
+
+	// GetImportedCalendar returns the imported calendar of the grant
+	// (pid, provider) with the provider's calendar id, or ErrNotFound.
+	GetImportedCalendar(ctx context.Context, pid PrincipalID, provider, remoteCalendarID string) (Calendar, error)
+
+	// ListImportedCalendars returns the imported calendars of pid in
+	// ascending id order, enabled and disabled ones. An empty provider
+	// selects every provider.
+	ListImportedCalendars(ctx context.Context, pid PrincipalID, provider string) ([]Calendar, error)
+
+	// UpdateImportedCalendarSync stores the sync state of an imported
+	// calendar. The sync token of a disabled calendar stays empty. Sync
+	// bookkeeping is no JMAP property: ModSeq, the change feed and the
+	// JMAP states stay as they are. Returns ErrNotFound when id is not an
+	// imported calendar.
+	UpdateImportedCalendarSync(ctx context.Context, id CalendarID, st CalendarSyncState) error
+
+	// SetImportedCalendarEnabled switches the import of a calendar on or
+	// off. Disabling clears the sync token, so the next import after
+	// re-enabling is a full read. The calendar's events stay in place.
+	// Setting the current value writes nothing. Returns ErrNotFound when
+	// id is not an imported calendar.
+	SetImportedCalendarEnabled(ctx context.Context, id CalendarID, enabled bool) error
+
+	// DeleteImportedCalendar removes the imported calendar with its
+	// events, or returns ErrNotFound.
+	DeleteImportedCalendar(ctx context.Context, pid PrincipalID, provider, remoteCalendarID string) error
+
+	// DeleteImportedCalendars removes every imported calendar of the grant
+	// (pid, provider) with its events and returns the number of calendars
+	// removed. Returns ErrInvalidArgument for an empty provider.
+	DeleteImportedCalendars(ctx context.Context, pid PrincipalID, provider string) (int, error)
+
+	// GetCalendarEventByRemoteID returns the event of calendarID with the
+	// provider event id, or ErrNotFound.
+	GetCalendarEventByRemoteID(ctx context.Context, calendarID CalendarID, remoteEventID string) (CalendarEvent, error)
+
+	// GetCalendarEventLinkByRemoteID returns the event link of
+	// (pid, provider) that names remoteEventID, or ErrNotFound. A hit
+	// means Herold wrote that event to the provider.
+	GetCalendarEventLinkByRemoteID(ctx context.Context, pid PrincipalID, provider, remoteEventID string) (CalendarEventLink, error)
+
+	// DeleteCalendarGrant removes the grant for (pid, provider), its
+	// imported calendars with their events (as DeleteImportedCalendars
+	// does) and every
 	// calendar event link of that principal and provider in one
 	// transaction. ErrNotFound when the grant does not exist.
 	DeleteCalendarGrant(ctx context.Context, pid PrincipalID, provider string) error

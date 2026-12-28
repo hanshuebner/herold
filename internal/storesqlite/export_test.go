@@ -3,6 +3,9 @@ package storesqlite
 import (
 	"context"
 	"database/sql"
+	"io/fs"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -134,3 +137,26 @@ var Migration0099SQL = func() string {
 	}
 	return string(body)
 }()
+
+// MigrationsBetween returns the bodies of the embedded migrations whose
+// version v satisfies after < v <= through, in version order. Migration
+// fixture tests use it to build a database of an earlier schema.
+func MigrationsBetween(after, through int) ([]string, error) {
+	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		v, err := strconv.Atoi(strings.SplitN(e.Name(), "_", 2)[0])
+		if err != nil || v <= after || v > through {
+			continue
+		}
+		body, err := fs.ReadFile(migrationsFS, "migrations/"+e.Name())
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, string(body))
+	}
+	return out, nil
+}

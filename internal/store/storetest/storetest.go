@@ -682,6 +682,9 @@ func Run(t *testing.T, f Factory) {
 		{"Calendar_OAuthClient", testCalendar_OAuthClient},
 		{"Calendar_Grants", testCalendar_Grants},
 		{"Calendar_EventLinks", testCalendar_EventLinks},
+		{"CalendarImport_UpsertAndSync", testCalendarImport_UpsertAndSync},
+		{"CalendarImport_EventsAndDeletion", testCalendarImport_EventsAndDeletion},
+		{"CalendarImport_ActiveGrants", testCalendarImport_ActiveGrants},
 	}
 	for _, c := range cases {
 		tc := c

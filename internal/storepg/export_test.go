@@ -1,6 +1,12 @@
 package storepg
 
-import "github.com/jackc/pgx/v5/pgxpool"
+import (
+	"io/fs"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
 
 // Pool exposes the underlying *pgxpool.Pool of a Store for white-box
 // tests that need raw SQL access (e.g. seeding a pre-migration row
@@ -85,3 +91,26 @@ const Migration0101BackfillSQL = `UPDATE message_mailboxes
 // TruncateAll moved to testseam.go (regular build) so external test
 // packages (e.g. test/e2e/fixtures) can call it across package
 // boundaries. _test.go files are not visible to importers.
+
+// MigrationsBetween returns the bodies of the embedded migrations whose
+// version v satisfies after < v <= through, in version order. Migration
+// fixture tests use it to build a database of an earlier schema.
+func MigrationsBetween(after, through int) ([]string, error) {
+	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		v, err := strconv.Atoi(strings.SplitN(e.Name(), "_", 2)[0])
+		if err != nil || v <= after || v > through {
+			continue
+		}
+		body, err := fs.ReadFile(migrationsFS, "migrations/"+e.Name())
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, string(body))
+	}
+	return out, nil
+}

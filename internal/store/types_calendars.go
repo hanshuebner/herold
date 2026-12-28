@@ -74,6 +74,41 @@ type Calendar struct {
 	// pagination at the JMAP layer (orthogonal to the per-principal
 	// state-change feed).
 	ModSeq ModSeq
+	// Import is the import source of an imported calendar, and nil for a
+	// calendar the principal owns in Herold. A non-nil Import marks the
+	// calendar and its events as read-only for protocol clients. It is
+	// written by UpsertImportedCalendar, UpdateImportedCalendarSync and
+	// SetImportedCalendarEnabled; InsertCalendar rejects it and
+	// UpdateCalendar leaves it unchanged.
+	Import *CalendarImport
+}
+
+// CalendarImport is the import source of a calendar (issue #594). The
+// calendar grant it belongs to is (Calendar.PrincipalID, Provider).
+// (PrincipalID, Provider, RemoteCalendarID) is unique.
+type CalendarImport struct {
+	// Provider is the grant's provider, e.g. CalendarProviderGoogle.
+	Provider string
+	// RemoteCalendarID is the provider's calendar id.
+	RemoteCalendarID string
+	// SyncToken is the provider's token for the next incremental read;
+	// empty means the next read is a full one.
+	SyncToken string
+	// LastSyncAt is the time of the last sync; zero when none has run.
+	LastSyncAt time.Time
+	// LastError is the message of the last sync failure; empty when the
+	// last sync succeeded.
+	LastError string
+	// Enabled reports whether the worker imports this calendar.
+	Enabled bool
+}
+
+// CalendarSyncState is the sync bookkeeping UpdateImportedCalendarSync
+// writes. All three fields replace the stored values.
+type CalendarSyncState struct {
+	SyncToken  string
+	LastSyncAt time.Time
+	LastError  string
 }
 
 // CalendarFilter narrows a ListCalendars read.
@@ -141,6 +176,10 @@ type CalendarEvent struct {
 	// ModSeq is the per-row monotonic counter used by
 	// CalendarEvent/changes.
 	ModSeq ModSeq
+	// RemoteEventID is the provider's event id of an imported event, and
+	// empty otherwise. It is unique per calendar when non-empty, set by
+	// InsertCalendarEvent and left unchanged by UpdateCalendarEvent.
+	RemoteEventID string
 }
 
 // CalendarEventFilter narrows a ListCalendarEvents read. Zero values

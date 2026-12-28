@@ -21,7 +21,9 @@ import (
 const calendarSelectColumns = `
 	id, principal_id, name, description, color_hex, sort_order,
 	is_subscribed, is_default, is_visible, time_zone_id, rights_mask,
-	created_at_us, updated_at_us, modseq`
+	created_at_us, updated_at_us, modseq,
+	import_provider, import_remote_id, import_sync_token,
+	import_last_sync_at_us, import_last_error, import_enabled`
 
 func scanCalendar(row rowLike) (store.Calendar, error) {
 	var (
@@ -31,10 +33,15 @@ func scanCalendar(row rowLike) (store.Calendar, error) {
 		createdUs, updatedUs, modseq     int64
 		name, description, timeZoneID    string
 		color                            sql.NullString
+		imp                              store.CalendarImport
+		lastSyncUs                       int64
+		enabled                          int64
 	)
 	err := row.Scan(&id, &pid, &name, &description, &color, &sortOrder,
 		&subscribed, &isDefault, &isVisible, &timeZoneID, &rightsMask,
-		&createdUs, &updatedUs, &modseq)
+		&createdUs, &updatedUs, &modseq,
+		&imp.Provider, &imp.RemoteCalendarID, &imp.SyncToken,
+		&lastSyncUs, &imp.LastError, &enabled)
 	if err != nil {
 		return store.Calendar{}, mapErr(err)
 	}
@@ -57,10 +64,18 @@ func scanCalendar(row rowLike) (store.Calendar, error) {
 		v := color.String
 		c.Color = &v
 	}
+	if imp.Provider != "" {
+		imp.LastSyncAt = fromMicros(lastSyncUs)
+		imp.Enabled = enabled != 0
+		c.Import = &imp
+	}
 	return c, nil
 }
 
 func (m *metadata) InsertCalendar(ctx context.Context, c store.Calendar) (store.CalendarID, error) {
+	if c.Import != nil {
+		return 0, fmt.Errorf("%w: InsertCalendar takes no import source", store.ErrInvalidArgument)
+	}
 	now := m.s.clock.Now().UTC()
 	var id int64
 	err := m.runTx(ctx, func(tx *sql.Tx) error {
@@ -217,45 +232,56 @@ func (m *metadata) DeleteCalendar(ctx context.Context, id store.CalendarID) erro
 		if err != nil {
 			return mapErr(err)
 		}
-		// Capture the event IDs before the FK cascade wipes them so we
-		// can append per-event destroyed rows.
-		eventRows, err := tx.QueryContext(ctx,
-			`SELECT id FROM calendar_events WHERE calendar_id = ?`, int64(id))
-		if err != nil {
-			return mapErr(err)
-		}
-		var eventIDs []int64
-		for eventRows.Next() {
-			var eid int64
-			if err := eventRows.Scan(&eid); err != nil {
-				eventRows.Close()
-				return mapErr(err)
-			}
-			eventIDs = append(eventIDs, eid)
-		}
-		eventRows.Close()
-		res, err := tx.ExecContext(ctx,
-			`DELETE FROM calendars WHERE id = ?`, int64(id))
-		if err != nil {
-			return mapErr(err)
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("storesqlite: rows affected: %w", err)
-		}
-		if n == 0 {
-			return store.ErrNotFound
-		}
-		// Per-event destroyed rows first, then the calendar row.
-		for _, eid := range eventIDs {
-			if err := appendStateChange(ctx, tx, store.PrincipalID(pid),
-				store.EntityKindCalendarEvent, uint64(eid), uint64(id), store.ChangeOpDestroyed, now); err != nil {
-				return err
-			}
-		}
-		return appendStateChange(ctx, tx, store.PrincipalID(pid),
-			store.EntityKindCalendar, uint64(id), 0, store.ChangeOpDestroyed, now)
+		_, err = deleteCalendarTx(ctx, tx, pid, id, now)
+		return err
 	})
+}
+
+// deleteCalendarTx removes calendar id of principal pid and its events,
+// appends the destroyed change-feed rows and returns the number of events
+// removed.
+func deleteCalendarTx(ctx context.Context, tx *sql.Tx, pid int64, id store.CalendarID, now time.Time) (int, error) {
+	// Capture the event IDs before the FK cascade wipes them so we
+	// can append per-event destroyed rows.
+	eventRows, err := tx.QueryContext(ctx,
+		`SELECT id FROM calendar_events WHERE calendar_id = ?`, int64(id))
+	if err != nil {
+		return 0, mapErr(err)
+	}
+	var eventIDs []int64
+	for eventRows.Next() {
+		var eid int64
+		if err := eventRows.Scan(&eid); err != nil {
+			eventRows.Close()
+			return 0, mapErr(err)
+		}
+		eventIDs = append(eventIDs, eid)
+	}
+	eventRows.Close()
+	res, err := tx.ExecContext(ctx,
+		`DELETE FROM calendars WHERE id = ?`, int64(id))
+	if err != nil {
+		return 0, mapErr(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("storesqlite: rows affected: %w", err)
+	}
+	if n == 0 {
+		return 0, store.ErrNotFound
+	}
+	// Per-event destroyed rows first, then the calendar row.
+	for _, eid := range eventIDs {
+		if err := appendStateChange(ctx, tx, store.PrincipalID(pid),
+			store.EntityKindCalendarEvent, uint64(eid), uint64(id), store.ChangeOpDestroyed, now); err != nil {
+			return 0, err
+		}
+	}
+	if err := appendStateChange(ctx, tx, store.PrincipalID(pid),
+		store.EntityKindCalendar, uint64(id), 0, store.ChangeOpDestroyed, now); err != nil {
+		return 0, err
+	}
+	return len(eventIDs), nil
 }
 
 func (m *metadata) DefaultCalendar(ctx context.Context, principalID store.PrincipalID) (store.Calendar, error) {
@@ -273,7 +299,7 @@ const calendarEventSelectColumns = `
 	id, calendar_id, principal_id, uid, jscalendar_json,
 	start_us, end_us, is_recurring, rrule_json,
 	summary, organizer_email, status,
-	created_at_us, updated_at_us, modseq`
+	created_at_us, updated_at_us, modseq, remote_event_id`
 
 func scanCalendarEvent(row rowLike) (store.CalendarEvent, error) {
 	var (
@@ -285,11 +311,12 @@ func scanCalendarEvent(row rowLike) (store.CalendarEvent, error) {
 		isRecurring                  int64
 		organizer                    sql.NullString
 		createdUs, updatedUs, modseq int64
+		remoteID                     string
 	)
 	err := row.Scan(&id, &calID, &pid, &uid, &js,
 		&startUs, &endUs, &isRecurring, &rrule,
 		&summary, &organizer, &status,
-		&createdUs, &updatedUs, &modseq)
+		&createdUs, &updatedUs, &modseq, &remoteID)
 	if err != nil {
 		return store.CalendarEvent{}, mapErr(err)
 	}
@@ -308,6 +335,7 @@ func scanCalendarEvent(row rowLike) (store.CalendarEvent, error) {
 		CreatedAt:      fromMicros(createdUs),
 		UpdatedAt:      fromMicros(updatedUs),
 		ModSeq:         store.ModSeq(modseq),
+		RemoteEventID:  remoteID,
 	}
 	if organizer.Valid {
 		e.OrganizerEmail = organizer.String
@@ -327,13 +355,13 @@ func (m *metadata) InsertCalendarEvent(ctx context.Context, e store.CalendarEven
 			INSERT INTO calendar_events (calendar_id, principal_id, uid, jscalendar_json,
 			  start_us, end_us, is_recurring, rrule_json,
 			  summary, organizer_email, status,
-			  created_at_us, updated_at_us, modseq)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+			  created_at_us, updated_at_us, modseq, remote_event_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
 			int64(e.CalendarID), int64(e.PrincipalID), e.UID, e.JSCalendarJSON,
 			usMicros(e.Start.UTC()), usMicros(e.End.UTC()),
 			boolToInt(e.IsRecurring), e.RRuleJSON,
 			e.Summary, organizer, strings.ToLower(e.Status),
-			usMicros(now), usMicros(now))
+			usMicros(now), usMicros(now), e.RemoteEventID)
 		if err != nil {
 			return mapErr(err)
 		}
