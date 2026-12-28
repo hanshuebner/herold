@@ -1,0 +1,170 @@
+package gimport
+
+import (
+	"context"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/hanshuebner/herold/internal/clock"
+	"github.com/hanshuebner/herold/internal/plugin"
+	"github.com/hanshuebner/herold/internal/protojmap/calendars/imip"
+	"github.com/hanshuebner/herold/internal/store"
+)
+
+// Defaults of the Options timings.
+const (
+	// DefaultPollInterval is the pause between two cycles of a grant.
+	DefaultPollInterval = time.Minute
+	// DefaultReconcileInterval is how often the set of active grants is read.
+	DefaultReconcileInterval = 30 * time.Second
+	// DefaultMaxBackoff caps the pause after consecutive failures.
+	DefaultMaxBackoff = 30 * time.Minute
+)
+
+// Calendar is the read side of the calendar plugin;
+// *plugin.CalendarClient implements it.
+type Calendar interface {
+	ListCalendars(ctx context.Context, in plugin.CalendarListCalendarsParams) ([]plugin.CalendarInfo, error)
+	ListChanges(ctx context.Context, in plugin.CalendarListChangesParams) (plugin.CalendarListChangesResult, error)
+}
+
+// Options configures a Supervisor. Store, Tokens and Calendar are required.
+type Options struct {
+	Store    store.Store
+	Tokens   imip.CalendarTokenSource
+	Calendar Calendar
+	// Clock times the waits; defaults to the real clock.
+	Clock  clock.Clock
+	Logger *slog.Logger
+	// Provider is the grant provider; defaults to
+	// store.CalendarProviderGoogle.
+	Provider          string
+	PollInterval      time.Duration
+	ReconcileInterval time.Duration
+	MaxBackoff        time.Duration
+}
+
+// Supervisor runs one import worker per active calendar grant.
+type Supervisor struct {
+	opts Options
+
+	mu sync.Mutex
+	// checked holds, per principal, the CalendarEvent state at the last
+	// duplicate check.
+	checked map[store.PrincipalID]int64
+}
+
+// New returns a Supervisor.
+func New(opts Options) *Supervisor {
+	if opts.Clock == nil {
+		opts.Clock = clock.NewReal()
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	if opts.Provider == "" {
+		opts.Provider = store.CalendarProviderGoogle
+	}
+	if opts.PollInterval <= 0 {
+		opts.PollInterval = DefaultPollInterval
+	}
+	if opts.ReconcileInterval <= 0 {
+		opts.ReconcileInterval = DefaultReconcileInterval
+	}
+	if opts.MaxBackoff <= 0 {
+		opts.MaxBackoff = DefaultMaxBackoff
+	}
+	return &Supervisor{opts: opts, checked: map[store.PrincipalID]int64{}}
+}
+
+type runningWorker struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// Run starts and stops workers as grants appear and disappear, until ctx is
+// cancelled.
+func (s *Supervisor) Run(ctx context.Context) error {
+	workers := map[store.PrincipalID]runningWorker{}
+	defer func() {
+		for _, w := range workers {
+			w.cancel()
+			<-w.done
+		}
+	}()
+	for {
+		grants, err := s.opts.Store.Meta().ListActiveCalendarGrants(ctx, s.opts.Provider)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			s.opts.Logger.WarnContext(ctx, "gimport: list grants", slog.Any("err", err))
+		} else {
+			active := map[store.PrincipalID]bool{}
+			for _, g := range grants {
+				active[g.PrincipalID] = true
+			}
+			for pid, w := range workers {
+				select {
+				case <-w.done:
+					w.cancel()
+					delete(workers, pid)
+					continue
+				default:
+				}
+				if !active[pid] {
+					w.cancel()
+					<-w.done
+					delete(workers, pid)
+				}
+			}
+			for pid := range active {
+				if _, ok := workers[pid]; ok {
+					continue
+				}
+				wctx, cancel := context.WithCancel(ctx)
+				w := runningWorker{cancel: cancel, done: make(chan struct{})}
+				workers[pid] = w
+				go func() {
+					defer close(w.done)
+					s.runWorker(wctx, pid)
+				}()
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.opts.Clock.After(s.opts.ReconcileInterval):
+		}
+	}
+}
+
+// runWorker imports one grant until ctx ends or the grant needs the user.
+// Consecutive failures double the pause up to MaxBackoff.
+func (s *Supervisor) runWorker(ctx context.Context, pid store.PrincipalID) {
+	wait := s.opts.PollInterval
+	for {
+		err := s.SyncOnce(ctx, pid)
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err == nil:
+			wait = s.opts.PollInterval
+		case stopsWorker(err):
+			s.opts.Logger.InfoContext(ctx, "gimport: import stopped, grant needs consent",
+				slog.Uint64("principal_id", uint64(pid)), slog.Any("err", err))
+			return
+		default:
+			wait = min(2*wait, s.opts.MaxBackoff)
+			s.opts.Logger.WarnContext(ctx, "gimport: import failed, backing off",
+				slog.Uint64("principal_id", uint64(pid)),
+				slog.Duration("retry_in", wait), slog.Any("err", err))
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.opts.Clock.After(wait):
+		}
+	}
+}

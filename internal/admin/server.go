@@ -64,6 +64,7 @@ import (
 	"github.com/hanshuebner/herold/internal/protojmap"
 	jmapappaction "github.com/hanshuebner/herold/internal/protojmap/appaction"
 	jmapcalendars "github.com/hanshuebner/herold/internal/protojmap/calendars"
+	"github.com/hanshuebner/herold/internal/protojmap/calendars/gimport"
 	"github.com/hanshuebner/herold/internal/protojmap/calendars/imip"
 	jmapchat "github.com/hanshuebner/herold/internal/protojmap/chat"
 	jmapcoach "github.com/hanshuebner/herold/internal/protojmap/coach"
@@ -1863,6 +1864,25 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 		}
 		return nil
 	})
+
+	// Google Calendar import (issue #594): one worker per active grant
+	// mirrors the account's calendars into read-only Herold calendars.
+	if calendarGrants != nil && calendarClient != nil {
+		calendarImport := gimport.New(gimport.Options{
+			Store:    st,
+			Tokens:   calendarGrants,
+			Calendar: calendarClient,
+			Clock:    clk,
+			Logger:   logger.With("subsystem", "calendar-import"),
+		})
+		g.Go(func() error {
+			if err := calendarImport.Run(gctx); err != nil && !errors.Is(err, context.Canceled) {
+				logger.LogAttrs(context.Background(), slog.LevelWarn, "calendar import exited", slog.String("err", err.Error()))
+				return err
+			}
+			return nil
+		})
+	}
 
 	// metricsShutdown was set (if configured) by the metrics HTTP server
 	// block above, ahead of the ACME initial-provisioning call; drain()
