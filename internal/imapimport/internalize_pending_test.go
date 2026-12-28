@@ -221,8 +221,17 @@ func TestFlaggedMirroredMessageInternalizesOnFirstRead(t *testing.T) {
 				BatchSize:   4,
 			})
 			runCtx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			go w.Run(runCtx)
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				w.Run(runCtx)
+			}()
+			// The worker writes to the store in the test's TempDir, so it has
+			// stopped before the directory is removed.
+			defer func() {
+				cancel()
+				<-stopped
+			}()
 
 			deadline := time.Now().Add(5 * time.Second)
 			for time.Now().Before(deadline) {
