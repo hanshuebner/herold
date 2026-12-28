@@ -144,7 +144,7 @@ export const postgres: Service = {
 };
 
 /** Packages that open the Postgres database. They run one after another, because storepg's tests end all other connections to it. */
-const onPostgres = ["./internal/storepg/...", "./internal/diag/migrate/...", "./test/e2e/..."];
+const onPostgres = ["./internal/storepg/...", "./internal/diag/migrate/...", "./internal/protojmap/calendars", "./test/e2e/..."];
 
 export async function testOnPostgres({ goTest, services }: Context): Promise<void> {
   const { host, port } = services.postgres;
@@ -158,7 +158,7 @@ export async function testOnPostgres({ goTest, services }: Context): Promise<voi
 
 /** The packages that these patterns stand for, without those that testOnPostgres covers. */
 export async function besidePostgres({ $ }: Context, patterns: string[]): Promise<string[]> {
-  return (await packages($`go list ${patterns}`)).filter((p) => !/\/(internal\/storepg|internal\/diag\/migrate|test\/e2e)($|\/)/.test(p));
+  return (await packages($`go list ${patterns}`)).filter((p) => !/\/(internal\/storepg|internal\/diag\/migrate|internal\/protojmap\/calendars(?!\/)|test\/e2e)($|\/)/.test(p));
 }
 
 export async function packages(list: Command): Promise<string[]> {
