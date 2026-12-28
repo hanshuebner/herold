@@ -54,6 +54,10 @@ func (h *calGetHandler) Execute(ctx context.Context, args json.RawMessage) (any,
 		return nil, serverFail(err)
 	}
 	defID := defaultCalendarID(ctx, h.h.store.Meta(), pid)
+	accounts, err := grantAccounts(ctx, h.h.store.Meta(), pid)
+	if err != nil {
+		return nil, serverFail(err)
+	}
 	resp := calGetResponse{
 		AccountID: string(protojmap.AccountIDForPrincipal(pid)),
 		State:     state,
@@ -62,7 +66,7 @@ func (h *calGetHandler) Execute(ctx context.Context, args json.RawMessage) (any,
 	}
 	if req.IDs == nil {
 		for _, c := range all {
-			resp.List = append(resp.List, renderCalendar(c, defID))
+			resp.List = append(resp.List, renderCalendar(c, defID, accounts))
 		}
 		return resp, nil
 	}
@@ -81,7 +85,7 @@ func (h *calGetHandler) Execute(ctx context.Context, args json.RawMessage) (any,
 			resp.NotFound = append(resp.NotFound, raw)
 			continue
 		}
-		resp.List = append(resp.List, renderCalendar(c, defID))
+		resp.List = append(resp.List, renderCalendar(c, defID, accounts))
 	}
 	return resp, nil
 }
@@ -111,9 +115,24 @@ func defaultCalendarID(
 	return c.ID
 }
 
+// grantAccounts maps each provider the principal has connected to the
+// address of the account.
+func grantAccounts(ctx context.Context, meta store.Metadata, pid store.PrincipalID) (map[string]string, error) {
+	grants, err := meta.ListCalendarGrants(ctx, pid)
+	if err != nil {
+		return nil, fmt.Errorf("calendars: list calendar grants: %w", err)
+	}
+	out := make(map[string]string, len(grants))
+	for _, g := range grants {
+		out[g.Provider] = g.AccountEmail
+	}
+	return out, nil
+}
+
 // renderCalendar converts a store.Calendar into wire form, stamping
-// the per-principal default flag and the owner rights mask.
-func renderCalendar(c store.Calendar, defID store.CalendarID) jmapCalendar {
+// the per-principal default flag and the rights mask. accounts names the
+// account of each provider for the source of an imported calendar.
+func renderCalendar(c store.Calendar, defID store.CalendarID, accounts map[string]string) jmapCalendar {
 	isDefault := c.IsDefault
 	if defID != 0 {
 		isDefault = isDefault || c.ID == defID
@@ -129,6 +148,11 @@ func renderCalendar(c store.Calendar, defID store.CalendarID) jmapCalendar {
 	}
 	if c.Import != nil {
 		out.MyRights = rightsForImportedCalendar()
+		out.Source = &jmapCalendarSource{
+			Provider: c.Import.Provider,
+			Account:  accounts[c.Import.Provider],
+			RemoteID: c.Import.RemoteCalendarID,
+		}
 	}
 	if c.Description != "" {
 		s := c.Description
@@ -345,7 +369,7 @@ func (h *calSetHandler) Execute(ctx context.Context, args json.RawMessage) (any,
 		creationRefs[key] = c.ID
 		currentCount++
 		defID := defaultCalendarID(ctx, h.h.store.Meta(), pid)
-		resp.Created[key] = renderCalendar(c, defID)
+		resp.Created[key] = renderCalendar(c, defID, nil)
 	}
 
 	for raw, payload := range req.Update {

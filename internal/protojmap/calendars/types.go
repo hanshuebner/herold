@@ -103,6 +103,16 @@ type jmapCalendar struct {
 	IsVisible    bool        `json:"isVisible"`
 	TimeZone     *string     `json:"timeZone"`
 	MyRights     calMyRights `json:"myRights"`
+	// Source says where an imported calendar comes from; null for the
+	// principal's own calendars. Herold's own property.
+	Source *jmapCalendarSource `json:"source"`
+}
+
+type jmapCalendarSource struct {
+	Provider string `json:"provider"`
+	// Account is the address stored with the calendar grant.
+	Account  string `json:"account"`
+	RemoteID string `json:"remoteId"`
 }
 
 // setError is the JMAP /set per-key error envelope (RFC 8620 §5.3).

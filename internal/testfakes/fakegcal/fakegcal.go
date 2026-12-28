@@ -244,6 +244,14 @@ func (s *Server) Events() []Event {
 // to (Options.UserEmail, defaulted).
 func (s *Server) AccountEmail() string { return s.opts.UserEmail }
 
+// SetAccountEmail makes later consents sign in to another Google account.
+// Call it between requests.
+func (s *Server) SetAccountEmail(email string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.opts.UserEmail = email
+}
+
 // NewAccessToken mints a valid access token (with a backing refresh token)
 // for the AccountEmail account without going through the authorize flow.
 func (s *Server) NewAccessToken() string { return s.NewAccessTokenFor("") }

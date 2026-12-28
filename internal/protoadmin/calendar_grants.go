@@ -564,6 +564,13 @@ func (s *Server) handleCalendarGrantCallback(w http.ResponseWriter, r *http.Requ
 	if scope == "" {
 		scope = consentScope(client.Scope)
 	}
+	previous, previousErr := s.store.Meta().GetCalendarGrant(r.Context(), st.pid, store.CalendarProviderGoogle)
+	if previousErr != nil && !errors.Is(previousErr, store.ErrNotFound) {
+		s.loggerFrom(r.Context()).Error("protoadmin.calendar_grant.read_failed",
+			"activity", observe.ActivityInternal, "principal_id", uint64(st.pid), "err", previousErr)
+		redirect("failed")
+		return
+	}
 	if err := s.store.Meta().UpsertCalendarGrant(r.Context(), store.CalendarGrant{
 		PrincipalID: st.pid, Provider: store.CalendarProviderGoogle,
 		RefreshTokenSealed: sealed, Status: store.CalendarGrantStatusActive, Scope: scope,
@@ -575,8 +582,32 @@ func (s *Server) handleCalendarGrantCallback(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	svc.Forget(st.pid, store.CalendarProviderGoogle)
+	if previousErr == nil && previous.AccountEmail != email {
+		if err := s.announceImportedCalendars(r.Context(), st.pid, store.CalendarProviderGoogle); err != nil {
+			s.loggerFrom(r.Context()).Warn("protoadmin.calendar_grant.announce_failed",
+				"activity", observe.ActivityInternal, "principal_id", uint64(st.pid), "err", err)
+		}
+	}
 	s.appendAudit(r.Context(), "calendar.grant.create", subject, store.OutcomeSuccess, "", nil)
 	redirect("connected")
+}
+
+// announceImportedCalendars records a change of each imported calendar of the
+// grant: the account in its JMAP source property is another one.
+func (s *Server) announceImportedCalendars(ctx context.Context, pid store.PrincipalID, provider string) error {
+	cals, err := s.store.Meta().ListImportedCalendars(ctx, pid, provider)
+	if err != nil {
+		return fmt.Errorf("list imported calendars: %w", err)
+	}
+	for _, c := range cals {
+		if err := s.store.Meta().UpdateCalendar(ctx, c); err != nil {
+			return fmt.Errorf("update calendar: %w", err)
+		}
+		if _, err := s.store.Meta().IncrementJMAPState(ctx, pid, store.JMAPStateKindCalendar); err != nil {
+			return fmt.Errorf("bump calendar state: %w", err)
+		}
+	}
+	return nil
 }
 
 // handleDeleteCalendarGrant revokes the grant at the provider (best effort)

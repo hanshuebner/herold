@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"runtime"
 	"slices"
 	"sort"
@@ -132,31 +133,36 @@ func TestCalendarImport_GoogleEndToEnd(t *testing.T) {
 			"client_id": gcalClientID, "client_secret": gcalSecret,
 			"auth_url": fake.AuthURL(), "token_url": fake.TokenURL(), "revoke_url": fake.RevokeURL(),
 		})
-		var begin struct {
-			RedirectURL string `json:"redirect_url"`
-		}
 		grants := "/api/v1/principals/" + strconv.FormatUint(uint64(pid), 10) + "/calendar-grants"
-		if err := json.Unmarshal(post(grants+"/google/begin", boot.Key, nil), &begin); err != nil {
-			t.Fatalf("begin: %v", err)
+		consent := func() {
+			t.Helper()
+			var begin struct {
+				RedirectURL string `json:"redirect_url"`
+			}
+			if err := json.Unmarshal(post(grants+"/google/begin", boot.Key, nil), &begin); err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			direct := &http.Client{CheckRedirect: noFollow.CheckRedirect, Timeout: 10 * time.Second}
+			authRes, err := direct.Get(begin.RedirectURL)
+			if err != nil {
+				t.Fatalf("authorize: %v", err)
+			}
+			authRes.Body.Close()
+			cb, err := url.Parse(authRes.Header.Get("Location"))
+			if err != nil {
+				t.Fatalf("callback url: %v", err)
+			}
+			cbRes, err := noFollow.Get(abase + cb.RequestURI())
+			if err != nil {
+				t.Fatalf("callback: %v", err)
+			}
+			cbRes.Body.Close()
+			if loc := cbRes.Header.Get("Location"); !strings.Contains(loc, "calendar_grant=connected") {
+				t.Fatalf("callback redirect = %d %q", cbRes.StatusCode, loc)
+			}
+
 		}
-		direct := &http.Client{CheckRedirect: noFollow.CheckRedirect, Timeout: 10 * time.Second}
-		authRes, err := direct.Get(begin.RedirectURL)
-		if err != nil {
-			t.Fatalf("authorize: %v", err)
-		}
-		authRes.Body.Close()
-		cb, err := url.Parse(authRes.Header.Get("Location"))
-		if err != nil {
-			t.Fatalf("callback url: %v", err)
-		}
-		cbRes, err := noFollow.Get(abase + cb.RequestURI())
-		if err != nil {
-			t.Fatalf("callback: %v", err)
-		}
-		cbRes.Body.Close()
-		if loc := cbRes.Header.Get("Location"); !strings.Contains(loc, "calendar_grant=connected") {
-			t.Fatalf("callback redirect = %d %q", cbRes.StatusCode, loc)
-		}
+		consent()
 
 		const jkey = "hk_calendar_import_test"
 		if _, err := st.Meta().InsertAPIKey(ctx, store.APIKey{
@@ -307,6 +313,17 @@ func TestCalendarImport_GoogleEndToEnd(t *testing.T) {
 			}
 		}
 
+		// An imported calendar says where it comes from; an own one does not.
+		source := func(remoteID, account string) map[string]any {
+			return map[string]any{"provider": "google", "account": account, "remoteId": remoteID}
+		}
+		if got := work["source"]; !reflect.DeepEqual(got, source("work@group.test", fake.AccountEmail())) {
+			t.Fatalf("source of Work = %v", got)
+		}
+		if got, ok := cals["Own"]["source"]; !ok || got != nil {
+			t.Fatalf("source of the own calendar = %v, present %v", got, ok)
+		}
+
 		// Changed, moved, deleted; the series is renamed and keeps its
 		// exceptions, and gains one.
 		fake.PutEvent("primary", withID(gTimed("Dentist (changed)", "2026-03-02T09:00:00+01:00", "2026-03-02T10:00:00+01:00"), dentist))
@@ -418,6 +435,27 @@ func TestCalendarImport_GoogleEndToEnd(t *testing.T) {
 		sync()
 		if _, ok := calendarsByName()["Work"]; ok {
 			t.Fatalf("calendar Work still present")
+		}
+
+		// Connecting another account: the source follows the grant, and
+		// Calendar/changes reports the calendar.
+		var before struct {
+			State string `json:"state"`
+		}
+		call("Calendar/get", map[string]any{"ids": []string{}}, &before)
+		first := fake.AccountEmail()
+		fake.SetAccountEmail("other@gmail.example")
+		consent()
+		followed := calendarsByName()[first]
+		if got := followed["source"]; !reflect.DeepEqual(got, source(first, "other@gmail.example")) {
+			t.Fatalf("source after reconnect = %v", got)
+		}
+		var changes struct {
+			Updated []string `json:"updated"`
+		}
+		call("Calendar/changes", map[string]any{"sinceState": before.State}, &changes)
+		if !slices.Contains(changes.Updated, followed["id"].(string)) {
+			t.Fatalf("changes after reconnect = %v", changes.Updated)
 		}
 
 		// Revoked access stops the import and records why.
