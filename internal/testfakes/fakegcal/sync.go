@@ -104,6 +104,14 @@ func (s *Server) DeleteEvent(cal, id string) bool {
 	return s.removeLocked(s.canonical(cal), id)
 }
 
+// PurgeDeleted forgets the removed events, as Google does after a while: later
+// listings no longer report them as cancelled.
+func (s *Server) PurgeDeleted() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clear(s.tombs)
+}
+
 // PutException stores a modified occurrence of the series seriesID. original
 // is the originalStartTime object; body holds the occurrence's members. The
 // instance id is returned. It panics when the series does not exist.

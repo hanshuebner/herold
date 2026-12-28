@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"regexp"
+	"slices"
 
 	"github.com/hanshuebner/herold/internal/plugin"
 	"github.com/hanshuebner/herold/internal/protojmap/calendars/imip"
@@ -105,6 +107,9 @@ func (s *Supervisor) syncGrant(ctx context.Context, pid store.PrincipalID) error
 	if err != nil {
 		return err
 	}
+	if err := s.giveBack(ctx, pid); err != nil {
+		return err
+	}
 	if err := s.syncCalendarList(ctx, pid, token); err != nil {
 		return err
 	}
@@ -119,6 +124,7 @@ func (s *Supervisor) syncGrant(ctx context.Context, pid store.PrincipalID) error
 			if err := s.clear(ctx, c); err != nil {
 				return err
 			}
+			s.forget(c.ID)
 			continue
 		}
 		err := s.syncCalendar(ctx, token, c)
@@ -204,12 +210,16 @@ func (s *Supervisor) syncCalendarList(ctx context.Context, pid store.PrincipalID
 }
 
 // syncCalendar applies the changes of one calendar and stores the new sync
-// token. An expired token restarts with a full read.
+// token. The first read of a calendar by this Supervisor is a full one, as is
+// the read after an expired token.
 func (s *Supervisor) syncCalendar(ctx context.Context, token string, c store.Calendar) error {
 	params := plugin.CalendarListChangesParams{
 		AccessToken: token,
 		CalendarID:  c.Import.RemoteCalendarID,
 		SyncToken:   c.Import.SyncToken,
+	}
+	if !s.wasRead(c.ID) {
+		params.SyncToken = ""
 	}
 	res, err := s.opts.Calendar.ListChanges(ctx, params)
 	if errors.Is(err, plugin.ErrCalendarSyncTokenExpired) {
@@ -219,9 +229,15 @@ func (s *Supervisor) syncCalendar(ctx context.Context, token string, c store.Cal
 	if err != nil {
 		return err
 	}
-	if err := s.apply(ctx, c, res.Events, params.SyncToken == ""); err != nil {
+	full := params.SyncToken == ""
+	if full {
+		// The listing names every duplicate anew.
+		s.forget(c.ID)
+	}
+	if err := s.apply(ctx, c, res.Events, full); err != nil {
 		return err
 	}
+	s.markRead(c.ID)
 	err = s.opts.Store.Meta().UpdateImportedCalendarSync(ctx, c.ID, store.CalendarSyncState{
 		SyncToken:  res.NextSyncToken,
 		LastSyncAt: s.opts.Clock.Now(),
@@ -252,12 +268,20 @@ func (s *Supervisor) apply(ctx context.Context, c store.Calendar, changes []plug
 			note(ch.RecurringEventID)
 		case ch.Status == plugin.CalendarEventStatusCancelled:
 			delete(masters, ch.RemoteEventID)
+			s.unskip(c.ID, ch.RemoteEventID)
 			if err := s.remove(ctx, c, ch.RemoteEventID); err != nil {
 				return err
 			}
 		default:
 			masters[ch.RemoteEventID] = ch
 			note(ch.RemoteEventID)
+		}
+	}
+	if full {
+		// Before any write: a stale row may hold the iCalUID of an event
+		// the listing names under a new id.
+		if err := s.removeStale(ctx, c, masters, exceptions); err != nil {
+			return err
 		}
 	}
 	for _, id := range order {
@@ -269,21 +293,175 @@ func (s *Supervisor) apply(ctx context.Context, c store.Calendar, changes []plug
 			return err
 		}
 	}
-	if !full {
-		return nil
+	return nil
+}
+
+// removeStale removes the stored events a full listing no longer holds.
+func (s *Supervisor) removeStale(ctx context.Context, c store.Calendar,
+	masters map[string]plugin.CalendarChange, exceptions map[string][]plugin.CalendarChange,
+) error {
+	listed := map[string]bool{}
+	for id := range masters {
+		listed[id] = true
+	}
+	for series, exs := range exceptions {
+		if _, ok := masters[series]; ok {
+			continue
+		}
+		for _, ex := range exs {
+			if ex.Status != plugin.CalendarEventStatusCancelled {
+				listed[ex.RemoteEventID] = true
+			}
+		}
 	}
 	stored, err := s.events(ctx, c.ID)
 	if err != nil {
 		return err
 	}
 	for _, ev := range stored {
-		if _, ok := masters[ev.RemoteEventID]; !ok {
+		if !listed[ev.RemoteEventID] {
 			if err := s.delete(ctx, c.PrincipalID, ev.ID); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// applyInstance writes one occurrence of a series that is neither listed nor
+// stored, such as an invitation to a single date, as an event of its own.
+func (s *Supervisor) applyInstance(ctx context.Context, c store.Calendar, ch plugin.CalendarChange) error {
+	if ch.Status == plugin.CalendarEventStatusCancelled {
+		s.unskip(c.ID, ch.RemoteEventID)
+		return s.remove(ctx, c, ch.RemoteEventID)
+	}
+	meta := s.opts.Store.Meta()
+	skip := s.skipper(ctx, c, ch.RemoteEventID)
+	existing, err := meta.GetCalendarEventByRemoteID(ctx, c.ID, ch.RemoteEventID)
+	found := err == nil
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	ev, err := eventBody(ch)
+	if err != nil {
+		return skip(err)
+	}
+	uid := ev.UID
+	origin := duplicateKey{remoteIDs: []string{ch.RemoteEventID, ch.RecurringEventID}, uid: uid}
+	dup, err := s.duplicate(ctx, c.PrincipalID, origin)
+	if err != nil {
+		return err
+	}
+	if dup {
+		s.noteSkipped(c.ID, ch.RemoteEventID, origin)
+		if found {
+			return s.delete(ctx, c.PrincipalID, existing.ID)
+		}
+		return nil
+	}
+	body, err := objectOf(&ev)
+	if err != nil {
+		return skip(err)
+	}
+	members := map[string]string{seriesIDProperty: ch.RecurringEventID}
+	recurrenceID := ""
+	if ch.OriginalStart != nil {
+		at, err := originalInstant(*ch.OriginalStart)
+		if err != nil {
+			return skip(err)
+		}
+		recurrenceID = at.In(ev.Zone()).Format(localDateTime)
+		members["recurrenceId"] = recurrenceID
+		if ev.TimeZone != "" {
+			members["recurrenceIdTimeZone"] = ev.TimeZone
+		}
+	}
+	// Instances of one series share its iCalUID, and a calendar holds a uid
+	// once: the further ones are told apart by their recurrence id.
+	switch {
+	case found:
+		uid = existing.UID
+	default:
+		_, err := meta.GetCalendarEventByUID(ctx, c.ID, uid)
+		if err == nil {
+			uid += "/" + recurrenceID
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	}
+	if uid != ev.UID {
+		members["uid"] = uid
+		members[seriesUIDProperty] = ev.UID
+	}
+	for k, v := range members {
+		if body[k], err = json.Marshal(v); err != nil {
+			return skip(err)
+		}
+	}
+	one, err := newSeries(body)
+	if err != nil {
+		return skip(err)
+	}
+	row, err := one.row()
+	if err != nil {
+		return skip(err)
+	}
+	return s.write(ctx, c, ch.RemoteEventID, row, existing, found)
+}
+
+// dropInstances removes the events standing for single occurrences of the
+// series seriesID.
+func (s *Supervisor) dropInstances(ctx context.Context, c store.Calendar, seriesID string) error {
+	events, err := s.events(ctx, c.ID)
+	if err != nil {
+		return err
+	}
+	for _, ev := range events {
+		if stringMember(ev, seriesIDProperty) == seriesID {
+			if err := s.delete(ctx, c.PrincipalID, ev.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// write inserts or updates the row of a provider event.
+func (s *Supervisor) write(ctx context.Context, c store.Calendar, remoteID string,
+	row, existing store.CalendarEvent, found bool,
+) error {
+	row.PrincipalID = c.PrincipalID
+	row.CalendarID = c.ID
+	row.RemoteEventID = remoteID
+	s.unskip(c.ID, remoteID)
+	meta := s.opts.Store.Meta()
+	var err error
+	if found {
+		if bytes.Equal(existing.JSCalendarJSON, row.JSCalendarJSON) {
+			return nil
+		}
+		row.ID = existing.ID
+		err = meta.UpdateCalendarEvent(ctx, row)
+	} else {
+		_, err = meta.InsertCalendarEvent(ctx, row)
+	}
+	switch {
+	case errors.Is(err, store.ErrConflict):
+		return s.skipper(ctx, c, remoteID)(err)
+	case err != nil:
+		return fmt.Errorf("gimport: write event: %w", err)
+	}
+	return s.bump(ctx, c.PrincipalID)
+}
+
+// skipper logs a change that cannot be written and lets the cycle go on.
+func (s *Supervisor) skipper(ctx context.Context, c store.Calendar, remoteID string) func(error) error {
+	return func(err error) error {
+		s.opts.Logger.WarnContext(ctx, "gimport: event skipped",
+			slog.Uint64("calendar_id", uint64(c.ID)),
+			slog.String("remote_event_id", remoteID), slog.Any("err", err))
+		return nil
+	}
 }
 
 // applyEvent writes one event: its new master body when the listing has one,
@@ -299,14 +477,14 @@ func (s *Supervisor) applyEvent(ctx context.Context, c store.Calendar, remoteID 
 		return err
 	}
 	if master == nil && !found {
+		for _, ex := range exceptions {
+			if err := s.applyInstance(ctx, c, ex); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
-	skip := func(err error) error {
-		s.opts.Logger.WarnContext(ctx, "gimport: event skipped",
-			slog.Uint64("calendar_id", uint64(c.ID)),
-			slog.String("remote_event_id", remoteID), slog.Any("err", err))
-		return nil
-	}
+	skip := s.skipper(ctx, c, remoteID)
 	var old, cur *series
 	if found {
 		body := map[string]json.RawMessage{}
@@ -335,11 +513,20 @@ func (s *Supervisor) applyEvent(ctx context.Context, c store.Calendar, remoteID 
 				return skip(err)
 			}
 		}
-		dup, err := s.duplicate(ctx, c.PrincipalID, remoteID, cur.master.UID)
+		// An incremental listing may bring a series whose single
+		// occurrences are stored; they give way to it.
+		if !found && !full && cur.master.IsRecurring() {
+			if err := s.dropInstances(ctx, c, remoteID); err != nil {
+				return err
+			}
+		}
+		origin := duplicateKey{remoteIDs: []string{remoteID}, uid: cur.master.UID}
+		dup, err := s.duplicate(ctx, c.PrincipalID, origin)
 		if err != nil {
 			return err
 		}
 		if dup {
+			s.noteSkipped(c.ID, remoteID, origin)
 			if found {
 				return s.delete(ctx, c.PrincipalID, existing.ID)
 			}
@@ -357,43 +544,57 @@ func (s *Supervisor) applyEvent(ctx context.Context, c store.Calendar, remoteID 
 	if err != nil {
 		return skip(err)
 	}
-	row.PrincipalID = c.PrincipalID
-	row.CalendarID = c.ID
-	row.RemoteEventID = remoteID
-	if found {
-		if bytes.Equal(existing.JSCalendarJSON, row.JSCalendarJSON) {
-			return nil
-		}
-		row.ID = existing.ID
-		err = meta.UpdateCalendarEvent(ctx, row)
-	} else {
-		_, err = meta.InsertCalendarEvent(ctx, row)
+	return s.write(ctx, c, remoteID, row, existing, found)
+}
+
+// duplicateKey is what an event is recognised by: the provider ids Herold may
+// have written it under, and its iCalUID.
+type duplicateKey struct {
+	remoteIDs []string
+	uid       string
+}
+
+// keyOf reads the duplicateKey of a stored imported event.
+func keyOf(ev store.CalendarEvent) duplicateKey {
+	k := duplicateKey{remoteIDs: []string{ev.RemoteEventID}, uid: ev.UID}
+	if series := stringMember(ev, seriesIDProperty); series != "" {
+		k.remoteIDs = append(k.remoteIDs, series)
 	}
-	switch {
-	case errors.Is(err, store.ErrConflict):
-		return skip(err)
-	case err != nil:
-		return fmt.Errorf("gimport: write event: %w", err)
+	if uid := stringMember(ev, seriesUIDProperty); uid != "" {
+		k.uid = uid
 	}
-	return s.bump(ctx, c.PrincipalID)
+	return k
+}
+
+// stringMember returns the string member name of the event's body, "" when
+// there is none.
+func stringMember(ev store.CalendarEvent, name string) string {
+	var body map[string]json.RawMessage
+	var v string
+	if json.Unmarshal(ev.JSCalendarJSON, &body) != nil || json.Unmarshal(body[name], &v) != nil {
+		return ""
+	}
+	return v
 }
 
 // duplicate reports whether the principal already has the event: Herold wrote
 // it to the provider, or one of the principal's own calendars holds its
 // iCalUID.
-func (s *Supervisor) duplicate(ctx context.Context, pid store.PrincipalID, remoteID, uid string) (bool, error) {
+func (s *Supervisor) duplicate(ctx context.Context, pid store.PrincipalID, k duplicateKey) (bool, error) {
 	meta := s.opts.Store.Meta()
-	_, err := meta.GetCalendarEventLinkByRemoteID(ctx, pid, s.opts.Provider, remoteID)
-	if err == nil {
-		return true, nil
+	for _, id := range k.remoteIDs {
+		_, err := meta.GetCalendarEventLinkByRemoteID(ctx, pid, s.opts.Provider, id)
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return false, err
+		}
 	}
-	if !errors.Is(err, store.ErrNotFound) {
-		return false, err
-	}
-	if uid == "" {
+	if k.uid == "" {
 		return false, nil
 	}
-	rows, err := meta.ListCalendarEvents(ctx, store.CalendarEventFilter{PrincipalID: &pid, UID: &uid})
+	rows, err := meta.ListCalendarEvents(ctx, store.CalendarEventFilter{PrincipalID: &pid, UID: &k.uid})
 	if err != nil {
 		return false, err
 	}
@@ -410,6 +611,82 @@ func (s *Supervisor) duplicate(ctx context.Context, pid store.PrincipalID, remot
 		}
 	}
 	return false, nil
+}
+
+// giveBack looks, after the principal's calendars or events changed, for events
+// left out as duplicates that are no longer duplicates. Their calendar is read
+// in full again in this cycle.
+func (s *Supervisor) giveBack(ctx context.Context, pid store.PrincipalID) error {
+	st, err := s.opts.Store.Meta().GetJMAPStates(ctx, pid)
+	if err != nil {
+		return err
+	}
+	now := [2]int64{st.Calendar, st.CalendarEvent}
+	s.mu.Lock()
+	last, ok := s.givenBack[pid]
+	s.mu.Unlock()
+	if ok && last == now {
+		return nil
+	}
+	cals, err := s.opts.Store.Meta().ListImportedCalendars(ctx, pid, s.opts.Provider)
+	if err != nil {
+		return err
+	}
+	for _, c := range cals {
+		s.mu.Lock()
+		keys := slices.Collect(maps.Values(s.skipped[c.ID]))
+		s.mu.Unlock()
+		for _, k := range keys {
+			dup, err := s.duplicate(ctx, pid, k)
+			if err != nil {
+				return err
+			}
+			if !dup {
+				s.mu.Lock()
+				delete(s.read, c.ID)
+				s.mu.Unlock()
+				break
+			}
+		}
+	}
+	s.mu.Lock()
+	s.givenBack[pid] = now
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *Supervisor) wasRead(id store.CalendarID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.read[id]
+}
+
+func (s *Supervisor) markRead(id store.CalendarID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.read[id] = true
+}
+
+// forget drops the duplicates noted for a calendar.
+func (s *Supervisor) forget(id store.CalendarID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.skipped, id)
+}
+
+func (s *Supervisor) noteSkipped(id store.CalendarID, remoteID string, k duplicateKey) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.skipped[id] == nil {
+		s.skipped[id] = map[string]duplicateKey{}
+	}
+	s.skipped[id][remoteID] = k
+}
+
+func (s *Supervisor) unskip(id store.CalendarID, remoteID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.skipped[id], remoteID)
 }
 
 // dedupe removes imported events the principal has since gained in an own
@@ -436,11 +713,13 @@ func (s *Supervisor) dedupe(ctx context.Context, pid store.PrincipalID) error {
 			return err
 		}
 		for _, ev := range events {
-			dup, err := s.duplicate(ctx, pid, ev.RemoteEventID, ev.UID)
+			key := keyOf(ev)
+			dup, err := s.duplicate(ctx, pid, key)
 			if err != nil {
 				return err
 			}
 			if dup {
+				s.noteSkipped(c.ID, ev.RemoteEventID, key)
 				if err := s.delete(ctx, pid, ev.ID); err != nil {
 					return err
 				}

@@ -53,6 +53,14 @@ type Supervisor struct {
 	// checked holds, per principal, the CalendarEvent state at the last
 	// duplicate check.
 	checked map[store.PrincipalID]int64
+	// givenBack holds, per principal, the Calendar and CalendarEvent states
+	// at the last look for duplicates that have gone.
+	givenBack map[store.PrincipalID][2]int64
+	// read marks the calendars this Supervisor has read in full.
+	read map[store.CalendarID]bool
+	// skipped holds, per calendar and provider event id, the events left out
+	// as duplicates.
+	skipped map[store.CalendarID]map[string]duplicateKey
 }
 
 // New returns a Supervisor.
@@ -75,7 +83,13 @@ func New(opts Options) *Supervisor {
 	if opts.MaxBackoff <= 0 {
 		opts.MaxBackoff = DefaultMaxBackoff
 	}
-	return &Supervisor{opts: opts, checked: map[store.PrincipalID]int64{}}
+	return &Supervisor{
+		opts:      opts,
+		checked:   map[store.PrincipalID]int64{},
+		givenBack: map[store.PrincipalID][2]int64{},
+		read:      map[store.CalendarID]bool{},
+		skipped:   map[store.CalendarID]map[string]duplicateKey{},
+	}
 }
 
 type runningWorker struct {

@@ -19,6 +19,11 @@ const (
 	// the provider's exceptions. An incremental change of the series keeps
 	// those entries; the other entries come from the series' EXDATE lines.
 	exceptionsProperty = "netzhansa.com:exceptions"
+	// seriesIDProperty marks an event standing for a single occurrence with
+	// the provider id of its series; seriesUIDProperty holds the series'
+	// iCalUID when the event's uid is told apart from it.
+	seriesIDProperty  = "netzhansa.com:seriesId"
+	seriesUIDProperty = "netzhansa.com:seriesUid"
 )
 
 // patchProperties are the properties an exception may change on one
