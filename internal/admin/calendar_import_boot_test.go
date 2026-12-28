@@ -1,0 +1,156 @@
+package admin
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hanshuebner/herold/internal/protojmap"
+	"github.com/hanshuebner/herold/internal/store"
+	"github.com/hanshuebner/herold/internal/sysconfig"
+	"github.com/hanshuebner/herold/internal/testfakes/fakegcal"
+)
+
+// TestStartServer_ImportsGoogleCalendar boots the server with the calendar
+// plugin, connects an account against fakegcal and watches the import worker
+// bring its events in (issue #596). The worker starts at the supervisor's next
+// reconcile, so the test takes about half a minute.
+func TestStartServer_ImportsGoogleCalendar(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test: builds a plugin binary")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("plugin supervisor uses POSIX signals")
+	}
+	const clientID, clientSecret = "boot-gcal-client", "boot-gcal-secret"
+	fake := fakegcal.New(t, fakegcal.Options{ClientID: clientID, ClientSecret: clientSecret})
+	fake.PutEvent("primary", map[string]any{
+		"summary": "Dentist",
+		"start":   map[string]any{"dateTime": "2026-03-02T09:00:00+01:00", "timeZone": "Europe/Berlin"},
+		"end":     map[string]any{"dateTime": "2026-03-02T10:00:00+01:00", "timeZone": "Europe/Berlin"},
+	})
+	bin := filepath.Join(t.TempDir(), "herold-calendar-google")
+	if out, err := exec.Command("go", "build", "-o", bin, "github.com/hanshuebner/herold/plugins/herold-calendar-google").CombinedOutput(); err != nil {
+		t.Fatalf("go build plugin: %v\n%s", err, out)
+	}
+
+	t.Setenv("HEROLD_BOOT_GCAL_DATA_KEY", strings.Repeat("07", 32))
+	_, cfg := minimalConfigFixture(t)
+	cfg.Server.Secrets.DataKeyRef = "$HEROLD_BOOT_GCAL_DATA_KEY"
+	cfg.Plugin = append(cfg.Plugin, sysconfig.PluginConfig{
+		Name: "gcal", Path: bin, Type: "calendar", Lifecycle: "long-running",
+		Options: map[string]string{"api_base_url": fake.BaseURL()},
+	})
+	addrs, done, cancel := startTestServerWithConfig(t, cfg)
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			t.Errorf("server did not shut down")
+		}
+	})
+	adminBase := "http://" + addrs["admin"]
+	pid, key, _, _ := bootstrapAndGetAPIKey(t, addrs["admin"])
+
+	client := &http.Client{
+		Timeout:       10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	do := func(method, target string, body any) (*http.Response, []byte) {
+		t.Helper()
+		var r io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			r = bytes.NewReader(b)
+		}
+		req, err := http.NewRequest(method, target, r)
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+key)
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, target, err)
+		}
+		defer res.Body.Close()
+		out, _ := io.ReadAll(res.Body)
+		if res.StatusCode >= 400 {
+			t.Fatalf("%s %s: %d %s", method, target, res.StatusCode, out)
+		}
+		return res, out
+	}
+	do(http.MethodPost, adminBase+"/api/v1/calendar/oauth-clients", map[string]any{
+		"client_id": clientID, "client_secret": clientSecret,
+		"auth_url": fake.AuthURL(), "token_url": fake.TokenURL(), "revoke_url": fake.RevokeURL(),
+	})
+	grants := adminBase + "/api/v1/principals/" + strconv.FormatUint(pid, 10) + "/calendar-grants"
+	var begin struct {
+		RedirectURL string `json:"redirect_url"`
+	}
+	_, out := do(http.MethodPost, grants+"/google/begin", nil)
+	if err := json.Unmarshal(out, &begin); err != nil {
+		t.Fatalf("begin: %v: %s", err, out)
+	}
+	res, _ := do(http.MethodGet, begin.RedirectURL, nil)
+	callback, err := url.Parse(res.Header.Get("Location"))
+	if err != nil {
+		t.Fatalf("callback url: %v", err)
+	}
+	res, _ = do(http.MethodGet, adminBase+callback.RequestURI(), nil)
+	if loc := res.Header.Get("Location"); !strings.Contains(loc, "calendar_grant=connected") {
+		t.Fatalf("callback redirect = %d %q", res.StatusCode, loc)
+	}
+
+	// The events show up in JMAP without any further action.
+	account := protojmap.AccountIDForPrincipal(store.PrincipalID(pid))
+	titles := func() []string {
+		t.Helper()
+		_, out := do(http.MethodPost, "http://"+addrs["public"]+"/jmap", map[string]any{
+			"using": []string{"urn:ietf:params:jmap:core", "urn:ietf:params:jmap:calendars"},
+			"methodCalls": []any{
+				[]any{"CalendarEvent/query", map[string]any{"accountId": account}, "q"},
+				[]any{"CalendarEvent/get", map[string]any{"accountId": account, "#ids": map[string]any{
+					"resultOf": "q", "name": "CalendarEvent/query", "path": "/ids",
+				}}, "g"},
+			},
+		})
+		var env struct {
+			MethodResponses [][]json.RawMessage `json:"methodResponses"`
+		}
+		var got struct {
+			List []struct {
+				Title string `json:"title"`
+			} `json:"list"`
+		}
+		if err := json.Unmarshal(out, &env); err != nil || len(env.MethodResponses) != 2 {
+			t.Fatalf("jmap: %s", out)
+		}
+		if err := json.Unmarshal(env.MethodResponses[1][1], &got); err != nil {
+			t.Fatalf("jmap get: %v: %s", err, out)
+		}
+		var names []string
+		for _, e := range got.List {
+			names = append(names, e.Title)
+		}
+		return names
+	}
+	deadline := time.Now().Add(2 * time.Minute)
+	for !slices.Equal(titles(), []string{"Dentist"}) {
+		if time.Now().After(deadline) {
+			t.Fatalf("events after 2 minutes = %q", titles())
+		}
+		time.Sleep(time.Second)
+	}
+}
