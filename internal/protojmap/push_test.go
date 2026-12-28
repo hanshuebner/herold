@@ -352,3 +352,60 @@ func TestEventSource_InternalizeStatusTransitionPushesInternalizeStatus(t *testi
 		t.Fatalf("transition push must not repeat Email (its state did not change): %v", transitionPush)
 	}
 }
+
+// TestEventSource_CalendarChangesPush asserts that writing a calendar and an
+// event pushes the Calendar and CalendarEvent states (issue #594).
+func TestEventSource_CalendarChangesPush(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+
+	p, err := f.store.Meta().GetPrincipalByID(ctx, f.pid)
+	if err != nil {
+		t.Fatalf("GetPrincipalByID: %v", err)
+	}
+	types := map[string]struct{}{"Calendar": {}, "CalendarEvent": {}}
+	rec := newFlushRecorder()
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- f.srv.RunEventSourceForTest(
+			runCtx, slog.Default(), rec, rec, p, types,
+			false, 60*time.Second, f.store.Meta().ReadChangeFeed,
+		)
+	}()
+	waitForSSEEventCount(t, f.clk, rec, 1, 2*time.Second)
+
+	calID, err := f.store.Meta().InsertCalendar(ctx, store.Calendar{PrincipalID: f.pid, Name: "Work"})
+	if err != nil {
+		t.Fatalf("InsertCalendar: %v", err)
+	}
+	if _, err := f.store.Meta().IncrementJMAPState(ctx, f.pid, store.JMAPStateKindCalendar); err != nil {
+		t.Fatalf("IncrementJMAPState: %v", err)
+	}
+	waitForSSEEventCount(t, f.clk, rec, 2, 2*time.Second)
+
+	if _, err := f.store.Meta().InsertCalendarEvent(ctx, store.CalendarEvent{
+		PrincipalID: f.pid, CalendarID: calID, UID: "push@example.test",
+		JSCalendarJSON: []byte(`{"@type":"Event","uid":"push@example.test"}`),
+	}); err != nil {
+		t.Fatalf("InsertCalendarEvent: %v", err)
+	}
+	if _, err := f.store.Meta().IncrementJMAPState(ctx, f.pid, store.JMAPStateKindCalendarEvent); err != nil {
+		t.Fatalf("IncrementJMAPState: %v", err)
+	}
+	waitForSSEEventCount(t, f.clk, rec, 3, 2*time.Second)
+
+	cancel()
+	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("runEventSource returned: %v", err)
+	}
+	events := parseSSEStateChanges(t, rec.bytes())
+	acct := string(protojmap.AccountIDForPrincipal(f.pid))
+	if got := events[1].Changed[acct]; got["Calendar"] != "1" || len(got) != 1 {
+		t.Fatalf("calendar push = %v", got)
+	}
+	if got := events[2].Changed[acct]; got["CalendarEvent"] != "1" || len(got) != 1 {
+		t.Fatalf("event push = %v", got)
+	}
+}
