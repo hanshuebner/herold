@@ -430,6 +430,20 @@ func TestCalendarImport_GoogleEndToEnd(t *testing.T) {
 		if err != nil || g.Status != store.CalendarGrantStatusNeedsConsent {
 			t.Fatalf("grant after revoke = %+v err=%v", g, err)
 		}
+		req, err := http.NewRequest(http.MethodGet, abase+grants, nil)
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+boot.Key)
+		res, err := aclient.Do(req)
+		if err != nil {
+			t.Fatalf("grant view: %v", err)
+		}
+		view, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if !strings.Contains(string(view), `"status":"needs-consent"`) {
+			t.Fatalf("grant view after revoke: %d %s", res.StatusCode, view)
+		}
 		imported, err := st.Meta().ListImportedCalendars(ctx, pid, store.CalendarProviderGoogle)
 		if err != nil || len(imported) != 1 || imported[0].Import.LastError == "" || imported[0].Import.LastSyncAt.IsZero() {
 			t.Fatalf("imported calendars after revoke = %+v err=%v", imported, err)

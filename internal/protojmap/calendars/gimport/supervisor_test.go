@@ -2,6 +2,7 @@ package gimport_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"sync"
@@ -15,13 +16,18 @@ import (
 	"github.com/hanshuebner/herold/internal/storesqlite"
 )
 
-type tokens struct{}
+type tokens struct{ refused *int }
 
 func (tokens) AccessToken(context.Context, store.PrincipalID, string) (string, error) {
 	return "at", nil
 }
 
-func (tokens) MarkNeedsConsent(context.Context, store.PrincipalID, string) error { return nil }
+func (t tokens) MarkNeedsConsent(context.Context, store.PrincipalID, string) error {
+	if t.refused != nil {
+		*t.refused++
+	}
+	return nil
+}
 
 // scripted answers ListCalendars with the next error of errs, then succeeds.
 type scripted struct {
@@ -52,22 +58,7 @@ func (s *scripted) ListChanges(context.Context, plugin.CalendarListChangesParams
 func TestSupervisor_BacksOffOnTransientFailures(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	st, err := storesqlite.Open(ctx, t.TempDir()+"/db.sqlite", nil, clk)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	p, err := st.Meta().InsertPrincipal(ctx, store.Principal{Kind: store.PrincipalKindUser, CanonicalEmail: "a@example.test"})
-	if err != nil {
-		t.Fatalf("InsertPrincipal: %v", err)
-	}
-	if err := st.Meta().UpsertCalendarGrant(ctx, store.CalendarGrant{
-		PrincipalID: p.ID, Provider: store.CalendarProviderGoogle,
-		Status: store.CalendarGrantStatusActive, RefreshTokenSealed: []byte("x"),
-	}); err != nil {
-		t.Fatalf("UpsertCalendarGrant: %v", err)
-	}
+	st, clk, _ := newGrant(t, ctx)
 	transient := &plugin.CalendarError{Kind: plugin.CalendarKindTransient, Message: "rate limit"}
 	cal := &scripted{errs: []error{transient, transient}, calls: make(chan struct{}, 16)}
 	sup := gimport.New(gimport.Options{
@@ -116,5 +107,49 @@ func TestSupervisor_BacksOffOnTransientFailures(t *testing.T) {
 		quiet()
 		clk.Advance(time.Second)
 		called("after " + pause.String())
+	}
+}
+
+// newGrant opens a store holding one principal with an active Google grant.
+func newGrant(t *testing.T, ctx context.Context) (store.Store, *clock.FakeClock, store.PrincipalID) {
+	t.Helper()
+	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	st, err := storesqlite.Open(ctx, t.TempDir()+"/db.sqlite", nil, clk)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	p, err := st.Meta().InsertPrincipal(ctx, store.Principal{Kind: store.PrincipalKindUser, CanonicalEmail: "a@example.test"})
+	if err != nil {
+		t.Fatalf("InsertPrincipal: %v", err)
+	}
+	if err := st.Meta().UpsertCalendarGrant(ctx, store.CalendarGrant{
+		PrincipalID: p.ID, Provider: store.CalendarProviderGoogle,
+		Status: store.CalendarGrantStatusActive, RefreshTokenSealed: []byte("x"),
+	}); err != nil {
+		t.Fatalf("UpsertCalendarGrant: %v", err)
+	}
+	return st, clk, p.ID
+}
+
+// TestSyncOnce_RefusalBeforeFirstImport: a refused calendar list marks the
+// grant needs-consent although no imported calendar exists yet.
+func TestSyncOnce_RefusalBeforeFirstImport(t *testing.T) {
+	ctx := context.Background()
+	st, clk, pid := newGrant(t, ctx)
+	refused := 0
+	cal := &scripted{
+		errs:  []error{&plugin.CalendarError{Kind: plugin.CalendarKindUnauthorized, Message: "401"}},
+		calls: make(chan struct{}, 1),
+	}
+	sup := gimport.New(gimport.Options{
+		Store: st, Tokens: tokens{refused: &refused}, Calendar: cal, Clock: clk,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err := sup.SyncOnce(ctx, pid); !errors.Is(err, plugin.ErrCalendarUnauthorized) {
+		t.Fatalf("SyncOnce = %v", err)
+	}
+	if refused != 1 {
+		t.Fatalf("MarkNeedsConsent calls = %d", refused)
 	}
 }
