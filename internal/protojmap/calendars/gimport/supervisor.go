@@ -29,7 +29,9 @@ type Calendar interface {
 	ListChanges(ctx context.Context, in plugin.CalendarListChangesParams) (plugin.CalendarListChangesResult, error)
 }
 
-// Options configures a Supervisor. Store, Tokens and Calendar are required.
+// Options configures a Supervisor. Store and Tokens are required. A nil
+// Calendar means no calendar plugin is configured, which every cycle records
+// on the grant.
 type Options struct {
 	Store    store.Store
 	Tokens   imip.CalendarTokenSource

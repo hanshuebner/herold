@@ -374,15 +374,16 @@ func (s *Server) handleListCalendarGrants(w http.ResponseWriter, r *http.Request
 	if !requireSelfOrAdmin(w, r, caller, pid) {
 		return
 	}
-	// The list doubles as the Suite's capability probe: it answers 503
-	// calendar_not_configured until the server can run the consent flow and
-	// add events, so the Suite offers the Google target only when it works.
-	if !s.requireCalendarConfigured(w, r) {
-		return
-	}
 	rows, err := s.store.Meta().ListCalendarGrants(r.Context(), pid)
 	if err != nil {
 		s.writeStoreError(w, r, err)
+		return
+	}
+	// Without a grant the list doubles as the Suite's capability probe: it
+	// answers 503 calendar_not_configured until the server can run the
+	// consent flow and add events. A grant is always listed, so its
+	// last_error reaches the user and it can be disconnected.
+	if len(rows) == 0 && !s.requireCalendarConfigured(w, r) {
 		return
 	}
 	out := make([]calendarGrantDTO, 0, len(rows))

@@ -32,21 +32,17 @@ const reconnectMessage = "access to the Google account was refused; connect it a
 // then the changes of every enabled calendar; a disabled one is emptied. The
 // enabled flags are read from the store on every cycle. An error wrapping
 // imip.ErrNoCalendarGrant or plugin.ErrCalendarUnauthorized means the grant
-// needs the user; every other error is worth a retry. The error text is
-// recorded on the imported calendars.
+// needs the user; every other error is worth a retry. A sentence naming the
+// failure is recorded on the imported calendars.
 func (s *Supervisor) SyncOnce(ctx context.Context, pid store.PrincipalID) error {
 	err := s.syncGrant(ctx, pid)
 	if err == nil || ctx.Err() != nil {
 		return err
 	}
-	msg := err.Error()
-	if stopsWorker(err) {
-		msg = reconnectMessage
-	}
 	if errors.Is(err, plugin.ErrCalendarUnauthorized) {
 		s.refused(ctx, pid, err)
 	}
-	s.recordError(ctx, pid, msg)
+	s.recordError(ctx, pid, calendarErrorMessage(err))
 	return err
 }
 
@@ -103,17 +99,18 @@ func (s *Supervisor) recordCalendarError(ctx context.Context, c store.Calendar, 
 }
 
 func (s *Supervisor) syncGrant(ctx context.Context, pid store.PrincipalID) error {
+	if s.opts.Calendar == nil {
+		return s.failGrant(ctx, pid, msgNoConnector, errNoConnector)
+	}
 	token, err := s.opts.Tokens.AccessToken(ctx, pid, s.opts.Provider)
 	if err != nil {
-		s.setGrantError(ctx, pid, tokenErrorMessage(err))
-		return err
+		return s.failGrant(ctx, pid, tokenErrorMessage(err), err)
 	}
 	if err := s.giveBack(ctx, pid); err != nil {
 		return err
 	}
 	if err := s.syncCalendarList(ctx, pid, token); err != nil {
-		s.setGrantError(ctx, pid, listErrorMessage(err))
-		return err
+		return s.failGrant(ctx, pid, listErrorMessage(err), err)
 	}
 	s.setGrantError(ctx, pid, "")
 	cals, err := s.opts.Store.Meta().ListImportedCalendars(ctx, pid, s.opts.Provider)
@@ -137,7 +134,7 @@ func (s *Supervisor) syncGrant(ctx context.Context, pid store.PrincipalID) error
 			// The failure is this calendar's own; the others still sync.
 			s.opts.Logger.WarnContext(ctx, "gimport: calendar not readable",
 				slog.Uint64("calendar_id", uint64(c.ID)), slog.Any("err", err))
-			s.recordCalendarError(ctx, c, err.Error())
+			s.recordCalendarError(ctx, c, calendarErrorMessage(err))
 		default:
 			return err
 		}

@@ -1213,15 +1213,18 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 		adminServerOpts.CalendarGrants = protoadmin.CalendarGrantOptions{Service: calendarGrants}
 		if calendarClient != nil {
 			adminServerOpts.CalendarGrants.Plugin = calendarClient
-			calendarImport = gimport.New(gimport.Options{
-				Store:    st,
-				Tokens:   calendarGrants,
-				Calendar: calendarClient,
-				Clock:    clk,
-				Logger:   logger.With("subsystem", "calendar-import"),
-			})
-			adminServerOpts.CalendarGrants.Changed = calendarImport.Nudge
 		}
+		importOpts := gimport.Options{
+			Store:  st,
+			Tokens: calendarGrants,
+			Clock:  clk,
+			Logger: logger.With("subsystem", "calendar-import"),
+		}
+		if calendarClient != nil {
+			importOpts.Calendar = calendarClient
+		}
+		calendarImport = gimport.New(importOpts)
+		adminServerOpts.CalendarGrants.Changed = calendarImport.Nudge
 	}
 	adminServer := protoadmin.NewServer(
 		st,
