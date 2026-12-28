@@ -183,6 +183,7 @@ var tableReg = map[string]tableDesc{
 	"calendar_oauth_clients":     {&CalendarOAuthClientRow{}, "provider"},
 	"calendar_grants":            {&CalendarGrantRow{}, "principal_id, provider"},
 	"calendar_event_links":       {&CalendarEventLinkRow{}, "principal_id, provider, ical_uid"},
+	"data_conversions":           {&DataConversionRow{}, "name"},
 }
 
 // colName extracts the SQL column name from a struct field's json tag.

@@ -3783,6 +3783,11 @@ type Metadata interface {
 	// transaction. ErrNotFound when the grant does not exist.
 	DeleteCalendarGrant(ctx context.Context, pid PrincipalID, provider string) error
 
+	// DataConversionDone reports whether the conversion of stored data
+	// called name has completed; MarkDataConversionDone records that it has.
+	DataConversionDone(ctx context.Context, name string) (bool, error)
+	MarkDataConversionDone(ctx context.Context, name string) error
+
 	// UpsertCalendarEventLink inserts or replaces the link keyed by
 	// (l.PrincipalID, l.Provider, l.ICalUID); UpdatedAt is set to now.
 	// Returns ErrNotFound when the principal does not exist.

@@ -255,3 +255,26 @@ func testCalendar_EventLinks(t *testing.T, s store.Store) {
 		t.Fatalf("Delete(gone) = %v", err)
 	}
 }
+
+func testDataConversionRecord(t *testing.T, s store.Store) {
+	ctx := ctxT(t)
+	done := func() bool {
+		t.Helper()
+		got, err := s.Meta().DataConversionDone(ctx, "example")
+		if err != nil {
+			t.Fatalf("DataConversionDone: %v", err)
+		}
+		return got
+	}
+	if done() {
+		t.Fatalf("done before it was recorded")
+	}
+	for range 2 {
+		if err := s.Meta().MarkDataConversionDone(ctx, "example"); err != nil {
+			t.Fatalf("MarkDataConversionDone: %v", err)
+		}
+	}
+	if !done() {
+		t.Fatalf("not done after it was recorded")
+	}
+}

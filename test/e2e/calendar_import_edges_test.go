@@ -8,9 +8,11 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/hanshuebner/herold/internal/clock"
+	"github.com/hanshuebner/herold/internal/protojmap/calendars"
 	"github.com/hanshuebner/herold/internal/protojmap/calendars/gimport"
 	"github.com/hanshuebner/herold/internal/store"
 	"github.com/hanshuebner/herold/internal/testfakes/fakegcal"
@@ -323,5 +325,39 @@ func TestCalendarImport_ExceptionOnRDate(t *testing.T) {
 		e.fake.PutEvent("primary", series)
 		e.sync()
 		check("after renaming the series")
+	})
+}
+
+// TestCalendarImport_UntilConversion: an imported series keeps its local
+// until through the conversion of stored rows and the full read after it,
+// whether an earlier version or this one wrote the row.
+func TestCalendarImport_UntilConversion(t *testing.T) {
+	runImportEnv(t, func(e *importEnv) {
+		e.fake.PutEvent("primary", gTimed("Series", "2026-03-02T09:00:00+01:00", "2026-03-02T10:00:00+01:00",
+			"RRULE:FREQ=DAILY;UNTIL=20260304T080000Z"))
+		const local, utc = `"until":"2026-03-04T09:00:00"`, `"until":"2026-03-04T08:00:00"`
+		convertAndRead := func(when string) {
+			t.Helper()
+			if err := calendars.BackfillRecurrenceUntil(e.ctx, e.st, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+				t.Fatalf("%s: backfill: %v", when, err)
+			}
+			e.worker = gimport.New(e.opts)
+			e.sync()
+			if body := string(e.imported()[0].JSCalendarJSON); !strings.Contains(body, local) {
+				t.Fatalf("%s: %s", when, body)
+			}
+		}
+		e.sync()
+		row := e.imported()[0]
+		if !strings.Contains(string(row.JSCalendarJSON), local) {
+			t.Fatalf("first import: %s", row.JSCalendarJSON)
+		}
+		// The row as the earlier version stored it: UTC clock, no marker.
+		row.JSCalendarJSON = []byte(strings.NewReplacer(local, utc, `"netzhansa.com:untilClock":true,`, ``).
+			Replace(string(row.JSCalendarJSON)))
+		if err := e.st.Meta().UpdateCalendarEvent(e.ctx, row); err != nil {
+			t.Fatalf("UpdateCalendarEvent: %v", err)
+		}
+		convertAndRead("row of the earlier version")
 	})
 }

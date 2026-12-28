@@ -9,17 +9,25 @@ import (
 	"github.com/hanshuebner/herold/internal/store"
 )
 
-// BackfillRecurrenceUntil rewrites the stored invitations whose
+// untilConversion names the conversion of stored until values in the store.
+const untilConversion = "calendar-recurrence-until"
+
+// BackfillRecurrenceUntil rewrites the stored events whose
 // recurrenceRules.until is the clock reading of UTC to the clock of their time
 // zone, so they expand over the same occurrences. A converted event is marked,
-// so running it again changes nothing.
+// which lets an interrupted run resume; a completed run is recorded in the
+// store and later calls read no events.
 func BackfillRecurrenceUntil(ctx context.Context, st store.Store, logger *slog.Logger) error {
+	done, err := st.Meta().DataConversionDone(ctx, untilConversion)
+	if err != nil {
+		return fmt.Errorf("calendars: read conversion record: %w", err)
+	}
+	if done {
+		return nil
+	}
 	h := &handlerSet{store: st}
 	converted := 0
-	err := h.eachEvent(ctx, store.CalendarEventFilter{}, func(ev store.CalendarEvent) error {
-		if !ev.IsRecurring {
-			return nil
-		}
+	err = h.eachEvent(ctx, store.CalendarEventFilter{}, func(ev store.CalendarEvent) error {
 		body, rules, changed, err := jscalendar.RebaseStoredUntil(ev.JSCalendarJSON)
 		if err != nil {
 			logger.WarnContext(ctx, "calendars: stored event unreadable",
@@ -30,11 +38,13 @@ func BackfillRecurrenceUntil(ctx context.Context, st store.Store, logger *slog.L
 			return nil
 		}
 		ev.JSCalendarJSON, ev.RRuleJSON = body, rules
-		if err := st.Meta().UpdateCalendarEvent(ctx, ev); err != nil {
-			return fmt.Errorf("calendars: rewrite until of event %d: %w", ev.ID, err)
-		}
+		// The state is bumped before the row is marked: a run interrupted
+		// in between converts, and bumps, again.
 		if _, err := st.Meta().IncrementJMAPState(ctx, ev.PrincipalID, store.JMAPStateKindCalendarEvent); err != nil {
 			return fmt.Errorf("calendars: bump event state: %w", err)
+		}
+		if err := st.Meta().UpdateCalendarEvent(ctx, ev); err != nil {
+			return fmt.Errorf("calendars: rewrite until of event %d: %w", ev.ID, err)
 		}
 		converted++
 		return nil
@@ -43,5 +53,11 @@ func BackfillRecurrenceUntil(ctx context.Context, st store.Store, logger *slog.L
 		logger.InfoContext(ctx, "calendars: recurrence until converted to the event's clock",
 			slog.Int("events", converted))
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if err := st.Meta().MarkDataConversionDone(ctx, untilConversion); err != nil {
+		return fmt.Errorf("calendars: record conversion: %w", err)
+	}
+	return nil
 }

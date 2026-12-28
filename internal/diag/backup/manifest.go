@@ -1015,7 +1015,12 @@ const CurrentBackupVersion = 1
 //	calendar_grants.last_error (user-facing message of the last import
 //	failure of the grant, empty when none). CalendarGrantRow gains the
 //	one field.
-const CurrentSchemaVersion = 127
+//
+// 128 — 0128_data_conversions.sql (issue #596). Adds data_conversions
+//
+//	(conversions of stored data that have completed), so a restored
+//	bundle does not run them again. New table; DataConversionRow.
+const CurrentSchemaVersion = 128
 
 // Manifest is the metadata block written to <bundle>/manifest.json. It
 // summarises the backup so operators (and the verify subcommand) can
@@ -1277,4 +1282,6 @@ var TableNames = []string{
 	"calendar_oauth_clients",
 	"calendar_grants",
 	"calendar_event_links",
+	// Completed data conversions (issue #596, migration 0128). No FK.
+	"data_conversions",
 }

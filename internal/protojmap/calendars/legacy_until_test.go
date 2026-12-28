@@ -3,6 +3,7 @@ package calendars_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -46,44 +47,127 @@ func TestCalendarEvent_StoredInvitationUntil(t *testing.T) {
 		calID := makeCalendar(t, f, "Default")
 		ctx := context.Background()
 		legacy := insertRow(t, f, calID, "legacy@example.test", legacyInvitation)
-		// A series a client created over JMAP holds local time already, and
-		// so does an invitation stored with the marker.
-		local := strings.NewReplacer("legacy@example.test", "local@example.test",
-			`"organizer":`, `"a2":`).Replace(legacyInvitation)
+		// Every row without the marker was read with until as UTC, whatever
+		// its shape; a marked one already holds local time.
+		plain := strings.NewReplacer("legacy@example.test", "plain@example.test",
+			`"organizer":`, `"a2":`, `"updated":"2026-02-01T10:00:00Z",`, ``,
+			`,"updated":"2026-02-01T10:00:00Z"`, ``).Replace(legacyInvitation)
+		insertRow(t, f, calID, "plain@example.test", plain)
 		marked := strings.NewReplacer("legacy@example.test", "marked@example.test",
 			`"@type":"Event",`, `"@type":"Event","netzhansa.com:untilClock":true,`).Replace(legacyInvitation)
-		kept := map[store.CalendarEventID]string{
-			insertRow(t, f, calID, "local@example.test", local):   local,
-			insertRow(t, f, calID, "marked@example.test", marked): marked,
-		}
-		body := func(id store.CalendarEventID) string {
-			ev, err := f.srv.Store.Meta().GetCalendarEvent(ctx, id)
-			if err != nil {
-				t.Fatalf("GetCalendarEvent: %v", err)
-			}
-			return string(ev.JSCalendarJSON)
-		}
+		kept := insertRow(t, f, calID, "marked@example.test", marked)
 		var once string
 		for run := 1; run <= 2; run++ {
 			if err := calendars.BackfillRecurrenceUntil(ctx, f.srv.Store, slog.Default()); err != nil {
 				t.Fatalf("backfill: %v", err)
 			}
 			if run == 1 {
-				once = body(legacy)
+				once = storedBody(t, f, legacy)
 			}
 		}
-		if got := march(t, f, "legacy@example.test"); got != 3 {
-			t.Errorf("stored invitation: %d occurrences, want 3", got)
-		}
-		if body(legacy) != once || !strings.Contains(once, `"until":"2026-03-04T09:00:00"`) {
-			t.Errorf("after one run %s, after two %s", once, body(legacy))
-		}
-		for id, want := range kept {
-			if body(id) != want {
-				t.Errorf("event %d changed: %s", id, body(id))
+		for _, uid := range []string{"legacy@example.test", "plain@example.test"} {
+			if got := march(t, f, uid); got != 3 {
+				t.Errorf("%s: %d occurrences, want 3", uid, got)
 			}
+		}
+		if got := storedBody(t, f, legacy); got != once || !strings.Contains(once, `"until":"2026-03-04T09:00:00"`) {
+			t.Errorf("after one run %s, after two %s", once, got)
+		}
+		if got := storedBody(t, f, kept); got != marked {
+			t.Errorf("marked event changed: %s", got)
 		}
 	})
+}
+
+func storedBody(t *testing.T, f *fixture, id store.CalendarEventID) string {
+	t.Helper()
+	ev, err := f.srv.Store.Meta().GetCalendarEvent(context.Background(), id)
+	if err != nil {
+		t.Fatalf("GetCalendarEvent: %v", err)
+	}
+	return string(ev.JSCalendarJSON)
+}
+
+// faultyStore fails the n-th IncrementJMAPState once and counts event
+// listings.
+type faultyStore struct {
+	store.Store
+	meta *faultyMeta
+}
+
+func (s faultyStore) Meta() store.Metadata { return s.meta }
+
+type faultyMeta struct {
+	store.Metadata
+	failBump, bumps, listings int
+}
+
+func (m *faultyMeta) IncrementJMAPState(ctx context.Context, pid store.PrincipalID, kind store.JMAPStateKind) (int64, error) {
+	m.bumps++
+	if m.bumps == m.failBump {
+		return 0, errors.New("injected")
+	}
+	return m.Metadata.IncrementJMAPState(ctx, pid, kind)
+}
+
+func (m *faultyMeta) ListCalendarEvents(ctx context.Context, filter store.CalendarEventFilter) ([]store.CalendarEvent, error) {
+	m.listings++
+	return m.Metadata.ListCalendarEvents(ctx, filter)
+}
+
+// A conversion interrupted at a state bump is completed by the next run, which
+// leaves no row without its state change; once complete, later runs do not
+// read the events.
+func TestCalendarEvent_StoredUntilInterrupted(t *testing.T) {
+	for name, failBump := range map[string]int{"first row": 1, "second row": 2} {
+		t.Run(name, func(t *testing.T) {
+			onBackends(t, func(t *testing.T, f *fixture) {
+				ctx := context.Background()
+				calID := makeCalendar(t, f, "Default")
+				var ids []store.CalendarEventID
+				for _, uid := range []string{"one@example.test", "two@example.test"} {
+					ids = append(ids, insertRow(t, f, calID, uid,
+						strings.Replace(legacyInvitation, "legacy@example.test", uid, 1)))
+				}
+				states := func() int64 {
+					st, err := f.srv.Store.Meta().GetJMAPStates(ctx, f.pid)
+					if err != nil {
+						t.Fatalf("GetJMAPStates: %v", err)
+					}
+					return st.CalendarEvent
+				}
+				start := states()
+				st := faultyStore{f.srv.Store, &faultyMeta{Metadata: f.srv.Store.Meta(), failBump: failBump}}
+				if err := calendars.BackfillRecurrenceUntil(ctx, st, slog.Default()); err == nil {
+					t.Fatalf("interrupted run succeeded")
+				}
+				if err := calendars.BackfillRecurrenceUntil(ctx, st, slog.Default()); err != nil {
+					t.Fatalf("rerun: %v", err)
+				}
+				// One bump per converted row.
+				if got := states() - start; got != 2 {
+					t.Errorf("CalendarEvent state advanced by %d, want 2", got)
+				}
+				for _, id := range ids {
+					ev, err := f.srv.Store.Meta().GetCalendarEvent(ctx, id)
+					if err != nil {
+						t.Fatalf("GetCalendarEvent: %v", err)
+					}
+					if !strings.Contains(string(ev.RRuleJSON), "09:00:00") ||
+						!strings.Contains(string(ev.JSCalendarJSON), `"until":"2026-03-04T09:00:00"`) {
+						t.Errorf("event %d: rrule %s body %s", id, ev.RRuleJSON, ev.JSCalendarJSON)
+					}
+				}
+				listed := st.meta.listings
+				if err := calendars.BackfillRecurrenceUntil(ctx, st, slog.Default()); err != nil {
+					t.Fatalf("third run: %v", err)
+				}
+				if st.meta.listings != listed {
+					t.Errorf("a completed conversion listed events again")
+				}
+			})
+		})
+	}
 }
 
 // The Suite sends until as a UTC instant.
@@ -109,6 +193,22 @@ func TestCalendarEvent_Set_UntilAsInstant(t *testing.T) {
 		}
 		if until := out.List[0].Rules[0]["until"]; until != "2026-03-04T09:00:00" {
 			t.Errorf("until = %v", until)
+		}
+	})
+}
+
+// An all-day series with a date as LocalDateTime until, as the Suite sends a
+// date-only UNTIL, includes its last day.
+func TestCalendarEvent_Set_AllDayUntilDate(t *testing.T) {
+	onBackends(t, func(t *testing.T, f *fixture) {
+		calID := makeCalendar(t, f, "Default")
+		makeEvent(t, f, calID, map[string]any{
+			"uid": "allday@example.test", "title": "Fair", "start": "2026-03-02T00:00:00",
+			"duration": "P1D", "showWithoutTime": true,
+			"recurrenceRules": []any{map[string]any{"frequency": "daily", "until": "2026-03-04T00:00:00"}},
+		})
+		if got := march(t, f, "allday@example.test"); got != 3 {
+			t.Errorf("%d occurrences, want 3", got)
 		}
 	})
 }

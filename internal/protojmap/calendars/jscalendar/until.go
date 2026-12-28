@@ -9,7 +9,7 @@ import (
 
 // recurrenceRules.until is a LocalDateTime on the clock of the event's time
 // zone. Two sources deliver an instant in UTC: a client that writes it with a
-// "Z" suffix, and rows stored from iCalendar data as the clock reading of UTC.
+// "Z" suffix, and stored rows of earlier versions, which read it as UTC.
 
 // untilClockProperty marks a body whose until values are clock readings of
 // the event's zone. MarshalJSON writes it with every until, so a stored body
@@ -46,11 +46,10 @@ func placeInstants(raw json.RawMessage, rules []RecurrenceRule, loc *time.Locati
 }
 
 // RebaseStoredUntil converts the until values of a stored body that an
-// earlier version wrote from iCalendar data, where they are the clock reading
-// of UTC, to the clock of the event's zone. Such a body comes from an
-// invitation: it has an organizer participant and the updated stamp of the
-// iCalendar object. rules is the body's new recurrenceRules value; changed is
-// false for every other body, and for a body already converted.
+// earlier version wrote, which read them as UTC, to the clock of the event's
+// zone, so that the series ends at the same instant. rules is the body's new
+// recurrenceRules value; changed is false for a marked body and for one whose
+// until values read the same in both, such as a floating event's.
 func RebaseStoredUntil(body []byte) (out, rules []byte, changed bool, err error) {
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(body, &m); err != nil {
@@ -59,21 +58,8 @@ func RebaseStoredUntil(body []byte) (out, rules []byte, changed bool, err error)
 	if _, done := m[untilClockProperty]; done {
 		return nil, nil, false, nil
 	}
-	var probe struct {
-		TimeZone     string `json:"timeZone"`
-		Updated      string `json:"updated"`
-		Participants map[string]struct {
-			Roles map[string]bool `json:"roles"`
-		} `json:"participants"`
-	}
-	if err := json.Unmarshal(body, &probe); err != nil {
-		return nil, nil, false, fmt.Errorf("jscalendar: stored event: %w", err)
-	}
-	if probe.Updated == "" || !probe.Participants["organizer"].Roles["owner"] || probe.TimeZone == "" {
-		return nil, nil, false, nil
-	}
-	loc, err := time.LoadLocation(probe.TimeZone)
-	if err != nil || loc == time.UTC {
+	loc := (&Event{TimeZone: projectString(m, "timeZone")}).Zone()
+	if loc == time.UTC {
 		return nil, nil, false, nil
 	}
 	for _, name := range []string{"recurrenceRules", "excludedRecurrenceRules"} {
@@ -82,18 +68,20 @@ func RebaseStoredUntil(body []byte) (out, rules []byte, changed bool, err error)
 			continue
 		}
 		for _, rule := range list {
-			var s string
-			if json.Unmarshal(rule["until"], &s) != nil {
+			s := projectString(rule, "until")
+			if s == "" {
 				continue
 			}
-			t, err := time.Parse("2006-01-02T15:04:05", s)
+			t, err := resolveLocalDateTimeString(s, "")
 			if err != nil {
 				continue
 			}
 			rule["until"] = mustMarshal(t.In(loc).Format("2006-01-02T15:04:05"))
 			changed = true
 		}
-		m[name] = mustMarshal(list)
+		if changed {
+			m[name] = mustMarshal(list)
+		}
 	}
 	if !changed {
 		return nil, nil, false, nil

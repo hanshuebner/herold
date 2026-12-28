@@ -844,6 +844,10 @@ func seedFidelityRows(t *testing.T, db *sql.DB) {
 	      VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		1, "google", "uid-1@example.test", "gcal-evt-1", 3, "tentative", int64(5000000))
 
+	// data_conversions (issue #596, migration 0128).
+	exec(`INSERT INTO data_conversions (name, completed_at_us) VALUES (?, ?)`,
+		"calendar-recurrence-until", int64(6000000))
+
 	// sessions — excluded from backup content by default (backup.go writes
 	// an empty JSONL regardless), but the engine must still round-trip it
 	// correctly since TestFidelity_AllTables drives EnumerateRows/Insert

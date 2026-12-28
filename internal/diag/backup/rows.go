@@ -1577,3 +1577,10 @@ type CalendarEventLinkRow struct {
 	ResponseStatus string `json:"response_status"`
 	UpdatedAtUs    int64  `json:"updated_at_us"`
 }
+
+// DataConversionRow mirrors one row of data_conversions (issue #596,
+// migration 0128). PK is name.
+type DataConversionRow struct {
+	Name          string `json:"name"`
+	CompletedAtUs int64  `json:"completed_at_us"`
+}
