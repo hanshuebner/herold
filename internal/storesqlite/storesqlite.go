@@ -104,6 +104,9 @@ func OpenWithOptions(ctx context.Context, path string, logger *slog.Logger, c cl
 		rs = rand.Reader
 	}
 
+	if err := seedForTest(path); err != nil {
+		return nil, err
+	}
 	dsn := buildDSN(path, opts)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
