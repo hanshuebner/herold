@@ -4,7 +4,8 @@
  *
  * The shapes match internal/protojmap/calendars/jscalendar: lower-case
  * participation statuses, `sendTo.imip` addresses, lower-case two-letter
- * weekday codes, and numeric `byMonth` / `until` as an RFC 3339 instant.
+ * weekday codes, numeric `byMonth`, and `until` as a LocalDateTime or an
+ * RFC 3339 instant.
  */
 
 import type { InviteAttendee, InviteRRule, ParsedInvite, Partstat } from './ics';
@@ -61,7 +62,10 @@ function ruleToJs(rule: InviteRRule): Record<string, unknown> {
   };
   if (rule.interval > 1) out.interval = rule.interval;
   if (rule.count) out.count = rule.count;
-  if (rule.until) out.until = rule.until.toISOString().replace(/\.\d{3}Z$/, 'Z');
+  // A date or floating UNTIL goes as that LocalDateTime, a UTC one as an
+  // instant, which the server places on the clock of the event's zone.
+  if (rule.untilLocal) out.until = rule.untilLocal;
+  else if (rule.until) out.until = rule.until.toISOString().replace(/\.\d{3}Z$/, 'Z');
   if (rule.byDay.length) {
     out.byDay = rule.byDay.map((d) => ({
       '@type': 'NDay',

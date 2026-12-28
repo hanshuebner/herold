@@ -35,6 +35,11 @@ export interface InviteRRule {
   count: number | null;
   /** UNTIL as an instant, or null. */
   until: Date | null;
+  /**
+   * The LocalDateTime of an UNTIL that names no instant (a date or a
+   * floating time): it is read on the clock of the series.
+   */
+  untilLocal?: string;
   byDay: { day: string; nth: number }[];
   byMonthDay: number[];
   byMonth: number[];
@@ -364,6 +369,10 @@ export function parseRRule(raw: string): InviteRRule {
           rule.until = p.utc
             ? new Date(Date.UTC(p.y, p.mo - 1, p.d, p.h, p.mi, p.s))
             : new Date(p.y, p.mo - 1, p.d, p.h, p.mi, p.s);
+          if (!p.utc) {
+            const time = p.dateOnly ? '00:00:00' : `${pad(p.h)}:${pad(p.mi)}:${pad(p.s)}`;
+            rule.untilLocal = `${pad(p.y, 4)}-${pad(p.mo)}-${pad(p.d)}T${time}`;
+          }
         }
         break;
       }
