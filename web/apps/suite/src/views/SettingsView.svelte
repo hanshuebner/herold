@@ -29,6 +29,8 @@
   import DiagnosticsForm from './settings/DiagnosticsForm.svelte';
   import SharedFilesForm from './settings/SharedFilesForm.svelte';
   import AccountsSection from './settings/AccountsSection.svelte';
+  import CalendarSettingsSection from './settings/CalendarSettingsSection.svelte';
+  import { hasCalendars } from '../lib/invite/calendar';
   import { Capability } from '../lib/jmap/types';
   import { jmap } from '../lib/jmap/client';
   import { hasFileShares } from '../lib/jmap/file-shares';
@@ -86,6 +88,7 @@
     | 'sessions'
     | 'appearance'
     | 'mail'
+    | 'calendar'
     | 'categories'
     | 'filters'
     | 'tagged-addresses'
@@ -117,6 +120,7 @@
       { id: 'appearance', label: t('settings.appearance') },
       { id: 'mail', label: t('settings.mail') },
     );
+    if (hasCalendars()) result.push({ id: 'calendar', label: t('app.calendar') });
     if (hasCategorise) result.push({ id: 'categories', label: t('settings.categories.heading') });
     if (hasManagedRules) result.push({ id: 'filters', label: t('settings.filters.heading') });
     if (hasTaggedAddresses)
@@ -594,6 +598,10 @@
           {t('settings.mail.composerEnterMode.hint')}
         </p>
       </div>
+
+    {:else if activeSection === 'calendar'}
+      <h2>{t('app.calendar')}</h2>
+      <CalendarSettingsSection />
 
     {:else if activeSection === 'categories'}
       <h2>{t('settings.categories.heading')}</h2>

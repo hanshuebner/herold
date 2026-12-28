@@ -424,7 +424,7 @@
     {/if}
 
     {#if cancelled}
-      {#if onCalendar}
+      {#if onCalendar && !entry?.readOnly}
         <Button
           variant="secondary"
           compact

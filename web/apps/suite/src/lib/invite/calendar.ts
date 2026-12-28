@@ -60,11 +60,27 @@ export async function findEntry(uid: string): Promise<CalendarEntry | null> {
       { accountId, '#ids': q.ref('/ids') },
       [Capability.Calendars],
     );
+    b.call('Calendar/get', { accountId, ids: null }, [Capability.Calendars]);
   });
   strict(responses);
-  const got = resultArgs<{ list?: Record<string, unknown>[] }>(responses[1]);
-  const hit = got.list?.[0];
-  return hit ? entryFromJs(hit) : null;
+  const list = resultArgs<{ list?: Record<string, unknown>[] }>(responses[1]).list ?? [];
+  const imported = new Set(
+    (resultArgs<{ list?: CalendarRow[] }>(responses[2]).list ?? [])
+      .filter((c) => c.source)
+      .map((c) => c.id),
+  );
+  // An entry of the user's own calendar takes the card's writes, so it wins.
+  const own = list.find((e) => !imported.has(String(e.calendarId)));
+  if (own) return entryFromJs(own);
+  return list[0] ? { ...entryFromJs(list[0]), readOnly: true } : null;
+}
+
+interface CalendarRow {
+  id: string;
+  isDefault?: boolean;
+  /** Set on imported calendars. */
+  source?: unknown;
+  myRights?: { mayAddItems?: boolean };
 }
 
 async function defaultCalendarId(accountId: string): Promise<string> {
@@ -72,7 +88,9 @@ async function defaultCalendarId(accountId: string): Promise<string> {
     b.call('Calendar/get', { accountId, ids: null }, [Capability.Calendars]);
   });
   strict(responses);
-  const list = resultArgs<{ list?: { id: string; isDefault?: boolean }[] }>(responses[0]).list ?? [];
+  const list = (resultArgs<{ list?: CalendarRow[] }>(responses[0]).list ?? []).filter(
+    (c) => !c.source && c.myRights?.mayAddItems !== false,
+  );
   const pick = list.find((c) => c.isDefault) ?? list[0];
   if (pick) return pick.id;
   const created = await jmap.batch((b) => {
@@ -138,7 +156,7 @@ export async function recordOwnPartstat(
   partstat: Partstat,
 ): Promise<void> {
   const accountId = calendarAccountId();
-  if (!accountId) return;
+  if (!accountId || entry.readOnly) return;
   const mine = entry.participants.find((p) => selfEmails.has(p.email));
   if (!mine) return;
   const participants = { ...entry.rawParticipants };

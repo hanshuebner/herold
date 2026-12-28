@@ -149,6 +149,8 @@ export interface CalendarEntry {
   /** CalendarEvent id. */
   id: string;
   calendarId: string;
+  /** True for an entry of an imported calendar, which the server keeps as is. */
+  readOnly?: boolean;
   /** JSCalendar status: confirmed | tentative | cancelled. */
   status: string;
   sequence: number;

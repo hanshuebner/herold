@@ -42,6 +42,7 @@
   import ContactsView from './views/ContactsView.svelte';
   import HelpView from './views/HelpView.svelte';
   import SettingsView from './views/SettingsView.svelte';
+  import CalendarView from './views/CalendarView.svelte';
   import NotFoundView from './views/NotFoundView.svelte';
   import ThreadWindowView from './views/ThreadWindowView.svelte';
   import SubAccountMailView from './views/SubAccountMailView.svelte';
@@ -101,8 +102,8 @@
       // advertises the capability (the push type simply never fires when
       // it does not).
       const types = hasCap
-        ? ['Email', 'Mailbox', 'Thread', 'Conversation', 'Message', 'Membership', 'SeenAddress', 'InternalizeStatus', 'EmailBulkJob', 'Contact']
-        : ['Email', 'Mailbox', 'Thread', 'SeenAddress', 'InternalizeStatus', 'EmailBulkJob', 'Contact'];
+        ? ['Email', 'Mailbox', 'Thread', 'Conversation', 'Message', 'Membership', 'SeenAddress', 'InternalizeStatus', 'EmailBulkJob', 'Contact', 'Calendar', 'CalendarEvent']
+        : ['Email', 'Mailbox', 'Thread', 'SeenAddress', 'InternalizeStatus', 'EmailBulkJob', 'Contact', 'Calendar', 'CalendarEvent'];
       sync.start(types);
 
       untrack(() => {
@@ -789,6 +790,8 @@
     <ChatView />
   {:else if router.matches('contacts')}
     <ContactsView />
+  {:else if router.matches('calendar')}
+    <CalendarView />
   {:else if router.matches('settings')}
     <SettingsView />
   {:else if router.matches('help')}

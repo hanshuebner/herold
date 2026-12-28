@@ -24,7 +24,8 @@ interface CalendarGrant {
   connected_at?: string;
 }
 
-function base(): string | null {
+/** REST path of the signed-in principal's calendar grants; null when signed out. */
+export function grantsBase(): string | null {
   const pid = auth.principalId;
   return pid ? `/api/v1/principals/${encodeURIComponent(pid)}/calendar-grants` : null;
 }
@@ -34,7 +35,7 @@ function base(): string | null {
  * any other failure also hides the target so the card stays usable.
  */
 export async function loadGoogleGrantState(): Promise<GoogleGrantState> {
-  const b = base();
+  const b = grantsBase();
   if (!b) return 'unavailable';
   try {
     const grants = await get<CalendarGrant[]>(b);
@@ -65,7 +66,7 @@ export async function rsvpToGoogle(
   partId: string,
   responseStatus: GoogleResponseStatus,
 ): Promise<string> {
-  const b = base();
+  const b = grantsBase();
   if (!b) throw new Error('not signed in');
   try {
     const res = await post<{ remote_event_id?: string }>(`${b}/google/events`, {
@@ -87,7 +88,7 @@ export async function rsvpToGoogle(
  * on the invitation.
  */
 export async function connectGoogle(): Promise<void> {
-  const b = base();
+  const b = grantsBase();
   if (!b) throw new Error('not signed in');
   const l = window.location;
   let res: { redirect_url: string };
