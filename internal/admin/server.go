@@ -281,6 +281,12 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 		return fmt.Errorf("admin: store integrity check failed: %w", err)
 	}
 
+	// Invitations stored with a UTC recurrence until are converted to the
+	// event's clock before anything reads or rewrites them (re #596).
+	if err := jmapcalendars.BackfillRecurrenceUntil(ctx, st, logger.With("subsystem", "jmap-calendars")); err != nil {
+		return fmt.Errorf("admin: convert recurrence until: %w", err)
+	}
+
 	// Resume any sub-account separation sweep left pending or running by
 	// a prior process (issue #227, REQ-SUBACCT-09, REQ-IMAP-IMP-107): a
 	// kill -9 between batches must not strand mail split across the

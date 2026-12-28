@@ -243,9 +243,11 @@ func (e *Event) UnmarshalJSON(b []byte) error {
 	}
 	if v, ok := raw["recurrenceRules"]; ok && len(v) > 0 && string(v) != "null" {
 		_ = json.Unmarshal(v, &e.RecurrenceRules)
+		placeInstants(v, e.RecurrenceRules, e.Zone())
 	}
 	if v, ok := raw["excludedRecurrenceRules"]; ok && len(v) > 0 && string(v) != "null" {
 		_ = json.Unmarshal(v, &e.ExcludedRecurrenceRules)
+		placeInstants(v, e.ExcludedRecurrenceRules, e.Zone())
 	}
 	if v, ok := raw["recurrenceOverrides"]; ok && len(v) > 0 && string(v) != "null" {
 		e.RecurrenceOverrides = parseRecurrenceOverrides(v, e.TimeZone)
@@ -324,6 +326,9 @@ func (e Event) MarshalJSON() ([]byte, error) {
 	}
 	if e.ExcludedRecurrenceRules != nil {
 		out["excludedRecurrenceRules"] = mustMarshal(e.ExcludedRecurrenceRules)
+	}
+	if hasUntil(e.RecurrenceRules, e.ExcludedRecurrenceRules) {
+		out[untilClockProperty] = json.RawMessage("true")
 	}
 	if e.RecurrenceOverrides != nil {
 		out["recurrenceOverrides"] = marshalRecurrenceOverrides(e.RecurrenceOverrides, e.TimeZone)
