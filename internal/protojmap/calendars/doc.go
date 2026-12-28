@@ -39,6 +39,8 @@
 //     "cannotCalculateChanges". Clients re-issue CalendarEvent/query.
 //     This matches the contacts and mail wave's choice and the
 //     binding draft permits it explicitly.
+//   - CalendarEvent/query considers every event of the account. after
+//     and before select by overlap in the request's timeZone (query.go).
 //   - An expanded CalendarEvent/query returns one id per occurrence,
 //     "<event id>_<recurrence id>"; /get and /set resolve it (see
 //     occurrence.go). /changes reports the stored event.

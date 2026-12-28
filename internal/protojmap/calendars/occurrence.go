@@ -221,7 +221,7 @@ func (h *handlerSet) updateOccurrence(
 		value := changes[path]
 		top := pointerSegments(path)[0]
 		switch {
-		case top == "id" || top == "baseEventId" || top == "myRights":
+		case projectedProperties[top]:
 			continue
 		case masterOnly[top] || top == "excluded" || top == "@removed":
 			// A client may echo the value it read.

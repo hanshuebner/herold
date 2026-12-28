@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/hanshuebner/herold/internal/directory"
 	"github.com/hanshuebner/herold/internal/protoadmin"
@@ -15,6 +16,7 @@ import (
 	"github.com/hanshuebner/herold/internal/protojmap/calendars"
 	"github.com/hanshuebner/herold/internal/store"
 	"github.com/hanshuebner/herold/internal/testharness"
+	"github.com/hanshuebner/herold/test/e2e/fixtures"
 )
 
 // fixture wires a harness with a JMAP listener attached to a Server
@@ -32,19 +34,35 @@ type fixture struct {
 
 func setupFixture(t *testing.T) *fixture {
 	t.Helper()
+	return setupFixtureOn(t, nil, "alice@example.test")
+}
+
+// onBackends runs fn against SQLite and, with HEROLD_PG_DSN set, Postgres.
+func onBackends(t *testing.T, fn func(t *testing.T, f *fixture)) {
+	t.Helper()
+	fixtures.Run(t, func(t *testing.T, newStore fixtures.BackendFactory) {
+		// A Postgres database outlives the test, so the address is new.
+		email := fmt.Sprintf("alice-%d@example.test", time.Now().UnixNano())
+		fn(t, setupFixtureOn(t, fixtures.Prepare(t, newStore), email))
+	})
+}
+
+func setupFixtureOn(t *testing.T, st store.Store, email string) *fixture {
+	t.Helper()
 	srv, _ := testharness.Start(t, testharness.Options{
+		Store:     st,
 		Listeners: []testharness.ListenerSpec{{Name: "jmap", Protocol: "jmap"}},
 	})
 
 	ctx := context.Background()
 	p, err := srv.Store.Meta().InsertPrincipal(ctx, store.Principal{
 		Kind:           store.PrincipalKindUser,
-		CanonicalEmail: "alice@example.test",
+		CanonicalEmail: email,
 	})
 	if err != nil {
 		t.Fatalf("InsertPrincipal: %v", err)
 	}
-	plaintext := "hk_test_alice_" + fmt.Sprintf("%d", p.ID)
+	plaintext := "hk_test_" + email
 	hash := protoadmin.HashAPIKey(plaintext)
 	if _, err := srv.Store.Meta().InsertAPIKey(ctx, store.APIKey{
 		PrincipalID: p.ID,

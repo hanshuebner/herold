@@ -21,6 +21,8 @@ type evGetRequest struct {
 	AccountID  jmapID    `json:"accountId"`
 	IDs        *[]jmapID `json:"ids"`
 	Properties *[]string `json:"properties"`
+	// TimeZone places floating events for utcStart and utcEnd.
+	TimeZone *string `json:"timeZone"`
 }
 
 type evGetResponse struct {
@@ -48,6 +50,16 @@ func (h *evGetHandler) Execute(ctx context.Context, args json.RawMessage) (any, 
 	if merr := requireAccount(req.AccountID, pid); merr != nil {
 		return nil, merr
 	}
+	view := eventView{}
+	if view.floating, merr = zoneArgument(req.TimeZone); merr != nil {
+		return nil, merr
+	}
+	if req.Properties != nil {
+		view.properties = map[string]bool{"id": true}
+		for _, p := range *req.Properties {
+			view.properties[p] = true
+		}
+	}
 	state, err := currentCalendarEventState(ctx, h.h.store.Meta(), pid)
 	if err != nil {
 		return nil, serverFail(err)
@@ -59,14 +71,26 @@ func (h *evGetHandler) Execute(ctx context.Context, args json.RawMessage) (any, 
 		NotFound:  []jmapID{},
 	}
 	if req.IDs == nil {
-		rows, err := h.h.store.Meta().ListCalendarEvents(ctx, store.CalendarEventFilter{
-			PrincipalID: &pid,
+		var rows []store.CalendarEvent
+		err := h.h.eachEvent(ctx, store.CalendarEventFilter{PrincipalID: &pid}, func(ev store.CalendarEvent) error {
+			if len(rows) == maxEventsUnnamed {
+				return errTooManyEvents
+			}
+			rows = append(rows, ev)
+			return nil
 		})
+		if errors.Is(err, errTooManyEvents) {
+			return nil, protojmap.NewMethodError("requestTooLarge",
+				fmt.Sprintf("the account has more than %d events; name ids", maxEventsUnnamed))
+		}
 		if err != nil {
 			return nil, serverFail(err)
 		}
 		for _, ev := range rows {
 			rendered, rerr := renderEvent(ev)
+			if rerr == nil {
+				rendered, rerr = view.apply(rendered, ev, time.Time{})
+			}
 			if rerr != nil {
 				return nil, serverFail(rerr)
 			}
@@ -94,6 +118,7 @@ func (h *evGetHandler) Execute(ctx context.Context, args json.RawMessage) (any, 
 		}
 		var rendered json.RawMessage
 		var rerr error
+		var rid time.Time
 		if recurrenceID == "" {
 			rendered, rerr = renderEvent(ev)
 		} else {
@@ -105,7 +130,11 @@ func (h *evGetHandler) Execute(ctx context.Context, args json.RawMessage) (any, 
 				resp.NotFound = append(resp.NotFound, raw)
 				continue
 			}
+			rid = occ.rid
 			rendered, rerr = occ.render(ev)
+		}
+		if rerr == nil {
+			rendered, rerr = view.apply(rendered, ev, rid)
 		}
 		if rerr != nil {
 			return nil, serverFail(rerr)
@@ -453,8 +482,9 @@ func (h *handlerSet) createEvent(
 	// Strip JMAP-projected properties before deriving the JSCalendar
 	// body.
 	delete(probe, "calendarId")
-	delete(probe, "id")
-	delete(probe, "myRights")
+	for name := range projectedProperties {
+		delete(probe, name)
+	}
 
 	body, err := json.Marshal(probe)
 	if err != nil {
@@ -638,7 +668,7 @@ func (h *handlerSet) updateEvent(
 		stored = map[string]json.RawMessage{}
 	}
 	for k, v := range patch {
-		if k == "id" || k == "myRights" {
+		if projectedProperties[k] {
 			continue
 		}
 		if k == "calendarId" {
@@ -754,259 +784,6 @@ func (h *handlerSet) destroyEvent(
 	return nil, nil
 }
 
-// -- CalendarEvent/query ----------------------------------------------
-
-type evFilterCondition struct {
-	CalendarID        *jmapID    `json:"calendarId"`
-	Text              *string    `json:"text"`
-	UID               *string    `json:"uid"`
-	StartAfter        *time.Time `json:"startAfter"`
-	StartBefore       *time.Time `json:"startBefore"`
-	Status            *string    `json:"status"`
-	ExpandRecurrences *bool      `json:"expandRecurrences"`
-}
-
-type evQueryRequest struct {
-	AccountID      jmapID             `json:"accountId"`
-	Filter         *evFilterCondition `json:"filter"`
-	Sort           []comparator       `json:"sort"`
-	Position       int                `json:"position"`
-	Anchor         *jmapID            `json:"anchor"`
-	AnchorOffset   int                `json:"anchorOffset"`
-	Limit          *int               `json:"limit"`
-	CalculateTotal bool               `json:"calculateTotal"`
-	// ExpandRecurrences mirrors the per-filter flag at the top level —
-	// the binding draft accepts it on the top-level args object, and
-	// we honour either form so client implementers don't have to
-	// special-case our shape.
-	ExpandRecurrences bool `json:"expandRecurrences"`
-}
-
-type evQueryResponse struct {
-	AccountID  jmapID   `json:"accountId"`
-	QueryState string   `json:"queryState"`
-	CanCalcCh  bool     `json:"canCalculateChanges"`
-	Position   int      `json:"position"`
-	IDs        []jmapID `json:"ids"`
-	Total      *int     `json:"total,omitempty"`
-	Limit      *int     `json:"limit,omitempty"`
-}
-
-type evQueryHandler struct{ h *handlerSet }
-
-func (h *evQueryHandler) Method() string { return "CalendarEvent/query" }
-
-func (h *evQueryHandler) Execute(ctx context.Context, args json.RawMessage) (any, *protojmap.MethodError) {
-	pid, merr := requirePrincipal(ctx)
-	if merr != nil {
-		return nil, merr
-	}
-	var req evQueryRequest
-	if len(args) > 0 {
-		if err := json.Unmarshal(args, &req); err != nil {
-			return nil, protojmap.NewMethodError("invalidArguments", err.Error())
-		}
-	}
-	if merr := requireAccount(req.AccountID, pid); merr != nil {
-		return nil, merr
-	}
-	state, err := currentCalendarEventState(ctx, h.h.store.Meta(), pid)
-	if err != nil {
-		return nil, serverFail(err)
-	}
-	filter := store.CalendarEventFilter{PrincipalID: &pid}
-	expand := req.ExpandRecurrences
-	var startAfter, startBefore *time.Time
-	if req.Filter != nil {
-		if req.Filter.CalendarID != nil {
-			calID, ok := calendarIDFromJMAP(*req.Filter.CalendarID)
-			if !ok {
-				return nil, protojmap.NewMethodError("invalidArguments", "calendarId is malformed")
-			}
-			filter.CalendarID = &calID
-		}
-		if req.Filter.UID != nil {
-			uid := *req.Filter.UID
-			filter.UID = &uid
-		}
-		if req.Filter.StartAfter != nil {
-			t := *req.Filter.StartAfter
-			startAfter = &t
-		}
-		if req.Filter.StartBefore != nil {
-			t := *req.Filter.StartBefore
-			startBefore = &t
-		}
-		if req.Filter.ExpandRecurrences != nil && *req.Filter.ExpandRecurrences {
-			expand = true
-		}
-		// In an expanded query the status condition applies to each
-		// occurrence, which may override the master's status.
-		if req.Filter.Status != nil && !(expand && startAfter != nil && startBefore != nil) {
-			s := *req.Filter.Status
-			filter.Status = &s
-		}
-	}
-	expand = expand && startAfter != nil && startBefore != nil
-	rows, err := h.h.store.Meta().ListCalendarEvents(ctx, filter)
-	if err != nil {
-		return nil, serverFail(err)
-	}
-	resp := evQueryResponse{
-		AccountID:  string(protojmap.AccountIDForPrincipal(pid)),
-		QueryState: state,
-		IDs:        []jmapID{},
-	}
-
-	var ids []jmapID
-	if expand {
-		// One id per occurrence within the window.
-		ids = h.h.expandMatched(rows, req.Filter, *startAfter, *startBefore, req.Sort)
-	} else {
-		matched := make([]store.CalendarEvent, 0, len(rows))
-		for _, ev := range rows {
-			if !matchEventFilter(ev, req.Filter, startAfter, startBefore) {
-				continue
-			}
-			matched = append(matched, ev)
-		}
-		sortEvents(matched, req.Sort)
-		for _, ev := range matched {
-			ids = append(ids, jmapIDFromEvent(ev.ID))
-		}
-	}
-
-	total := len(ids)
-	if req.CalculateTotal {
-		t := total
-		resp.Total = &t
-	}
-	start := req.Position
-	if start < 0 {
-		start = 0
-	}
-	if start > total {
-		start = total
-	}
-	end := total
-	if req.Limit != nil && *req.Limit >= 0 {
-		l := *req.Limit
-		if start+l < end {
-			end = start + l
-		}
-		resp.Limit = req.Limit
-	}
-	resp.Position = start
-	resp.IDs = append(resp.IDs, ids[start:end]...)
-	return resp, nil
-}
-
-// queryHit is one result of an expanded query: an event or one of its
-// occurrences, with the row it sorts by.
-type queryHit struct {
-	id  jmapID
-	row store.CalendarEvent
-}
-
-// expandMatched returns the ids of the events and occurrences that
-// start within [from, until) and satisfy the text and status conditions.
-// A recurring event yields one occurrence id per instance, capped per
-// master at h.limits.MaxOccurrencesPerExpansion.
-func (h *handlerSet) expandMatched(
-	events []store.CalendarEvent,
-	f *evFilterCondition,
-	from, until time.Time,
-	comps []comparator,
-) []jmapID {
-	limit := h.limits.MaxOccurrencesPerExpansion
-	if limit <= 0 {
-		limit = DefaultMaxOccurrencesPerExpansion
-	}
-	matches := func(summary, status string) bool {
-		if f.Text != nil && *f.Text != "" &&
-			!strings.Contains(strings.ToLower(summary), strings.ToLower(*f.Text)) {
-			return false
-		}
-		return f.Status == nil || strings.EqualFold(status, *f.Status)
-	}
-	inWindow := func(t time.Time) bool { return !t.Before(from) && t.Before(until) }
-	var hits []queryHit
-	addMaster := func(ev store.CalendarEvent) {
-		if matches(ev.Summary, ev.Status) {
-			hits = append(hits, queryHit{id: jmapIDFromEvent(ev.ID), row: ev})
-		}
-	}
-	for _, ev := range events {
-		if !ev.IsRecurring {
-			if inWindow(ev.Start) {
-				addMaster(ev)
-			}
-			continue
-		}
-		var jev jscalendar.Event
-		if err := jev.UnmarshalJSON(ev.JSCalendarJSON); err != nil {
-			// Bad blob: surface the master once and skip expansion.
-			addMaster(ev)
-			continue
-		}
-		occs, err := jev.Expand(from, until, limit)
-		if err != nil {
-			// A rule the engine cannot evaluate: the master stands for
-			// the series.
-			addMaster(ev)
-			continue
-		}
-		for _, occ := range occs {
-			if !inWindow(occ.Start) {
-				continue
-			}
-			summary, status := ev.Summary, ev.Status
-			if occ.Override {
-				override := jev.RecurrenceOverrides[occ.RecurrenceID]
-				summary = overrideString(override, "title", summary)
-				status = overrideString(override, "status", status)
-			}
-			if !matches(summary, status) {
-				continue
-			}
-			row := ev
-			row.Start = occ.Start
-			hits = append(hits, queryHit{id: occurrenceID(ev.ID, &jev, occ.RecurrenceID), row: row})
-		}
-	}
-	sort.SliceStable(hits, func(i, j int) bool { return lessEvent(hits[i].row, hits[j].row, comps) })
-	ids := make([]jmapID, len(hits))
-	for i, hit := range hits {
-		ids[i] = hit.id
-	}
-	return ids
-}
-
-func matchEventFilter(
-	ev store.CalendarEvent,
-	f *evFilterCondition,
-	startAfter, startBefore *time.Time,
-) bool {
-	if f == nil {
-		return true
-	}
-	if f.Text != nil && *f.Text != "" {
-		if !strings.Contains(strings.ToLower(ev.Summary), strings.ToLower(*f.Text)) {
-			return false
-		}
-	}
-	// Gate the master row on the [startAfter, startBefore) window.
-	// Recurring masters always pass; an expanded query applies the window
-	// per occurrence.
-	if startAfter != nil && ev.Start.Before(*startAfter) && !ev.IsRecurring {
-		return false
-	}
-	if startBefore != nil && !ev.Start.Before(*startBefore) && !ev.IsRecurring {
-		return false
-	}
-	return true
-}
-
 // microsToTime is a small UTC-microsecond -> time.Time projection,
 // used by the JSCalendar bridge so the JMAP layer can populate
 // store.CalendarEvent.Start / End from the typed Event helpers.
@@ -1015,57 +792,6 @@ func microsToTime(us int64) time.Time {
 		return time.Time{}
 	}
 	return time.Unix(us/1_000_000, (us%1_000_000)*1_000).UTC()
-}
-
-func sortEvents(xs []store.CalendarEvent, comps []comparator) {
-	sort.SliceStable(xs, func(i, j int) bool { return lessEvent(xs[i], xs[j], comps) })
-}
-
-// lessEvent orders two rows by the comparators (start when none is
-// given), then by id.
-func lessEvent(a, b store.CalendarEvent, comps []comparator) bool {
-	if len(comps) == 0 {
-		comps = []comparator{{Property: "start"}}
-	}
-	for _, c := range comps {
-		asc := true
-		if c.IsAscending != nil {
-			asc = *c.IsAscending
-		}
-		cmp := compareEvent(a, b, c.Property)
-		if cmp == 0 {
-			continue
-		}
-		if asc {
-			return cmp < 0
-		}
-		return cmp > 0
-	}
-	return a.ID < b.ID
-}
-
-func compareEvent(a, b store.CalendarEvent, property string) int {
-	switch property {
-	case "start":
-		switch {
-		case a.Start.Before(b.Start):
-			return -1
-		case a.Start.After(b.Start):
-			return 1
-		}
-		return 0
-	case "updated":
-		switch {
-		case a.UpdatedAt.Before(b.UpdatedAt):
-			return -1
-		case a.UpdatedAt.After(b.UpdatedAt):
-			return 1
-		}
-		return 0
-	case "uid":
-		return strings.Compare(a.UID, b.UID)
-	}
-	return 0
 }
 
 // -- CalendarEvent/queryChanges ---------------------------------------
