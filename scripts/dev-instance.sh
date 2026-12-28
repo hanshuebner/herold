@@ -55,7 +55,12 @@
 #           FAKEGCAL_URL=http://127.0.0.1:<port>  (fake Google OAuth + Calendar
 #               API, issue #574; GET <url>/_events lists the stored events;
 #               the calendar-google plugin and the Google Calendar OAuth
-#               client row already point at it; HEROLD_DEV_NO_GCAL_CLIENT=1
+#               client row already point at it. The account
+#               user@gmail.example holds two calendars with events, recurring
+#               ones among them: connect from the Suite (consent is
+#               auto-approved) and the import runs at once; a switched
+#               calendar and a disconnect take effect at once too.
+#               HEROLD_DEV_NO_GCAL_CLIENT=1
 #               omits the client row to exercise the unconfigured state)
 #           FAKERELEASES_URL=http://127.0.0.1:<port>/herold/herold/releases
 #               (fake releases API, issue #583; publishes android-v99.0.0
@@ -719,7 +724,7 @@ start_fake_gcal() {
     local report="$dir/fakegcal.report"
     log "starting heroldfakegcal"
     "$bin" --client-id "$FAKEGCAL_CLIENT_ID" --client-secret "$FAKEGCAL_CLIENT_SECRET" \
-        --report-file "$report" >>"$dir/logs/fakegcal.log" 2>&1 &
+        --demo --report-file "$report" >>"$dir/logs/fakegcal.log" 2>&1 &
     FAKEGCAL_PID=$!
     if ! wait_for_file "$report" 10; then
         kill "$FAKEGCAL_PID" 2>/dev/null || true

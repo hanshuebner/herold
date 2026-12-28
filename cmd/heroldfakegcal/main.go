@@ -10,7 +10,10 @@
 //
 // Usage:
 //
-//	heroldfakegcal [--client-id ID --client-secret SECRET] [--user-email E] --report-file PATH
+//	heroldfakegcal [--client-id ID --client-secret SECRET] [--user-email E] [--demo] --report-file PATH
+//
+// --demo seeds the account with two calendars and events, recurring ones
+// among them.
 package main
 
 import (
@@ -20,6 +23,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/hanshuebner/herold/internal/testfakes/fakegcal"
 )
@@ -29,6 +33,7 @@ func main() {
 		clientID     = flag.String("client-id", "", "OAuth client id to enforce (empty accepts any)")
 		clientSecret = flag.String("client-secret", "", "OAuth client secret to enforce")
 		userEmail    = flag.String("user-email", "", "identity the fake consents as")
+		demo         = flag.Bool("demo", false, "seed two calendars with events around today")
 		reportFile   = flag.String("report-file", "", "path to write key=value report (required)")
 	)
 	flag.Parse()
@@ -42,6 +47,9 @@ func main() {
 		log.Fatalf("heroldfakegcal: start: %v", err)
 	}
 	defer s.Close()
+	if *demo {
+		seedDemo(s, time.Now())
+	}
 
 	// Atomic write so wait_for_file never sees a partial report.
 	tmp := *reportFile + ".tmp"
