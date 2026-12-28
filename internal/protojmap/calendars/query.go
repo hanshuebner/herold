@@ -270,6 +270,11 @@ func (h *handlerSet) parseEventQuery(req evQueryRequest) (*eventQuery, *protojma
 		return nil, protojmap.NewMethodError("invalidArguments",
 			"expandRecurrences needs both after and before in the filter")
 	}
+	if lo, hi := q.span(); q.expand && hi.Sub(*lo) > maxExpandedQueryDays*24*time.Hour {
+		e := protojmap.NewMethodError("expandDurationTooLarge", "the span to expand is too long")
+		e.MaxDuration = maxExpandedQueryDuration
+		return nil, e
+	}
 	return q, nil
 }
 

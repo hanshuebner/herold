@@ -291,3 +291,37 @@ func TestCalendarImport_AllDayExceptions(t *testing.T) {
 		check("after renaming the series", "2026-04-13T00:00:00", "2026-04-20T00:00:00")
 	})
 }
+
+// TestCalendarImport_ExceptionOnRDate: an exception on an occurrence an RDATE
+// line adds survives a change of its series.
+func TestCalendarImport_ExceptionOnRDate(t *testing.T) {
+	runImportEnv(t, func(e *importEnv) {
+		series := gTimed("Series", "2026-03-09T09:00:00+01:00", "2026-03-09T10:00:00+01:00",
+			"RRULE:FREQ=WEEKLY;COUNT=2", "RDATE;TZID=Europe/Berlin:20260401T090000")
+		id := e.fake.PutEvent("primary", series)
+		e.fake.PutException("primary", id, gOriginal("2026-04-01T09:00:00+02:00"),
+			gTimed("Extra", "2026-04-01T11:00:00+02:00", "2026-04-01T12:00:00+02:00"))
+		check := func(when string) {
+			t.Helper()
+			var body struct {
+				Overrides map[string]map[string]any `json:"recurrenceOverrides"`
+			}
+			rows := e.imported()
+			if len(rows) != 1 {
+				t.Fatalf("%s: rows = %d", when, len(rows))
+			}
+			if err := json.Unmarshal(rows[0].JSCalendarJSON, &body); err != nil {
+				t.Fatalf("body: %v", err)
+			}
+			if body.Overrides["2026-04-01T09:00:00"]["title"] != "Extra" {
+				t.Fatalf("%s: %s", when, rows[0].JSCalendarJSON)
+			}
+		}
+		e.sync()
+		check("first import")
+		series["id"], series["summary"] = id, "Series renamed"
+		e.fake.PutEvent("primary", series)
+		e.sync()
+		check("after renaming the series")
+	})
+}

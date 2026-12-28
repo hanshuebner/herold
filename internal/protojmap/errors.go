@@ -20,6 +20,9 @@ type MethodError struct {
 	// Properties names the request fields that triggered the error
 	// (used by "invalidArguments"). Optional.
 	Properties []string `json:"properties,omitempty"`
+	// MaxDuration accompanies "expandDurationTooLarge"
+	// (draft-ietf-jmap-calendars).
+	MaxDuration string `json:"maxDuration,omitempty"`
 	// kind is an internal classifier consumed by the dispatch metric
 	// path so an un-indexed-scan refusal increments the
 	// herold_request_unindexed_refused_total counter while the wire

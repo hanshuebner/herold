@@ -3,6 +3,7 @@ package calendars
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 
 	"github.com/hanshuebner/herold/internal/clock"
@@ -17,6 +18,14 @@ import (
 // covers a daily event running for two-and-a-half years inside one
 // /query call without imposing a noticeable memory cost.
 const DefaultMaxOccurrencesPerExpansion = 1000
+
+// maxExpandedQueryDays is the longest span a CalendarEvent/query expands
+// recurrences over, about ten years.
+const maxExpandedQueryDays = 3660
+
+// maxExpandedQueryDuration is maxExpandedQueryDays as the Duration the
+// capability and the expandDurationTooLarge error carry.
+var maxExpandedQueryDuration = fmt.Sprintf("P%dD", maxExpandedQueryDays)
 
 // handlerSet bundles the dependencies the per-method handlers reach
 // for. One instance is constructed by Register and wrapped by each
@@ -42,6 +51,9 @@ type AccountLimits struct {
 	// count a single CalendarEvent/query expansion produces. <= 0
 	// uses DefaultMaxOccurrencesPerExpansion.
 	MaxOccurrencesPerExpansion int `json:"maxOccurrencesPerExpansion"`
+	// MaxExpandedQueryDuration is the longest span a query may expand
+	// recurrences over; the server sets it.
+	MaxExpandedQueryDuration string `json:"maxExpandedQueryDuration"`
 }
 
 // DefaultLimits returns the binding-draft conservative defaults.
@@ -84,6 +96,7 @@ func RegisterWithLimits(
 	if limits.MaxOccurrencesPerExpansion <= 0 {
 		limits.MaxOccurrencesPerExpansion = DefaultMaxOccurrencesPerExpansion
 	}
+	limits.MaxExpandedQueryDuration = maxExpandedQueryDuration
 	h := &handlerSet{store: st, logger: logger, clk: clk, limits: limits}
 
 	register := func(handler protojmap.MethodHandler) {
@@ -145,7 +158,7 @@ func jmapErrorCodeLabel(typ string) string {
 		"stateMismatch", "unsupportedFilter", "unsupportedSort",
 		"unknownMethod", "accountNotFound", "accountNotSupportedByMethod",
 		"accountReadOnly", "anchorNotFound", "cannotCalculateChanges",
-		"requestTooLarge", "willDestroy":
+		"requestTooLarge", "willDestroy", "expandDurationTooLarge":
 		return typ
 	default:
 		return "unknown"

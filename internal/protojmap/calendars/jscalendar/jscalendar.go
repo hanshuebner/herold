@@ -367,11 +367,11 @@ func (e *Event) Status() string {
 	return e.StatusValue
 }
 
-// IsRecurring reports whether the event has any inclusion rule. A
-// rules-free event with overrides only is not "recurring" for
-// expansion purposes — the overrides have nothing to override.
+// IsRecurring reports whether the event is a series: it has a recurrence
+// rule, or recurrenceOverrides that add to or change its start (RFC 8984
+// 4.3.5).
 func (e *Event) IsRecurring() bool {
-	return e != nil && len(e.RecurrenceRules) > 0
+	return e != nil && (len(e.RecurrenceRules) > 0 || len(e.RecurrenceOverrides) > 0)
 }
 
 // OrganizerEmail returns the email of the first participant whose

@@ -27,18 +27,21 @@ type Calendar struct {
 // through Other so the JSCalendar Event produced by ToJSCalendarEvent
 // can preserve them in RawJSON.
 type VEvent struct {
-	UID          string
-	Sequence     int
-	Status       string
-	Summary      string
-	Description  string
-	DTStamp      time.Time
-	DTStart      time.Time
-	DTEnd        time.Time
-	TZID         string
-	Organizer    Attendee
-	Attendees    []Attendee
+	UID         string
+	Sequence    int
+	Status      string
+	Summary     string
+	Description string
+	DTStamp     time.Time
+	DTStart     time.Time
+	DTEnd       time.Time
+	TZID        string
+	Organizer   Attendee
+	Attendees   []Attendee
+	// RRule is the first RRULE line, MoreRRules the further ones.
 	RRule        string
+	MoreRRules   []string
+	RDates       []RDate
 	ExDates      []time.Time
 	Categories   []string
 	Location     string
@@ -172,7 +175,17 @@ func applyVEventProperty(ev *VEvent, name string, params map[string]string, valu
 			}
 		}
 	case "RRULE":
-		ev.RRule = value
+		if ev.RRule == "" {
+			ev.RRule = value
+		} else {
+			ev.MoreRRules = append(ev.MoreRRules, value)
+		}
+	case "RDATE":
+		for _, raw := range strings.Split(value, ",") {
+			if d, ok := parseRDate(strings.TrimSpace(raw), params); ok {
+				ev.RDates = append(ev.RDates, d)
+			}
+		}
 	case "EXDATE":
 		for _, raw := range strings.Split(value, ",") {
 			t := parseICSTime(strings.TrimSpace(raw), params)
@@ -614,10 +627,26 @@ func (v VEvent) ToJSCalendarEvent(method string) (Event, error) {
 		e.Participants = parts
 	}
 	// RRULE -> RecurrenceRule (best-effort).
-	if v.RRule != "" {
-		if rule, err := parseRRuleString(v.RRule); err == nil {
-			e.RecurrenceRules = []RecurrenceRule{rule}
+	for _, line := range append([]string{v.RRule}, v.MoreRRules...) {
+		if line == "" {
+			continue
 		}
+		if rule, err := parseRRuleString(line); err == nil {
+			untilOnClock(&rule, line, e.Zone())
+			e.RecurrenceRules = append(e.RecurrenceRules, rule)
+		}
+	}
+	// RDATE -> added occurrences, keyed by their start; an EXDATE of the
+	// same start excludes it again.
+	for _, d := range v.RDates {
+		if e.RecurrenceOverrides == nil {
+			e.RecurrenceOverrides = map[time.Time]map[string]json.RawMessage{}
+		}
+		patch := map[string]json.RawMessage{}
+		if d.Duration > 0 {
+			patch["duration"] = mustMarshal(Duration{Value: d.Duration})
+		}
+		e.RecurrenceOverrides[d.Start] = patch
 	}
 	// EXDATE -> excluded-occurrence overrides keyed by the original
 	// start. Each entry becomes a {"@removed": true} block.
@@ -667,6 +696,45 @@ func attendeeToParticipant(a Attendee) Participant {
 		p.ParticipationStatus = "needs-action"
 	}
 	return p
+}
+
+// RDate is one value of an RDATE line.
+type RDate struct {
+	Start time.Time
+	// Duration is the length a PERIOD value gives, zero otherwise.
+	Duration time.Duration
+}
+
+// parseRDate parses a DATE, DATE-TIME or PERIOD value of an RDATE line.
+func parseRDate(value string, params map[string]string) (RDate, bool) {
+	start, rest, period := strings.Cut(value, "/")
+	d := RDate{Start: parseICSTime(start, params)}
+	if d.Start.IsZero() {
+		return d, false
+	}
+	if period {
+		if end := parseICSTime(rest, params); !end.IsZero() {
+			d.Duration = end.Sub(d.Start)
+		} else if length, err := parseISO8601Duration(rest); err == nil {
+			d.Duration = length
+		}
+	}
+	return d, true
+}
+
+// untilOnClock turns an UNTIL given in UTC into the clock reading of loc,
+// which is what RecurrenceRule.Until holds.
+func untilOnClock(r *RecurrenceRule, line string, loc *time.Location) {
+	if r.Until == nil {
+		return
+	}
+	for _, part := range strings.Split(strings.ToUpper(line), ";") {
+		key, value, _ := strings.Cut(part, "=")
+		if strings.TrimSpace(key) == "UNTIL" && strings.HasSuffix(strings.TrimSpace(value), "Z") {
+			until := clockReading(r.Until.In(loc), time.UTC)
+			r.Until = &until
+		}
+	}
 }
 
 // parseRRuleString parses the RFC 5545 RRULE value (already stripped

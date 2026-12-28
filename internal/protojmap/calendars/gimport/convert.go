@@ -138,7 +138,9 @@ func (s *series) keep(old *series) error {
 		if err != nil {
 			return fmt.Errorf("gimport: expand series: %w", err)
 		}
-		if produced {
+		// An RDATE line adds its occurrence as an override entry.
+		_, added := s.master.RecurrenceOverrides[rid.UTC()]
+		if produced || added {
 			s.overrides[key] = block
 			s.exceptions[key] = true
 		}

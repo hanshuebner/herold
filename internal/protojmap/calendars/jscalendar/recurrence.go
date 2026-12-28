@@ -15,9 +15,11 @@ import (
 // frequencies, BYSETPOS in master, ...). RawJSON preserves
 // forward-compat fields the same way Event.RawJSON does.
 type RecurrenceRule struct {
-	Frequency     string     `json:"frequency,omitempty"`
-	Interval      int        `json:"interval,omitempty"`
-	Count         *int       `json:"count,omitempty"`
+	Frequency string `json:"frequency,omitempty"`
+	Interval  int    `json:"interval,omitempty"`
+	Count     *int   `json:"count,omitempty"`
+	// Until is a LocalDateTime in the event's time zone, held as that clock
+	// reading in UTC.
 	Until         *time.Time `json:"until,omitempty"`
 	ByMonth       []int      `json:"byMonth,omitempty"`
 	ByMonthDay    []int      `json:"byMonthDay,omitempty"`
@@ -89,9 +91,8 @@ func (r RecurrenceRule) MarshalJSON() ([]byte, error) {
 }
 
 // UnmarshalJSON populates a RecurrenceRule. Unknown keys flow through
-// RawJSON; Until is parsed as a LocalDateTime in the rule's "in zone"
-// (we treat it as UTC here since the recurrence engine resolves
-// everything to UTC at expansion time).
+// RawJSON; Until keeps the clock reading of its LocalDateTime, which
+// expansion places in the event's time zone.
 func (r *RecurrenceRule) UnmarshalJSON(b []byte) error {
 	raw := map[string]json.RawMessage{}
 	if err := json.Unmarshal(b, &raw); err != nil {
@@ -207,10 +208,17 @@ func (e *Event) Expand(from, until time.Time, maxOccurrences int) ([]Occurrence,
 		return nil, nil
 	}
 
-	// We expand each rule independently and merge. RFC 8984 says
-	// multiple rules union (excludedRecurrenceRules subtract); v1
-	// implements the union for inclusion rules. Subtraction is a TODO.
+	// Each rule is expanded on its own and the results are merged; the
+	// excludedRecurrenceRules are subtracted (RFC 8984 4.3.2, 4.3.4). A
+	// series without rules consists of its start and its overrides.
+	excluded, err := e.excludedStarts(from, until)
+	if err != nil {
+		return nil, err
+	}
 	var raw []time.Time
+	if len(e.RecurrenceRules) == 0 && inWindow(e.Start) {
+		raw = append(raw, e.Start)
+	}
 	for _, rule := range e.RecurrenceRules {
 		got, err := expandRule(rule, e.Start.In(e.Zone()), from, until, maxOccurrences*2)
 		if err != nil {
@@ -223,7 +231,7 @@ func (e *Event) Expand(from, until time.Time, maxOccurrences int) ([]Occurrence,
 	seen := map[time.Time]struct{}{}
 	for _, t := range raw {
 		t = t.UTC()
-		if _, ok := seen[t]; ok {
+		if _, ok := seen[t]; ok || excluded[t] {
 			continue
 		}
 		seen[t] = struct{}{}
@@ -292,6 +300,13 @@ func (e *Event) RuleProduces(rid time.Time) (bool, error) {
 	if !e.IsRecurring() || e.Start.IsZero() {
 		return false, nil
 	}
+	excluded, err := e.excludedStarts(rid, rid)
+	if err != nil || excluded[rid.UTC()] {
+		return false, err
+	}
+	if len(e.RecurrenceRules) == 0 {
+		return rid.Equal(e.Start), nil
+	}
 	for _, rule := range e.RecurrenceRules {
 		got, err := expandRule(rule, e.Start.In(e.Zone()), rid, rid, 1)
 		if err != nil {
@@ -302,6 +317,22 @@ func (e *Event) RuleProduces(rid time.Time) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// excludedStarts returns the starts within [from, until] the
+// excludedRecurrenceRules produce.
+func (e *Event) excludedStarts(from, until time.Time) (map[time.Time]bool, error) {
+	out := map[time.Time]bool{}
+	for _, rule := range e.ExcludedRecurrenceRules {
+		got, err := expandRule(rule, e.Start.In(e.Zone()), from, until, maxOverlapCandidates)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range got {
+			out[t.UTC()] = true
+		}
+	}
+	return out, nil
 }
 
 // HasOccurrence reports whether rid identifies an occurrence of the
@@ -352,6 +383,12 @@ func expandRule(rule RecurrenceRule, start, from, until time.Time, capLoose int)
 	if rule.Count != nil && *rule.Count < target {
 		target = *rule.Count
 	}
+	// The last instant an occurrence may start at.
+	var last *time.Time
+	if rule.Until != nil {
+		t := clockReading(*rule.Until, start.Location())
+		last = &t
+	}
 	// Periods are stepped relative to `start`, not the window's `from`,
 	// so the same series produces the same emission set regardless of
 	// query window. We then filter by `from`/`until`.
@@ -367,7 +404,7 @@ func expandRule(rule RecurrenceRule, start, from, until time.Time, capLoose int)
 			if t.Before(start) {
 				continue
 			}
-			if rule.Until != nil && t.After(*rule.Until) {
+			if last != nil && t.After(*last) {
 				return out, nil
 			}
 			// Honour Count against emitted-since-start, even when the
@@ -396,12 +433,19 @@ func expandRule(rule RecurrenceRule, start, from, until time.Time, capLoose int)
 		next = withClock(next, start)
 		// Stop early when we are clearly past the query window so
 		// pathological "until = year 9999, no count" rules terminate.
-		if first := periodStart(next, freq); first.After(until) && (rule.Until == nil || first.After(*rule.Until)) {
+		if first := periodStart(next, freq); first.After(until) && (last == nil || first.After(*last)) {
 			return out, nil
 		}
 		periodAt = next
 	}
 	return out, nil
+}
+
+// clockReading returns the instant at which the clock of loc shows what t
+// shows.
+func clockReading(t time.Time, loc *time.Location) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(),
+		t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), loc)
 }
 
 // withClock returns the day of t at the wall-clock time of clock, in
