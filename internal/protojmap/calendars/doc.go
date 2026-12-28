@@ -39,6 +39,9 @@
 //     "cannotCalculateChanges". Clients re-issue CalendarEvent/query.
 //     This matches the contacts and mail wave's choice and the
 //     binding draft permits it explicitly.
+//   - An expanded CalendarEvent/query returns one id per occurrence,
+//     "<event id>_<recurrence id>"; /get and /set resolve it (see
+//     occurrence.go). /changes reports the stored event.
 //   - Recurrence expansion in CalendarEvent/query is bounded by
 //     Options.MaxOccurrencesPerExpansion (default 1000) so a
 //     pathological RRULE cannot blow up a single request.

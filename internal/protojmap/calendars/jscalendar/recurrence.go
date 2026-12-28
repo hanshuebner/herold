@@ -151,10 +151,14 @@ func (r *RecurrenceRule) UnmarshalJSON(b []byte) error {
 // recurring events, the master itself). The store keeps a denormalised
 // projection of upcoming occurrences for the calendar/query method.
 type Occurrence struct {
-	Start    time.Time
-	End      time.Time
-	EventID  string
-	Override bool
+	// RecurrenceID is the start the recurrence rules give the
+	// occurrence; it identifies the occurrence within its series and
+	// keys its recurrenceOverrides entry. Zero for a non-recurring event.
+	RecurrenceID time.Time
+	Start        time.Time
+	End          time.Time
+	EventID      string
+	Override     bool
 }
 
 // ErrUnsupportedRecurrence is returned by Expand for rule shapes the
@@ -170,14 +174,16 @@ var ErrUnsupportedRecurrence = errors.New("jscalendar: unsupported recurrence sh
 // expansion.
 const defaultMaxOccurrences = 366
 
-// Expand returns the start times of each occurrence within
-// [from, until] inclusive. The master Event must have a non-zero Start
-// and at least one RecurrenceRule (or the master is treated as a
+// Expand returns each occurrence that starts within [from, until]
+// inclusive, ordered by start. The master Event must have a non-zero
+// Start and at least one RecurrenceRule (or the master is treated as a
 // single-shot event and returned only when it falls in range).
 //
-// Honours RecurrenceOverrides: an override block with "@removed":true
-// or "excluded":true is skipped entirely; an override with a "start"
-// shifts the occurrence to that time.
+// Rules are evaluated in the event's time zone, so an occurrence keeps
+// its wall-clock time across a DST change. RecurrenceOverrides are
+// honoured: an excluded occurrence is skipped, an override "start"
+// moves the occurrence (the window applies to the moved start), and a
+// key the rules do not produce adds an occurrence (RFC 8984 4.3.5).
 func (e *Event) Expand(from, until time.Time, maxOccurrences int) ([]Occurrence, error) {
 	if e == nil {
 		return nil, errors.New("jscalendar: expand: nil event")
@@ -188,9 +194,10 @@ func (e *Event) Expand(from, until time.Time, maxOccurrences int) ([]Occurrence,
 	if maxOccurrences <= 0 {
 		maxOccurrences = defaultMaxOccurrences
 	}
+	inWindow := func(t time.Time) bool { return !t.Before(from) && !t.After(until) }
 	if !e.IsRecurring() {
 		// Single-shot path: emit the master if it overlaps the window.
-		if !e.Start.Before(from) && !e.Start.After(until) {
+		if inWindow(e.Start) {
 			return []Occurrence{{
 				Start:   e.Start,
 				End:     e.Start.Add(e.Duration.Value),
@@ -205,58 +212,115 @@ func (e *Event) Expand(from, until time.Time, maxOccurrences int) ([]Occurrence,
 	// implements the union for inclusion rules. Subtraction is a TODO.
 	var raw []time.Time
 	for _, rule := range e.RecurrenceRules {
-		got, err := expandRule(rule, e.Start, from, until, maxOccurrences*2)
+		got, err := expandRule(rule, e.Start.In(e.Zone()), from, until, maxOccurrences*2)
 		if err != nil {
 			return nil, err
 		}
 		raw = append(raw, got...)
 	}
 
-	// Deduplicate via a map keyed by RFC 3339 second-resolution string.
+	out := make([]Occurrence, 0, len(raw))
 	seen := map[time.Time]struct{}{}
-	deduped := raw[:0]
 	for _, t := range raw {
+		t = t.UTC()
 		if _, ok := seen[t]; ok {
 			continue
 		}
 		seen[t] = struct{}{}
-		deduped = append(deduped, t)
-	}
-	sort.Slice(deduped, func(i, j int) bool { return deduped[i].Before(deduped[j]) })
-	if len(deduped) > maxOccurrences {
-		deduped = deduped[:maxOccurrences]
-	}
-
-	out := make([]Occurrence, 0, len(deduped))
-	for _, t := range deduped {
-		// Apply override: removal short-circuits, start-shift updates.
-		if override, ok := e.RecurrenceOverrides[t]; ok {
-			if isRemovalOverride(override) {
-				continue
-			}
-			occ := Occurrence{Start: t, EventID: e.UID, Override: true}
-			if v, ok := override["start"]; ok && len(v) > 0 {
-				if shifted, err := resolveLocalDateTimeString(unquote(v), e.TimeZone); err == nil {
-					occ.Start = shifted
-				}
-			}
-			occ.End = occ.Start.Add(e.Duration.Value)
-			if v, ok := override["duration"]; ok && len(v) > 0 {
-				var d Duration
-				if err := json.Unmarshal(v, &d); err == nil && d.Value != 0 {
-					occ.End = occ.Start.Add(d.Value)
-				}
-			}
-			out = append(out, occ)
+		if _, ok := e.RecurrenceOverrides[t]; ok {
 			continue
 		}
 		out = append(out, Occurrence{
-			Start:   t,
-			End:     t.Add(e.Duration.Value),
-			EventID: e.UID,
+			RecurrenceID: t,
+			Start:        t,
+			End:          t.Add(e.Duration.Value),
+			EventID:      e.UID,
 		})
 	}
+	for rid, override := range e.RecurrenceOverrides {
+		if isRemovalOverride(override) {
+			continue
+		}
+		occ := Occurrence{RecurrenceID: rid, Start: rid, EventID: e.UID, Override: true}
+		tz := e.TimeZone
+		if v, ok := override["timeZone"]; ok {
+			tz = unquote(v)
+		}
+		if v, ok := override["start"]; ok && len(v) > 0 {
+			if shifted, err := resolveLocalDateTimeString(unquote(v), tz); err == nil {
+				occ.Start = shifted
+			}
+		}
+		if !inWindow(occ.Start) {
+			continue
+		}
+		occ.End = occ.Start.Add(e.Duration.Value)
+		if v, ok := override["duration"]; ok && len(v) > 0 {
+			var d Duration
+			if err := json.Unmarshal(v, &d); err == nil && d.Value != 0 {
+				occ.End = occ.Start.Add(d.Value)
+			}
+		}
+		out = append(out, occ)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].Start.Equal(out[j].Start) {
+			return out[i].Start.Before(out[j].Start)
+		}
+		return out[i].RecurrenceID.Before(out[j].RecurrenceID)
+	})
+	if len(out) > maxOccurrences {
+		out = out[:maxOccurrences]
+	}
 	return out, nil
+}
+
+// Zone is the location the event's LocalDateTime values are read in:
+// the IANA zone named by TimeZone, UTC when empty or unknown.
+func (e *Event) Zone() *time.Location {
+	if e.TimeZone != "" {
+		if l, err := time.LoadLocation(e.TimeZone); err == nil {
+			return l
+		}
+	}
+	return time.UTC
+}
+
+// RuleProduces reports whether a recurrence rule of the event produces
+// an occurrence with the recurrence id rid, overrides disregarded.
+func (e *Event) RuleProduces(rid time.Time) (bool, error) {
+	if !e.IsRecurring() || e.Start.IsZero() {
+		return false, nil
+	}
+	for _, rule := range e.RecurrenceRules {
+		got, err := expandRule(rule, e.Start.In(e.Zone()), rid, rid, 1)
+		if err != nil {
+			return false, err
+		}
+		if len(got) > 0 && got[0].Equal(rid) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// HasOccurrence reports whether rid identifies an occurrence of the
+// series: one the rules or an override produce and that no override
+// excludes.
+func (e *Event) HasOccurrence(rid time.Time) (bool, error) {
+	if !e.IsRecurring() {
+		return false, nil
+	}
+	if override, ok := e.RecurrenceOverrides[rid.UTC()]; ok {
+		return !isRemovalOverride(override), nil
+	}
+	return e.RuleProduces(rid)
+}
+
+// ResolveLocalDateTime reads a LocalDateTime in the IANA zone tz (UTC
+// when empty) and returns the instant in UTC.
+func ResolveLocalDateTime(s, tz string) (time.Time, error) {
+	return resolveLocalDateTimeString(s, tz)
 }
 
 // expandRule produces the occurrence set for a single RRULE entry.
@@ -298,6 +362,11 @@ func expandRule(rule RecurrenceRule, start, from, until time.Time, capLoose int)
 		candidates := candidatesForPeriod(rule, periodAt)
 		// Filter by Until and emit.
 		for _, t := range candidates {
+			t = withClock(t, start)
+			// The first period may hold days that precede the series.
+			if t.Before(start) {
+				continue
+			}
 			if rule.Until != nil && t.After(*rule.Until) {
 				return out, nil
 			}
@@ -323,14 +392,38 @@ func expandRule(rule RecurrenceRule, start, from, until time.Time, capLoose int)
 		if err != nil {
 			return out, err
 		}
+		// A period stepped across a DST gap keeps the series' clock.
+		next = withClock(next, start)
 		// Stop early when we are clearly past the query window so
 		// pathological "until = year 9999, no count" rules terminate.
-		if next.After(until) && (rule.Until == nil || next.After(*rule.Until)) {
+		if first := periodStart(next, freq); first.After(until) && (rule.Until == nil || first.After(*rule.Until)) {
 			return out, nil
 		}
 		periodAt = next
 	}
 	return out, nil
+}
+
+// withClock returns the day of t at the wall-clock time of clock, in
+// clock's location.
+func withClock(t, clock time.Time) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(),
+		clock.Hour(), clock.Minute(), clock.Second(), clock.Nanosecond(), clock.Location())
+}
+
+// periodStart is the earliest instant a candidate of the period
+// containing t can have. A weekly period begins at most six days
+// before t, whatever the rule's first day of the week.
+func periodStart(t time.Time, freq string) time.Time {
+	switch freq {
+	case "yearly":
+		return withClock(time.Date(t.Year(), time.January, 1, 0, 0, 0, 0, t.Location()), t)
+	case "monthly":
+		return t.AddDate(0, 0, 1-t.Day())
+	case "weekly":
+		return t.AddDate(0, 0, -6)
+	}
+	return t
 }
 
 // stepPeriod advances by Interval units of the rule's frequency.

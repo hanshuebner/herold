@@ -2,6 +2,7 @@ package jscalendar_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -201,5 +202,46 @@ func TestExpand_NonRecurring(t *testing.T) {
 	}
 	if len(occs) != 1 {
 		t.Fatalf("len(occs) = %d, want 1", len(occs))
+	}
+}
+
+// A series keeps its wall-clock time across DST changes, including
+// after an occurrence that falls into the skipped hour.
+func TestExpand_WallClockAcrossDST(t *testing.T) {
+	var ev jscalendar.Event
+	if err := ev.UnmarshalJSON([]byte(`{"@type":"Event","uid":"u","start":"2026-03-28T02:30:00",
+		"timeZone":"Europe/Berlin","duration":"PT1H",
+		"recurrenceRules":[{"frequency":"daily","count":3}]}`)); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	occs, err := ev.Expand(ev.Start, ev.Start.AddDate(0, 0, 30), 100)
+	if err != nil {
+		t.Fatalf("Expand: %v", err)
+	}
+	var got []string
+	for _, o := range occs {
+		got = append(got, o.Start.In(ev.Zone()).Format("01-02 15:04"))
+	}
+	// 02:30 does not exist on 03-29.
+	want := []string{"03-28 02:30", "03-29 03:30", "03-30 02:30"}
+	if !slices.Equal(got, want) {
+		t.Errorf("starts = %v, want %v", got, want)
+	}
+}
+
+// The window applies to an occurrence's moved start.
+func TestExpand_OverrideMovedIntoWindow(t *testing.T) {
+	var ev jscalendar.Event
+	if err := ev.UnmarshalJSON([]byte(`{"@type":"Event","uid":"u","start":"2026-05-04T09:00:00",
+		"duration":"PT1H","recurrenceRules":[{"frequency":"weekly","count":4}],
+		"recurrenceOverrides":{"2026-05-25T09:00:00":{"start":"2026-05-05T09:00:00"}}}`)); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	occs, err := ev.Expand(ev.Start, ev.Start.AddDate(0, 0, 3), 100)
+	if err != nil {
+		t.Fatalf("Expand: %v", err)
+	}
+	if len(occs) != 2 || occs[1].RecurrenceID.Day() != 25 || occs[1].Start.Day() != 5 {
+		t.Fatalf("occs = %+v", occs)
 	}
 }

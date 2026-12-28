@@ -75,7 +75,7 @@ func (h *evGetHandler) Execute(ctx context.Context, args json.RawMessage) (any, 
 		return resp, nil
 	}
 	for _, raw := range *req.IDs {
-		id, ok := eventIDFromJMAP(raw)
+		id, recurrenceID, ok := splitEventID(raw)
 		if !ok {
 			resp.NotFound = append(resp.NotFound, raw)
 			continue
@@ -92,7 +92,21 @@ func (h *evGetHandler) Execute(ctx context.Context, args json.RawMessage) (any, 
 			resp.NotFound = append(resp.NotFound, raw)
 			continue
 		}
-		rendered, rerr := renderEvent(ev)
+		var rendered json.RawMessage
+		var rerr error
+		if recurrenceID == "" {
+			rendered, rerr = renderEvent(ev)
+		} else {
+			occ, found, oerr := loadOccurrence(ev, recurrenceID)
+			if oerr != nil {
+				return nil, serverFail(oerr)
+			}
+			if !found {
+				resp.NotFound = append(resp.NotFound, raw)
+				continue
+			}
+			rendered, rerr = occ.render(ev)
+		}
 		if rerr != nil {
 			return nil, serverFail(rerr)
 		}
@@ -116,7 +130,13 @@ func renderEvent(ev store.CalendarEvent) (json.RawMessage, error) {
 			out[k] = v
 		}
 	}
-	idBytes, _ := json.Marshal(jmapIDFromEvent(ev.ID))
+	return renderBody(out, ev, jmapIDFromEvent(ev.ID))
+}
+
+// renderBody adds the JMAP-projected properties of row ev to the event
+// body out and serialises it with sorted keys.
+func renderBody(out map[string]json.RawMessage, ev store.CalendarEvent, id jmapID) (json.RawMessage, error) {
+	idBytes, _ := json.Marshal(id)
 	out["id"] = idBytes
 	calBytes, _ := json.Marshal(jmapIDFromCalendar(ev.CalendarID))
 	out["calendarId"] = calBytes
@@ -305,12 +325,18 @@ func (h *evSetHandler) Execute(ctx context.Context, args json.RawMessage) (any, 
 	}
 
 	for raw, payload := range req.Update {
-		id, ok := resolveEventID(raw, creationRefs)
+		id, recurrenceID, ok := resolveEventID(raw, creationRefs)
 		if !ok {
 			resp.NotUpdated[raw] = setError{Type: "notFound"}
 			continue
 		}
-		serr, err := h.h.updateEvent(ctx, pid, id, payload)
+		var serr *setError
+		var err error
+		if recurrenceID == "" {
+			serr, err = h.h.updateEvent(ctx, pid, id, payload)
+		} else {
+			serr, err = h.h.updateOccurrence(ctx, pid, id, recurrenceID, payload)
+		}
 		if err != nil {
 			return nil, serverFail(err)
 		}
@@ -322,12 +348,18 @@ func (h *evSetHandler) Execute(ctx context.Context, args json.RawMessage) (any, 
 	}
 
 	for _, raw := range req.Destroy {
-		id, ok := resolveEventID(raw, creationRefs)
+		id, recurrenceID, ok := resolveEventID(raw, creationRefs)
 		if !ok {
 			resp.NotDestroyed[raw] = setError{Type: "notFound"}
 			continue
 		}
-		serr, err := h.h.destroyEvent(ctx, pid, id)
+		var serr *setError
+		var err error
+		if recurrenceID == "" {
+			serr, err = h.h.destroyEvent(ctx, pid, id)
+		} else {
+			serr, err = h.h.destroyOccurrence(ctx, pid, id, recurrenceID)
+		}
 		if err != nil {
 			return nil, serverFail(err)
 		}
@@ -346,14 +378,16 @@ func (h *evSetHandler) Execute(ctx context.Context, args json.RawMessage) (any, 
 	return resp, nil
 }
 
-func resolveEventID(raw jmapID, creationRefs map[string]store.CalendarEventID) (store.CalendarEventID, bool) {
+// resolveEventID reads an id argument of CalendarEvent/set: a creation
+// reference, an event id, or an occurrence id (recurrenceID non-empty).
+func resolveEventID(raw jmapID, creationRefs map[string]store.CalendarEventID) (store.CalendarEventID, string, bool) {
 	if strings.HasPrefix(raw, "#") {
 		if id, ok := creationRefs[strings.TrimPrefix(raw, "#")]; ok {
-			return id, true
+			return id, "", true
 		}
-		return 0, false
+		return 0, "", false
 	}
-	return eventIDFromJMAP(raw)
+	return splitEventID(raw)
 }
 
 // createEvent validates the JSCalendar body, mints a UID when absent,
@@ -614,6 +648,17 @@ func (h *handlerSet) updateEvent(
 		}
 		stored[k] = v
 	}
+	return h.persistEvent(ctx, pid, ev, stored)
+}
+
+// persistEvent validates the changed body of an existing row, re-derives
+// the denormalised columns, writes the row and advances the state.
+func (h *handlerSet) persistEvent(
+	ctx context.Context,
+	pid store.PrincipalID,
+	ev store.CalendarEvent,
+	stored map[string]json.RawMessage,
+) (*setError, error) {
 	body, err := json.Marshal(stored)
 	if err != nil {
 		return nil, fmt.Errorf("calendars: marshal merged body: %w", err)
@@ -762,65 +807,46 @@ func (h *evQueryHandler) Execute(ctx context.Context, args json.RawMessage) (any
 			t := *req.Filter.StartBefore
 			startBefore = &t
 		}
-		if req.Filter.Status != nil {
-			s := *req.Filter.Status
-			filter.Status = &s
-		}
 		if req.Filter.ExpandRecurrences != nil && *req.Filter.ExpandRecurrences {
 			expand = true
 		}
+		// In an expanded query the status condition applies to each
+		// occurrence, which may override the master's status.
+		if req.Filter.Status != nil && !(expand && startAfter != nil && startBefore != nil) {
+			s := *req.Filter.Status
+			filter.Status = &s
+		}
 	}
+	expand = expand && startAfter != nil && startBefore != nil
 	rows, err := h.h.store.Meta().ListCalendarEvents(ctx, filter)
 	if err != nil {
 		return nil, serverFail(err)
 	}
-	matched := make([]store.CalendarEvent, 0, len(rows))
-	for _, ev := range rows {
-		if !matchEventFilter(ev, req.Filter, startAfter, startBefore, expand) {
-			continue
-		}
-		matched = append(matched, ev)
-	}
-	sortEvents(matched, req.Sort)
-
 	resp := evQueryResponse{
 		AccountID:  string(protojmap.AccountIDForPrincipal(pid)),
 		QueryState: state,
 		IDs:        []jmapID{},
 	}
 
-	// Recurrence expansion: when the client asked to expand and we
-	// have a window, emit one id per occurrence (the master id is
-	// repeated; clients use start/end from the rendered occurrence,
-	// per the binding draft's expanded view).
-	if expand && startAfter != nil && startBefore != nil {
-		ids := h.h.expandMatched(matched, *startAfter, *startBefore)
-		total := len(ids)
-		if req.CalculateTotal {
-			t := total
-			resp.Total = &t
-		}
-		start := req.Position
-		if start < 0 {
-			start = 0
-		}
-		if start > total {
-			start = total
-		}
-		end := total
-		if req.Limit != nil && *req.Limit >= 0 {
-			l := *req.Limit
-			if start+l < end {
-				end = start + l
+	var ids []jmapID
+	if expand {
+		// One id per occurrence within the window.
+		ids = h.h.expandMatched(rows, req.Filter, *startAfter, *startBefore, req.Sort)
+	} else {
+		matched := make([]store.CalendarEvent, 0, len(rows))
+		for _, ev := range rows {
+			if !matchEventFilter(ev, req.Filter, startAfter, startBefore) {
+				continue
 			}
-			resp.Limit = req.Limit
+			matched = append(matched, ev)
 		}
-		resp.Position = start
-		resp.IDs = append(resp.IDs, ids[start:end]...)
-		return resp, nil
+		sortEvents(matched, req.Sort)
+		for _, ev := range matched {
+			ids = append(ids, jmapIDFromEvent(ev.ID))
+		}
 	}
 
-	total := len(matched)
+	total := len(ids)
 	if req.CalculateTotal {
 		t := total
 		resp.Total = &t
@@ -841,53 +867,95 @@ func (h *evQueryHandler) Execute(ctx context.Context, args json.RawMessage) (any
 		resp.Limit = req.Limit
 	}
 	resp.Position = start
-	for _, ev := range matched[start:end] {
-		resp.IDs = append(resp.IDs, jmapIDFromEvent(ev.ID))
-	}
+	resp.IDs = append(resp.IDs, ids[start:end]...)
 	return resp, nil
 }
 
-// expandMatched runs jscalendar.Expand on every recurring matched
-// event within [from, until], capping per-master at
-// h.limits.MaxOccurrencesPerExpansion. Non-recurring rows pass through
-// once; recurring rows produce one id per occurrence (the master id
-// repeated; the client correlates occurrences via the rendered
-// recurrenceId per the binding draft).
-func (h *handlerSet) expandMatched(events []store.CalendarEvent, from, until time.Time) []jmapID {
-	cap := h.limits.MaxOccurrencesPerExpansion
-	if cap <= 0 {
-		cap = DefaultMaxOccurrencesPerExpansion
+// queryHit is one result of an expanded query: an event or one of its
+// occurrences, with the row it sorts by.
+type queryHit struct {
+	id  jmapID
+	row store.CalendarEvent
+}
+
+// expandMatched returns the ids of the events and occurrences that
+// start within [from, until) and satisfy the text and status conditions.
+// A recurring event yields one occurrence id per instance, capped per
+// master at h.limits.MaxOccurrencesPerExpansion.
+func (h *handlerSet) expandMatched(
+	events []store.CalendarEvent,
+	f *evFilterCondition,
+	from, until time.Time,
+	comps []comparator,
+) []jmapID {
+	limit := h.limits.MaxOccurrencesPerExpansion
+	if limit <= 0 {
+		limit = DefaultMaxOccurrencesPerExpansion
 	}
-	out := make([]jmapID, 0, len(events))
+	matches := func(summary, status string) bool {
+		if f.Text != nil && *f.Text != "" &&
+			!strings.Contains(strings.ToLower(summary), strings.ToLower(*f.Text)) {
+			return false
+		}
+		return f.Status == nil || strings.EqualFold(status, *f.Status)
+	}
+	inWindow := func(t time.Time) bool { return !t.Before(from) && t.Before(until) }
+	var hits []queryHit
+	addMaster := func(ev store.CalendarEvent) {
+		if matches(ev.Summary, ev.Status) {
+			hits = append(hits, queryHit{id: jmapIDFromEvent(ev.ID), row: ev})
+		}
+	}
 	for _, ev := range events {
 		if !ev.IsRecurring {
-			out = append(out, jmapIDFromEvent(ev.ID))
+			if inWindow(ev.Start) {
+				addMaster(ev)
+			}
 			continue
 		}
 		var jev jscalendar.Event
 		if err := jev.UnmarshalJSON(ev.JSCalendarJSON); err != nil {
 			// Bad blob: surface the master once and skip expansion.
-			out = append(out, jmapIDFromEvent(ev.ID))
+			addMaster(ev)
 			continue
 		}
-		occs, eerr := jev.Expand(from, until, cap)
-		if eerr != nil || len(occs) == 0 {
-			out = append(out, jmapIDFromEvent(ev.ID))
+		occs, err := jev.Expand(from, until, limit)
+		if err != nil {
+			// A rule the engine cannot evaluate: the master stands for
+			// the series.
+			addMaster(ev)
 			continue
 		}
-		id := jmapIDFromEvent(ev.ID)
-		for range occs {
-			out = append(out, id)
+		for _, occ := range occs {
+			if !inWindow(occ.Start) {
+				continue
+			}
+			summary, status := ev.Summary, ev.Status
+			if occ.Override {
+				override := jev.RecurrenceOverrides[occ.RecurrenceID]
+				summary = overrideString(override, "title", summary)
+				status = overrideString(override, "status", status)
+			}
+			if !matches(summary, status) {
+				continue
+			}
+			row := ev
+			row.Start = occ.Start
+			hits = append(hits, queryHit{id: occurrenceID(ev.ID, &jev, occ.RecurrenceID), row: row})
 		}
 	}
-	return out
+	sort.SliceStable(hits, func(i, j int) bool { return lessEvent(hits[i].row, hits[j].row, comps) })
+	ids := make([]jmapID, len(hits))
+	for i, hit := range hits {
+		ids[i] = hit.id
+	}
+	return ids
 }
 
 func matchEventFilter(
 	ev store.CalendarEvent,
 	f *evFilterCondition,
 	startAfter, startBefore *time.Time,
-	expand bool,
 ) bool {
 	if f == nil {
 		return true
@@ -897,16 +965,14 @@ func matchEventFilter(
 			return false
 		}
 	}
-	if !expand {
-		// Non-expanded mode: gate the master row on the [startAfter,
-		// startBefore) window. Recurring masters always pass; the
-		// /query expansion path handles the per-occurrence window.
-		if startAfter != nil && ev.Start.Before(*startAfter) && !ev.IsRecurring {
-			return false
-		}
-		if startBefore != nil && !ev.Start.Before(*startBefore) && !ev.IsRecurring {
-			return false
-		}
+	// Gate the master row on the [startAfter, startBefore) window.
+	// Recurring masters always pass; an expanded query applies the window
+	// per occurrence.
+	if startAfter != nil && ev.Start.Before(*startAfter) && !ev.IsRecurring {
+		return false
+	}
+	if startBefore != nil && !ev.Start.Before(*startBefore) && !ev.IsRecurring {
+		return false
 	}
 	return true
 }
@@ -922,26 +988,30 @@ func microsToTime(us int64) time.Time {
 }
 
 func sortEvents(xs []store.CalendarEvent, comps []comparator) {
+	sort.SliceStable(xs, func(i, j int) bool { return lessEvent(xs[i], xs[j], comps) })
+}
+
+// lessEvent orders two rows by the comparators (start when none is
+// given), then by id.
+func lessEvent(a, b store.CalendarEvent, comps []comparator) bool {
 	if len(comps) == 0 {
 		comps = []comparator{{Property: "start"}}
 	}
-	sort.SliceStable(xs, func(i, j int) bool {
-		for _, c := range comps {
-			asc := true
-			if c.IsAscending != nil {
-				asc = *c.IsAscending
-			}
-			cmp := compareEvent(xs[i], xs[j], c.Property)
-			if cmp == 0 {
-				continue
-			}
-			if asc {
-				return cmp < 0
-			}
-			return cmp > 0
+	for _, c := range comps {
+		asc := true
+		if c.IsAscending != nil {
+			asc = *c.IsAscending
 		}
-		return xs[i].ID < xs[j].ID
-	})
+		cmp := compareEvent(a, b, c.Property)
+		if cmp == 0 {
+			continue
+		}
+		if asc {
+			return cmp < 0
+		}
+		return cmp > 0
+	}
+	return a.ID < b.ID
 }
 
 func compareEvent(a, b store.CalendarEvent, property string) int {
