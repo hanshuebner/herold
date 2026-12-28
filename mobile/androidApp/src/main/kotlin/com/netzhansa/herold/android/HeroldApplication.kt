@@ -8,6 +8,7 @@ import com.netzhansa.herold.android.home.HomeSurfaces
 import com.netzhansa.herold.android.push.FirebaseSetup
 import com.netzhansa.herold.android.push.NotificationChannels
 import com.netzhansa.herold.android.update.UpdateCheckWorker
+import com.netzhansa.herold.android.usage.UsageReporter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -50,6 +51,9 @@ class HeroldApplication : Application() {
         // A newer build is looked for once a day with the app closed as
         // well as on every start (REQ-AND-UPD-10..12).
         UpdateCheckWorker.schedule(this)
+        // The operator of mail.netzhansa.com keeps usage statistics; a session
+        // against any other server reports nothing (REQ-AND-SYS-55).
+        UsageReporter.start(this) { container.session.value?.baseUrl }
     }
 
     private companion object {
