@@ -111,6 +111,12 @@ type Conn interface {
 	// HIGHESTMODSEQ, NUM_MESSAGES. REQ-IMAP-IMP-24/35.
 	Select(ctx context.Context, mailbox string) (selectInfo, error)
 
+	// Status reports UIDVALIDITY and UIDNEXT of a mailbox, leaving the
+	// selected mailbox as it is (IMAP STATUS). The other selectInfo fields are
+	// zero. The check before IDLE uses it for Gmail's All Mail while INBOX is
+	// selected.
+	Status(ctx context.Context, mailbox string) (selectInfo, error)
+
 	// SelectReadWrite opens the named mailbox read-write (SELECT, not
 	// EXAMINE). Used by the write-back path which needs to issue STORE /
 	// EXPUNGE. Returns the same selectInfo shape. REQ-IMAP-IMP-40..44.

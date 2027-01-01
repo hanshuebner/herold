@@ -184,6 +184,15 @@ func (c *prodConn) Select(_ context.Context, mailbox string) (selectInfo, error)
 	}, nil
 }
 
+// Status issues STATUS (UIDNEXT UIDVALIDITY) for the mailbox.
+func (c *prodConn) Status(_ context.Context, mailbox string) (selectInfo, error) {
+	data, err := c.client.Status(mailbox, &imap.StatusOptions{UIDNext: true, UIDValidity: true}).Wait()
+	if err != nil {
+		return selectInfo{}, fmt.Errorf("imapimport: STATUS %q: %w", mailbox, err)
+	}
+	return selectInfo{UIDValidity: data.UIDValidity, UIDNext: data.UIDNext}, nil
+}
+
 // UIDSearchSince issues UID SEARCH (SINCE <date> when since is non-zero,
 // ALL otherwise) and returns the matching UIDs.
 func (c *prodConn) UIDSearchSince(_ context.Context, since time.Time) ([]imap.UID, error) {

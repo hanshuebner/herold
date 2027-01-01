@@ -39,6 +39,7 @@ import (
 	imap "github.com/emersion/go-imap/v2"
 
 	"github.com/hanshuebner/herold/internal/observe"
+	"github.com/hanshuebner/herold/internal/store"
 )
 
 // defaultPollInterval is the NOOP-poll interval when the upstream does not
@@ -162,9 +163,9 @@ func (w *accountWorker) notifyIdleLoop(ctx context.Context, primary Conn) error 
 // issued.
 //
 // INBOX is selected on the primary before each IDLE (REQ-IMAP-IMP-20). Mail
-// that is part of the mailbox a SELECT reports raises no event, so a SELECT
-// that shows INBOX ahead of its last sync starts a round. One such round runs
-// between two IDLEs; if INBOX still shows as ahead after it, the worker enters
+// that is part of the mailbox a SELECT reports raises no event, so selectInbox
+// checks for mail ahead of the last sync, which starts a round. One such round
+// runs between two IDLEs; if mail still shows as ahead after it, the worker enters
 // IDLE and the next round starts at the latest after stateRecheckInterval, so a
 // server that always reports something new is synced at a bounded rate.
 func (w *accountWorker) idleLoopCore(ctx context.Context, primary Conn) error {
@@ -181,7 +182,7 @@ func (w *accountWorker) idleLoopCore(ctx context.Context, primary Conn) error {
 			return nil
 		}
 
-		// roundDue marks INBOX as ahead of its last sync while this
+		// roundDue marks mail as ahead of its last sync while this
 		// iteration goes to IDLE.
 		roundDue := false
 		if !inboxSelected {
@@ -274,24 +275,58 @@ func (w *accountWorker) idleLoopCore(ctx context.Context, primary Conn) error {
 	}
 }
 
-// selectInbox selects INBOX on the primary and reports whether it holds
-// messages the last sync of INBOX did not see: UIDNEXT has grown, or
-// UIDVALIDITY has changed, compared with the folder cursor. An INBOX without a
-// cursor (excluded, or placed through another folder) reports false.
+// selectInbox selects INBOX on the primary and reports whether the upstream
+// holds mail the last sync did not see: UIDNEXT has grown, or UIDVALIDITY has
+// changed, compared with the folder cursor.
+//
+// The folder compared is the one the sync reads new mail from. That is INBOX,
+// or All Mail for a Gmail account synced by labels, which is asked for with
+// STATUS after the SELECT: mail that arrives later raises an event on the
+// selected INBOX. A folder without a cursor (excluded, or placed through
+// another folder) reports false.
 func (w *accountWorker) selectInbox(ctx context.Context, primary Conn) (bool, error) {
 	si, err := primary.Select(ctx, "INBOX")
 	if err != nil {
 		return false, err
 	}
-	cursor, found, err := w.opts.store.Meta().GetIMAPImportFolderCursor(ctx, w.opts.account.ID, "INBOX")
-	if err != nil {
-		// The SELECT stands; the next event or reconnect syncs the folder.
-		w.opts.log.Warn("imapimport: reading the INBOX cursor failed",
-			slog.String("account_id", w.opts.account.ID),
-			slog.String("error", err.Error()))
-		return false, nil
+	if primary.Caps().Has(capGmailExt) {
+		// An All Mail cursor marks an account synced from All Mail. Its INBOX
+		// cursor, if any, is left from folder-based placement and stands still.
+		cursor, found := w.folderCursor(ctx, gmailAllMail)
+		if found {
+			st, err := primary.Status(ctx, gmailAllMail)
+			if err == nil {
+				return aheadOfCursor(st, cursor), nil
+			}
+			// All Mail is gone from IMAP: the sync places by folder, and the
+			// INBOX cursor below is the current one.
+			w.opts.log.Debug("imapimport: All Mail STATUS before IDLE failed (non-fatal)",
+				slog.String("account_id", w.opts.account.ID),
+				slog.String("error", err.Error()))
+		}
 	}
-	return found && (cursor.UIDValidity != uint64(si.UIDValidity) || uint64(si.UIDNext) > cursor.UIDNext), nil
+	cursor, found := w.folderCursor(ctx, "INBOX")
+	return found && aheadOfCursor(si, cursor), nil
+}
+
+// folderCursor reads the sync cursor of an upstream folder for the check before
+// IDLE. A failed read is logged and reports no cursor; the next event or
+// reconnect syncs the folder.
+func (w *accountWorker) folderCursor(ctx context.Context, folder string) (store.IMAPImportFolderCursor, bool) {
+	cursor, found, err := w.opts.store.Meta().GetIMAPImportFolderCursor(ctx, w.opts.account.ID, folder)
+	if err != nil {
+		w.opts.log.Warn("imapimport: reading a folder cursor failed",
+			slog.String("account_id", w.opts.account.ID),
+			slog.String("upstream_folder", folder),
+			slog.String("error", err.Error()))
+		return cursor, false
+	}
+	return cursor, found
+}
+
+// aheadOfCursor reports whether a folder holds mail its cursor does not cover.
+func aheadOfCursor(si selectInfo, cursor store.IMAPImportFolderCursor) bool {
+	return cursor.UIDValidity != uint64(si.UIDValidity) || uint64(si.UIDNext) > cursor.UIDNext
 }
 
 // runWakeRound runs one sync round from the IDLE loop and records its outcome.

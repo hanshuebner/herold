@@ -110,6 +110,9 @@ func (c *fakeLabelsConn) List(context.Context) ([]folderInfo, error) {
 func (c *fakeLabelsConn) Select(context.Context, string) (selectInfo, error) {
 	return selectInfo{UIDValidity: 1, UIDNext: c.uidNext, NumMessages: uint32(len(c.msgs))}, nil
 }
+func (c *fakeLabelsConn) Status(context.Context, string) (selectInfo, error) {
+	return c.Select(context.Background(), "")
+}
 func (c *fakeLabelsConn) SelectReadWrite(context.Context, string) (selectInfo, error) {
 	return c.Select(context.Background(), "")
 }
