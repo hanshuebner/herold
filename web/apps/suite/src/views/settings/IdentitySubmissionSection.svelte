@@ -19,6 +19,7 @@
    * This component does NOT close on failure — per REQ-MAIL-SUBMIT-03
    * probe failures render inline.
    */
+  import { onDestroy } from 'svelte';
 
   import {
     putSubmission,
@@ -58,11 +59,15 @@
 
   let passwordInput = $state<HTMLInputElement | null>(null);
   let reconnect = $state<HTMLElement | null>(null);
+  // The effect below runs again once the focus is set, so the hold on the
+  // control ends with the view.
+  let endFocus: (() => void) | undefined;
+  onDestroy(() => endFocus?.());
   $effect(() => {
     // An OAuth sign-in has the reconnect button in place of the field.
     const target = passwordInput ?? reconnect?.querySelector('button');
     if (!focusPassword || !target) return;
-    focusInView(target);
+    endFocus = focusInView(target);
     onfocused?.();
   });
 

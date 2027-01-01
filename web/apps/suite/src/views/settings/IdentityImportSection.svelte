@@ -22,7 +22,7 @@
    *   5. Error loading — inline error with Retry.
    */
 
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { mail } from '../../lib/mail/store.svelte';
   import { imapImportStore } from '../../lib/jmap/imap-import-store.svelte';
   import { imapImportLiveStatus } from '../../lib/api/imap-import-live-status.svelte';
@@ -227,13 +227,17 @@
     }
   }
 
+  // The effect below runs again once the focus is set, so the hold on the
+  // control ends with the view.
+  let endFocus: (() => void) | undefined;
+  onDestroy(() => endFocus?.());
   $effect(() => {
     if (!focusCredential || !account) return;
     // With a consent flow the repair at hand is the reconnect button.
     if (consentAvailable && !formOpen && !openForm) {
       const button = reconnect?.querySelector('button');
       if (!button) return;
-      focusInView(button);
+      endFocus = focusInView(button);
       onfocused?.();
       return;
     }
@@ -242,7 +246,7 @@
       return;
     }
     if (!credentialInput) return;
-    focusInView(credentialInput);
+    endFocus = focusInView(credentialInput);
     onfocused?.();
   });
 

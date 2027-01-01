@@ -87,12 +87,16 @@
    * reconnect button takes the focus.
    */
   let section = $state<HTMLElement | null>(null);
+  // The effect below runs again once the focus is set, so the hold on the
+  // control ends with the view.
+  let endFocus: (() => void) | undefined;
+  onDestroy(() => endFocus?.());
   $effect(() => {
     if (router.getParam('repair') !== 'calendar' || !view || !section) return;
     const button = section.querySelector<HTMLButtonElement>(
       '[data-testid="calendar-reconnect"], [data-testid="calendar-connect"]',
     );
-    if (button) focusInView(button);
+    if (button) endFocus = focusInView(button);
     untrack(() => router.replace('/settings/calendar'));
   });
 

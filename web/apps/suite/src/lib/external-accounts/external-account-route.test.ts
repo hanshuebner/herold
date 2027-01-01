@@ -54,4 +54,18 @@ describe('ExternalAccountRoute', () => {
     render(ExternalAccountRoute);
     expect(await screen.findByRole('alert')).toHaveTextContent('offline');
   });
+
+  it('leaves no timer behind when it is closed', async () => {
+    const set = vi.spyOn(globalThis, 'setInterval');
+    const clear = vi.spyOn(globalThis, 'clearInterval');
+    mocks.get.mockResolvedValue({ items: [] });
+    const { unmount } = render(ExternalAccountRoute);
+    await screen.findByTestId('external-account-missing');
+    await vi.waitFor(() => expect(set.mock.calls.some(([, ms]) => ms === 100)).toBe(true));
+    const timer = set.mock.results[set.mock.calls.findIndex(([, ms]) => ms === 100)]!.value;
+    unmount();
+    expect(clear).toHaveBeenCalledWith(timer);
+    set.mockRestore();
+    clear.mockRestore();
+  });
 });

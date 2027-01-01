@@ -38,4 +38,12 @@ describe('bringToView (re #602)', () => {
     expect(() => vi.advanceTimersByTime(200)).not.toThrow();
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('ends when its view is destroyed', () => {
+    const { element, scroll } = control();
+    bringToView(element)();
+    expect(vi.getTimerCount()).toBe(0);
+    window.dispatchEvent(new Event('wheel'));
+    expect(scroll).toHaveBeenCalledTimes(1);
+  });
 });

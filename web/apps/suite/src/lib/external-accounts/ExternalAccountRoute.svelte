@@ -50,7 +50,7 @@
   /** The message may sit below the settings navigation at phone width. */
   let message = $state<HTMLElement | null>(null);
   $effect(() => {
-    if (message && (missing || error)) bringToView(message);
+    if (message && (missing || error)) return bringToView(message);
   });
 
   $effect(() => {
