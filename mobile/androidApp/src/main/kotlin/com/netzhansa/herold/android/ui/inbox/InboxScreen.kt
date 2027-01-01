@@ -94,6 +94,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.netzhansa.herold.android.AppContainer
 import com.netzhansa.herold.android.SessionScope
+import com.netzhansa.herold.android.ui.common.ExternalAccountNotice
 import com.netzhansa.herold.android.ui.common.LabelSheet
 import com.netzhansa.herold.android.ui.common.UndoOffers
 import com.netzhansa.herold.android.ui.common.listState
@@ -561,6 +562,7 @@ fun InboxScreen(
             // A newer build the server distributes, with its Install
             // button (REQ-AND-UPD-10..12).
             UpdateBar(container.updates)
+            ExternalAccountNotice(container, session)
             PullToRefreshBox(
                 isRefreshing = refreshing,
                 // The forced pass goes through the loop, so a refusal

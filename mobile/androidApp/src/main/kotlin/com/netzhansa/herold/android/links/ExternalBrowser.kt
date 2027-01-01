@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
 
 /**
@@ -38,6 +39,25 @@ object ExternalBrowser {
         intent.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return try {
             intent.launchUrl(context, Uri.parse(url))
+            true
+        } catch (missing: ActivityNotFoundException) {
+            false
+        }
+    }
+
+    /**
+     * Shows a page of herold's own web client. Its origin is one the app
+     * claims as an App Link, so the intent names a browser; a device
+     * without Custom Tabs gets its default browser by category. False
+     * when the device has no browser.
+     */
+    fun openSuite(context: Context, url: String): Boolean {
+        val intent = when (val browser = CustomTabsClient.getPackageName(context, null)) {
+            null -> Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER)
+            else -> CustomTabsIntent.Builder().setShowTitle(true).build().intent.setPackage(browser)
+        }
+        return try {
+            context.startActivity(intent.setData(Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             true
         } catch (missing: ActivityNotFoundException) {
             false

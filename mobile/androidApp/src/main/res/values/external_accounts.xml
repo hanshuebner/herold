@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The notice of an external account whose sign-in is refused (REQ-AND-NAV-60). -->
+<resources>
+    <plurals name="external_account_title">
+        <item quantity="one">Sign-in refused</item>
+        <item quantity="other">Sign-in refused for %1$d accounts</item>
+    </plurals>
+    <string name="external_account_calendar">Calendar %1$s: events are no longer imported.</string>
+    <string name="external_account_smtp">%1$s: sending through the external mail server has stopped.</string>
+    <string name="external_account_imap">%1$s: mail is no longer imported.</string>
+    <string name="external_account_repair">Repair</string>
+    <string name="external_account_repair_label">Repair the sign-in of %1$s in the browser</string>
+    <string name="external_account_no_browser">No browser is installed to open the settings.</string>
+</resources>

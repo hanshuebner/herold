@@ -15,8 +15,12 @@
 
     <!-- Whether Play Services is installed decides the automatic push
          transport (REQ-AND-PUSH-05); the connector declares its own query
-         for distributor packages. -->
+         for distributor packages. The Custom Tabs service names the
+         browser a page of the web client opens in (REQ-AND-NAV-60). -->
     <queries>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
         <package android:name="com.google.android.gms" />
     </queries>
 

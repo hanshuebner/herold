@@ -30,6 +30,7 @@ import com.netzhansa.herold.shared.auth.StepUpClient
 import com.netzhansa.herold.shared.auth.StepUpCoordinator
 import com.netzhansa.herold.shared.createHttpClient
 import com.netzhansa.herold.shared.diag.BugReportSender
+import com.netzhansa.herold.shared.externalaccount.RefusedExternalAccount
 import com.netzhansa.herold.shared.jmap.EventSourceClient
 import com.netzhansa.herold.shared.jmap.ImageProxyClient
 import com.netzhansa.herold.android.push.PushController
@@ -48,6 +49,7 @@ import com.netzhansa.herold.shared.push.PushRegistrar
 import com.netzhansa.herold.shared.mail.UnsubscribeClient
 import com.netzhansa.herold.shared.search.MailSearch
 import com.netzhansa.herold.shared.store.LocalStore
+import com.netzhansa.herold.shared.sync.ExternalAccountSync
 import com.netzhansa.herold.shared.update.AppUpdateClient
 import com.netzhansa.herold.android.update.AppUpdates
 import com.netzhansa.herold.shared.store.FileBlobFileStore
@@ -112,6 +114,11 @@ class SessionScope(
      * and a return to the foreground ask for (issue #436).
      */
     val syncScheduler: SyncScheduler,
+    /**
+     * The loop that keeps the refused external accounts level with the
+     * server while the shell holds the foreground (REQ-AND-NAV-61).
+     */
+    val externalAccounts: SyncScheduler,
     /** The outbox's submitter; the shell watches its failures. */
     val drainer: OutboxDrainer,
     /**
@@ -299,6 +306,10 @@ class AppContainer(context: Context) {
         combine(connectivity.online, reachability.reachable) { up, reached -> up && reached }
             .offlineIndication()
             .stateIn(appScope, SharingStarted.Eagerly, false)
+
+    /** What the notice on the main screens shows (REQ-AND-NAV-60). */
+    val refusedExternalAccounts: StateFlow<List<RefusedExternalAccount>> =
+        store.refusedExternalAccounts().stateIn(appScope, SharingStarted.Eagerly, emptyList())
 
     private val authClient = AuthClient(httpClient, tokenStore)
 
@@ -665,11 +676,19 @@ class AppContainer(context: Context) {
             now = { System.currentTimeMillis() },
             log = { message -> DiagLog.i(SYNC_TAG, message) },
         )
+        // Apart from the mail pass, so neither waits for nor fails the
+        // other. Its calls carry no step-up: nobody asked for them.
+        val externalAccountSync =
+            ExternalAccountSync(httpClient, baseUrl, BearerCalls(authenticator), store)
         return SessionScope(
             baseUrl = baseUrl,
             client = client,
             syncEngine = syncEngine,
             syncScheduler = scheduler,
+            externalAccounts = SyncScheduler(
+                pass = externalAccountSync::pass,
+                log = { message -> DiagLog.i(SYNC_TAG, "external accounts: $message") },
+            ),
             drainer = drainer,
             requestDrain = requestDrain,
             actions = MailActions(store, outbox) { requestDrain(0) },

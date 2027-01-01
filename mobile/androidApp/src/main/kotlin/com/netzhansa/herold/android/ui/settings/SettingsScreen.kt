@@ -51,6 +51,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun SettingsScreen(
     unlock: UnlockController,
+    /** What the shell has to say above the settings (REQ-AND-NAV-60). */
+    notice: @Composable () -> Unit,
     onSessions: () -> Unit,
     onCategories: () -> Unit,
     onTransparency: () -> Unit,
@@ -76,10 +78,11 @@ fun SettingsScreen(
             )
         },
     ) { padding ->
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+        notice()
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
                 .verticalScroll(rememberScrollState())
                 .testTag("settings-screen"),
         ) {
@@ -219,6 +222,7 @@ fun SettingsScreen(
             }
 
             ReportingSection(onReportProblem = onReportProblem, onDiagnostics = onDiagnostics)
+        }
         }
     }
 }

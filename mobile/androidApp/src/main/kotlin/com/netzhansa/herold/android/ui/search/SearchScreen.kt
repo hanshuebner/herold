@@ -49,6 +49,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.netzhansa.herold.android.AppContainer
 import com.netzhansa.herold.android.SessionScope
+import com.netzhansa.herold.android.ui.common.ExternalAccountNotice
 import com.netzhansa.herold.android.ui.common.collectAsStateSafely
 import com.netzhansa.herold.android.ui.common.listState
 import com.netzhansa.herold.android.ui.common.rememberListPositions
@@ -143,6 +144,7 @@ fun SearchScreen(
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            ExternalAccountNotice(container, session)
             if (model.running) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth().testTag("search-running"))
             }

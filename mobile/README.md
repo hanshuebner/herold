@@ -539,6 +539,25 @@ The shots it takes carry the mode in their name
 each run logs the window height and the insets it measured under the
 `BottomInset` tag, which `adb logcat -d -s BottomInset` prints.
 
+### Refused external accounts (issue #603)
+
+`ExternalAccountNoticeAcceptanceTest` refuses and repairs the sign-in of
+external accounts through the instance's fakes. Start the instance with
+`HEROLD_DEV_EXTERNAL_SUBMISSION=1` and pass the fakes' addresses as the
+emulator reaches them: `FAKESMTP_HTTP_ADDR` and `FAKEGCAL_URL` with the
+host replaced by `10.0.2.2`:
+
+    adb shell am instrument -w -r \
+      -e class com.netzhansa.herold.android.ExternalAccountNoticeAcceptanceTest \
+      -e heroldBaseUrl http://10.0.2.2:<backend-port> \
+      -e heroldFakeSmtpHttpAddr 10.0.2.2:<fakesmtp-http-port> \
+      -e heroldFakeGcalAddr 10.0.2.2:<fakegcal-port> \
+      com.netzhansa.herold.android.debug.test/com.netzhansa.herold.android.HeroldTestRunner
+
+That seed leaves two of alice's identities with a refused sign-in, so the
+notice stands on every main screen of such an instance. Run the suites
+that measure the list's position on an instance without it.
+
 ### UnifiedPush (issue #229)
 
 `UnifiedPushAcceptanceTest` and `PushTransportSettingsTest` need a

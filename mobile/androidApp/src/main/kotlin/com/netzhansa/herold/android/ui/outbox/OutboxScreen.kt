@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.netzhansa.herold.android.AppContainer
 import com.netzhansa.herold.android.SessionScope
+import com.netzhansa.herold.android.ui.common.ExternalAccountNotice
 import com.netzhansa.herold.android.ui.common.collectAsStateSafely
 import com.netzhansa.herold.shared.outbox.OutboxEntry
 import com.netzhansa.herold.shared.outbox.OutboxState
@@ -77,6 +78,7 @@ fun OutboxScreen(
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding).testTag("outbox-screen")) {
+            ExternalAccountNotice(container, session)
             if (entries.isEmpty()) {
                 Text(
                     text = "Everything has been sent.",

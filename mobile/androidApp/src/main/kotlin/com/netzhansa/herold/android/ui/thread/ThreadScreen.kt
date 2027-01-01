@@ -108,6 +108,7 @@ import com.netzhansa.herold.android.media.AttachmentNames
 import com.netzhansa.herold.android.media.CreateAttachmentDocument
 import com.netzhansa.herold.android.media.ImageScaling
 import com.netzhansa.herold.android.media.SaveRequest
+import com.netzhansa.herold.android.ui.common.ExternalAccountNotice
 import com.netzhansa.herold.android.ui.common.NotSpamSheet
 import com.netzhansa.herold.android.ui.common.SnoozeSheet
 import com.netzhansa.herold.android.ui.common.bottomSystemBarsPadding
@@ -666,6 +667,7 @@ fun ThreadScreen(
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+        ExternalAccountNotice(container, session)
         wokeFor?.let { WokeFromSnoozeBanner(wakeAt = it) }
         snoozedUntil?.let { wakeAt ->
             SnoozedIndicator(

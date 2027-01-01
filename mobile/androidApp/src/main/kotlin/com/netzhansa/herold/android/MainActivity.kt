@@ -43,6 +43,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.netzhansa.herold.android.auth.LockScreen
+import com.netzhansa.herold.android.ui.common.ExternalAccountNotice
 import com.netzhansa.herold.android.ui.diag.BugReportHost
 import com.netzhansa.herold.android.ui.diag.DiagnosticsScreen
 import com.netzhansa.herold.android.ui.common.collectAsStateSafely
@@ -65,6 +66,7 @@ import com.netzhansa.herold.shared.links.ComposePrefill
 import com.netzhansa.herold.android.ui.theme.HeroldTheme
 import com.netzhansa.herold.android.ui.thread.ThreadScreen
 import com.netzhansa.herold.shared.compose.ComposeMode
+import com.netzhansa.herold.shared.sync.ExternalAccountSync
 import com.netzhansa.herold.shared.sync.SyncStatus
 import com.netzhansa.herold.shared.sync.SyncTypes
 import kotlinx.coroutines.Dispatchers
@@ -231,6 +233,7 @@ fun HeroldApp(
                 composable("settings") {
                     SettingsScreen(
                         unlock = container.unlock,
+                        notice = { ExternalAccountNotice(container, current) },
                         onSessions = { navController.navigate("sessions") },
                         onCategories = { navController.navigate("categories") },
                         onTransparency = { navController.navigate("transparency") },
@@ -566,6 +569,11 @@ private fun ForegroundSync(session: SessionScope) {
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(session) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            session.externalAccounts.run()
+        }
+    }
+    LaunchedEffect(session) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             DiagLog.i(STREAM_TAG, "sync loop running")
             try {
                 session.syncScheduler.run()
@@ -582,6 +590,9 @@ private fun ForegroundSync(session: SessionScope) {
                     val outcome = runCatching {
                         session.eventSource.stateChanges().collect { event ->
                             DiagLog.i(STREAM_TAG, "state change for ${event.changed.keys.size} account(s)")
+                            if (event.changed.values.any { ExternalAccountSync.STATE_TYPE in it }) {
+                                session.externalAccounts.requestSync()
+                            }
                             event.changed.forEach { (accountId, states) ->
                                 session.syncEngine.syncAccount(
                                     accountId,

@@ -131,6 +131,14 @@ the OS closes the connection and FCM is the wake channel; on foreground the
 client reopens EventSource and reconciles via `Foo/changes`
 (`../architecture/03-sync-and-state.md`).
 
+The client also subscribes to the `ExternalAccount` type, which moves when the
+sign-in of an external account is refused or works again. It answers with
+`GET /api/v1/me/external-accounts` (issue #607), a REST list without a
+`/changes` call, whose entries carry `kind` (`calendar`, `smtp`, `imap`), `id`,
+`account` and `state` (`ok`, `refused`). The repair of an account is the Suite
+route `#/settings/external-accounts/<kind>/<id>`, both parts percent-encoded
+(issue #602, REQ-AND-NAV-60/61).
+
 ### Digital Asset Links (App Links)
 
 Android verifies an App Link by fetching `https://<origin>/.well-known/assetlinks.json`

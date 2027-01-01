@@ -56,6 +56,12 @@ object DevInstance {
      */
     val fakeFcmAddr: String get() = argument("heroldFakeFcmAddr") ?: "10.0.2.2:9099"
 
+    /** The fake SMTP sink's control API (`FAKESMTP_HTTP_ADDR`), as the emulator reaches it. */
+    val fakeSmtpHttpAddr: String? get() = argument("heroldFakeSmtpHttpAddr")
+
+    /** The fake Google (`FAKEGCAL_URL` without its scheme), as the emulator reaches it. */
+    val fakeGcalAddr: String? get() = argument("heroldFakeGcalAddr")
+
     /** The instance's SMTP listener, for delivering a message to a principal. */
     val smtpAddr: String get() = argument("heroldSmtpAddr") ?: "10.0.2.2:2525"
 

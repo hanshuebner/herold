@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.netzhansa.herold.android.AppContainer
 import com.netzhansa.herold.android.SessionScope
+import com.netzhansa.herold.android.ui.common.ExternalAccountNotice
 import com.netzhansa.herold.android.ui.common.collectAsStateSafely
 import com.netzhansa.herold.shared.actions.FilterActions
 import com.netzhansa.herold.shared.domain.ManagedRule
@@ -103,6 +104,7 @@ fun FiltersScreen(
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            ExternalAccountNotice(container, session)
             Text(
                 text = "Rules run in this order on every message that arrives.",
                 style = MaterialTheme.typography.bodySmall,

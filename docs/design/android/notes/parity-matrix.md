@@ -35,6 +35,7 @@ presentation-level and not yet built.
 | `02-mail-basics` — undo-send window (`REQ-MAIL-14`, `REQ-SET-06`) | presentation | done (milestone 2a, #354); the phone holds the message in its own outbox for the window instead of the suite's server-side `sendAt`, so an undo costs no round trip and works offline | #354 |
 | `02-mail-basics` — signature on compose (`REQ-MAIL-100/101`) | presentation | todo | — |
 | `02-mail-basics` — Bcc field and the From-picker verification gating (`REQ-IDENT-60`) | presentation | todo (the model carries Bcc; no field yet) | — |
+| Notice of an external account whose sign-in is refused: calendar grant, external SMTP submission, IMAP import (suite #602) | presentation | done (#603); a notice on the message list, the reading pane, search, settings, the outbox and the filters lists every refused account from `GET /api/v1/me/external-accounts`, follows the `ExternalAccount` state change and cannot be dismissed. Its button opens the account's page in the suite's settings in the browser, where the suite repairs it; the phone has no forms of its own (REQ-AND-NAV-60/61) | #603 |
 | `28-app-actions` — app actions in the thread menu, handoff to the app and reply drafts (`REQ-APPS-01..18`) | presentation | todo | — |
 | `03-labels` — label CRUD, apply/remove | protocol | n/a | — |
 | `03-labels` — label chips and apply/remove picker | presentation | done (milestone 1a) | #327 |
