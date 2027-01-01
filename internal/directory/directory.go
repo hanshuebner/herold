@@ -630,6 +630,10 @@ func (d *Directory) audit(ctx context.Context, pid PrincipalID, action string, a
 }
 
 // canonicalizeEmail parses an address, lowercases, and trims.
+// CanonicalEmail returns raw in the form accounts are created and addresses
+// looked up under.
+func CanonicalEmail(raw string) (string, error) { return canonicalizeEmail(raw) }
+
 func canonicalizeEmail(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/hanshuebner/herold/internal/authz"
+	"github.com/hanshuebner/herold/internal/directory"
 	"github.com/hanshuebner/herold/internal/store"
 )
 
@@ -210,34 +211,110 @@ func (r *Reach) loadAliases(ctx context.Context) error {
 }
 
 // Address reports whether the caller may act on the mail address addr: it
-// is in a domain of the caller and, when it reaches an account, that
-// account is within reach.
+// is in a domain of the caller, and every account that mail for it reaches
+// is within reach. The address is read as account creation reads it, and
+// looked up as delivery does: the account or alias of the address; failing
+// that, that of the address without its +tag, and the domain's catch-all.
+// A catch-all ("*") takes mail of any address of its domain, plus addresses
+// included, so it takes reach over every account that has one there.
 func (r *Reach) Address(ctx context.Context, addr string) (bool, error) {
 	if r.all {
 		return true, nil
 	}
-	addr = strings.ToLower(strings.TrimSpace(addr))
-	local, domain, ok := strings.Cut(addr, "@")
-	if !ok || !r.Domain(domain) {
+	canon, err := directory.CanonicalEmail(addr)
+	if err != nil {
+		canon = strings.ToLower(strings.TrimSpace(addr))
+	}
+	at := strings.LastIndexByte(canon, '@')
+	if at < 0 || !r.Domain(canon[at+1:]) {
 		return false, nil
 	}
-	var pid store.PrincipalID
-	p, err := r.meta.GetPrincipalByEmail(ctx, addr)
-	switch {
-	case err == nil:
-		pid = p.ID
-	case errors.Is(err, store.ErrNotFound):
-		pid, err = r.meta.ResolveAlias(ctx, local, domain)
-		if errors.Is(err, store.ErrNotFound) {
-			return true, nil
-		}
+	local, domain := canon[:at], canon[at+1:]
+	if local == "*" {
+		return r.everyAddressOf(ctx, domain)
+	}
+	pid, found, err := r.holder(ctx, local, domain)
+	if err != nil {
+		return false, err
+	}
+	if found {
+		return r.Account(ctx, pid)
+	}
+	others := []string{"*"}
+	if base, _, tagged := strings.Cut(local, "+"); tagged && base != "" {
+		others = append(others, base)
+	}
+	for _, other := range others {
+		pid, found, err := r.holder(ctx, other, domain)
 		if err != nil {
 			return false, err
 		}
-	default:
+		if found {
+			if ok, err := r.Account(ctx, pid); err != nil || !ok {
+				return false, err
+			}
+		}
+	}
+	return true, nil
+}
+
+// holder returns the account of local@domain, by its own address or alias.
+func (r *Reach) holder(ctx context.Context, local, domain string) (store.PrincipalID, bool, error) {
+	p, err := r.meta.GetPrincipalByEmail(ctx, local+"@"+domain)
+	if err == nil {
+		return p.ID, true, nil
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return 0, false, err
+	}
+	pid, err := r.meta.ResolveAlias(ctx, local, domain)
+	if errors.Is(err, store.ErrNotFound) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return pid, true, nil
+}
+
+// everyAddressOf reports whether every account with an address in domain is
+// within reach.
+func (r *Reach) everyAddressOf(ctx context.Context, domain string) (bool, error) {
+	if err := r.loadAliases(ctx); err != nil {
 		return false, err
 	}
-	return r.Account(ctx, pid)
+	var holders []store.PrincipalID
+	for pid, domains := range r.aliasDomains {
+		for _, d := range domains {
+			if strings.EqualFold(d, domain) {
+				holders = append(holders, pid)
+				break
+			}
+		}
+	}
+	const page = 500
+	var after store.PrincipalID
+	for {
+		rows, err := r.meta.ListPrincipals(ctx, after, page)
+		if err != nil {
+			return false, err
+		}
+		for _, p := range rows {
+			if domainOf(p.CanonicalEmail) == domain {
+				holders = append(holders, p.ID)
+			}
+			after = p.ID
+		}
+		if len(rows) < page {
+			break
+		}
+	}
+	for _, pid := range holders {
+		if ok, err := r.Account(ctx, pid); err != nil || !ok {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // Webhook reports whether the caller may administer h.
