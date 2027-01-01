@@ -71,6 +71,18 @@ describe('external account notification', () => {
     expect(sw.showNotification).toHaveBeenCalledWith('Anmeldung abgelehnt', expect.anything());
   });
 
+  it.each([
+    ['en', 'Separate account club@example.com: me@foreign.example: mail is no longer imported.'],
+    ['de', 'Getrenntes Konto club@example.com: me@foreign.example: Es werden keine'],
+  ])('names the sub-account of a separated identity (%s)', (locale, body) => {
+    const o = load(locale).buildNotificationOptions(
+      payload({ subAccountId: 'sub1', subAccount: 'club@example.com' }),
+      locale,
+    )!;
+    expect(o.body).toContain(body);
+    expect(o.tag).toBe('external-account/imap/a/b #1');
+  });
+
   it('opens the repair route built from kind and id, not the sent url', () => {
     const sw = load('en');
     const o = sw.buildNotificationOptions(payload(), 'en')!;

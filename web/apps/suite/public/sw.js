@@ -363,12 +363,14 @@ const _EXTERNAL_ACCOUNT_TEXTS = {
     calendar: 'Google Calendar {account}: events are no longer imported.',
     smtp: '{account}: sending through the external mail server has stopped.',
     imap: '{account}: mail is no longer imported.',
+    subAccount: 'Separate account {name}: {message}',
   },
   de: {
     title: 'Anmeldung abgelehnt',
     calendar: 'Google Kalender {account}: Termine werden nicht mehr importiert.',
     smtp: '{account}: Der Versand über den externen Mailserver ist unterbrochen.',
     imap: '{account}: Es werden keine Nachrichten mehr importiert.',
+    subAccount: 'Getrenntes Konto {name}: {message}',
   },
 };
 
@@ -499,9 +501,16 @@ function buildNotificationOptions(payload, locale) {
     case 'external-account': {
       if (!namesExternalAccount(payload)) return null;
       const texts = _EXTERNAL_ACCOUNT_TEXTS[locale] ?? _EXTERNAL_ACCOUNT_TEXTS.en;
+      const stopped = texts[payload.accountKind].replace('{account}', () => payload.account ?? '');
+      // A separated identity's account is named with its sub-account (re #636).
+      const body = payload.subAccount
+        ? texts.subAccount.replace(/\{(name|message)\}/g, (_, key) =>
+            key === 'name' ? payload.subAccount : stopped,
+          )
+        : stopped;
       return {
         title: texts.title,
-        body: texts[payload.accountKind].replace('{account}', () => payload.account ?? ''),
+        body,
         // One notification per account: a newer one replaces it.
         tag: `external-account/${payload.accountKind}/${payload.accountId}`,
         badge: '/icons/badge-72.png',

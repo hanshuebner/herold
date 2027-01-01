@@ -48,6 +48,15 @@ vi.mock('../../lib/auth/auth.svelte', () => ({
   auth: { refreshSession: () => refreshSessionMock() },
 }));
 
+const navigateMock = vi.fn();
+vi.mock('../../lib/router/router.svelte', () => ({
+  router: { navigate: (path: string) => navigateMock(path) },
+}));
+vi.mock('../../lib/auth/capabilities', () => ({
+  hasExternalSubmission: () => true,
+  hasIMAPImport: () => true,
+}));
+
 const importHandleFactory = vi.fn(() => ({
   status: 'ready',
   account: null as null | { id: string; state: string; lastSuccessAt: string | null },
@@ -157,6 +166,13 @@ describe('AccountsSection -- rows', () => {
     render(AccountsSection);
     expect(screen.getByText('Moving mail...')).toBeInTheDocument();
     expect(screen.getByText('4 of 10 messages moved')).toBeInTheDocument();
+  });
+
+  it('leads to the server settings of a separated identity (re #636)', async () => {
+    mockEntries = [makeEntry()];
+    render(AccountsSection);
+    await fireEvent.click(screen.getByTestId('account-settings-acct-sub-1'));
+    expect(navigateMock).toHaveBeenCalledWith('/settings/accounts/acct-sub-1');
   });
 
   it('shows the separated state with no progress readout', () => {

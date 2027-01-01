@@ -1,6 +1,7 @@
 /**
- * The signed-in principal's external accounts whose sign-in is refused
- * (re #602): calendar grants, external SMTP submissions and IMAP imports.
+ * The external accounts of the signed-in principal and of its sub-accounts
+ * whose sign-in is refused (re #602, re #636): calendar grants, external SMTP
+ * submissions and IMAP imports.
  *
  * Loaded from GET /api/v1/me/external-accounts and reloaded whenever the
  * `ExternalAccount` push state moves, and when the EventSource (re)connects,
@@ -23,6 +24,12 @@ export interface ExternalAccount {
   provider?: string;
   state: 'ok' | 'refused';
   since?: string;
+  /**
+   * The sub-account (separated identity) the account belongs to: its JMAP
+   * accountId and canonical address. Absent on the signed-in principal's own
+   * accounts.
+   */
+  sub_account?: { id: string; name: string };
 }
 
 class ExternalAccounts {

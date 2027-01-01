@@ -35,23 +35,34 @@ export function repairAction(account: ExternalAccount): RepairAction {
   return account.auth === 'password' ? 'password' : 'reconnect';
 }
 
-function editorPath(identityId: string, kind: 'smtp' | 'imap' | 'imap-form'): string {
-  return `/settings/identities/${encodeURIComponent(identityId)}?${REPAIR_PARAM}=${kind}`;
+/**
+ * The settings view of an identity's sign-in: the identity editor, or the
+ * page of the sub-account for a separated identity (re #636).
+ */
+function editorPath(
+  account: ExternalAccount,
+  identityId: string,
+  kind: 'smtp' | 'imap' | 'imap-form',
+): string {
+  const view = account.sub_account
+    ? `/settings/accounts/${encodeURIComponent(account.sub_account.id)}`
+    : `/settings/identities/${encodeURIComponent(identityId)}`;
+  return `${view}?${REPAIR_PARAM}=${kind}`;
 }
 
 /**
  * The IMAP import with this id, with the editor's cached view of it refetched:
  * it may predate the import or its last change. Null when there is none.
  */
-async function findImport(importId: string): Promise<IMAPImportAccount | null> {
-  const accountId = mail.mailAccountId;
+async function findImport(account: ExternalAccount): Promise<IMAPImportAccount | null> {
+  const accountId = account.sub_account?.id ?? mail.mailAccountId;
   if (!accountId) throw new Error('no mail account');
   const { responses } = await jmap.batch((b) => {
     b.call('IMAPImport/get', { accountId }, [Capability.HeroldIMAPImport]);
   });
   strict(responses);
   const result = responses[0]?.[1] as IMAPImportGetResponse | undefined;
-  const found = result?.list?.find((a) => a.id === importId);
+  const found = result?.list?.find((a) => a.id === account.id);
   if (!found) return null;
   await imapImportStore.forIdentity(found.identityId, accountId).refresh();
   return found;
@@ -67,10 +78,10 @@ export async function settingsPathFor(account: ExternalAccount): Promise<string 
       return `/settings/calendar?${REPAIR_PARAM}=calendar`;
     case 'smtp':
       await submissionStore.forIdentity(account.id).refresh();
-      return editorPath(account.id, 'smtp');
+      return editorPath(account, account.id, 'smtp');
     case 'imap': {
-      const found = await findImport(account.id);
-      return found ? editorPath(found.identityId, 'imap') : null;
+      const found = await findImport(account);
+      return found ? editorPath(account, found.identityId, 'imap') : null;
     }
   }
 }
@@ -125,7 +136,7 @@ export async function repair(account: ExternalAccount): Promise<void> {
       }
       break;
     case 'imap': {
-      const found = await findImport(account.id);
+      const found = await findImport(account);
       if (!found) throw new Error(`IMAP import ${account.id} not found`);
       let refused = false;
       if (account.auth === 'oauth' && found.oauthConsentAvailable) {
@@ -133,7 +144,7 @@ export async function repair(account: ExternalAccount): Promise<void> {
         // The server has no consent client after all: the form is the repair.
         refused = true;
       }
-      router.navigate(editorPath(found.identityId, refused ? 'imap-form' : 'imap'));
+      router.navigate(editorPath(account, found.identityId, refused ? 'imap-form' : 'imap'));
       return;
     }
   }

@@ -29,7 +29,7 @@
   import { toast } from '../../lib/toast/toast.svelte';
   import { t } from '../../lib/i18n/i18n.svelte';
   import Button from '@herold/design-system/Button.svelte';
-  import type { Identity } from '../../lib/mail/types';
+  import type { Identity, Mailbox } from '../../lib/mail/types';
   import { startImportConsent } from '../../lib/external-accounts/repair';
   import { focusInView } from '../../lib/external-accounts/bring-to-view';
   import type {
@@ -48,6 +48,8 @@
     onfocused?: () => void;
     /** With focusCredential: open the form although a consent flow is listed. */
     openForm?: boolean;
+    /** The sub-account of a separated identity; the user's own otherwise. */
+    subAccount?: { accountId: string; mailboxes: Mailbox[] };
   }
 
   let {
@@ -56,13 +58,14 @@
     focusCredential = false,
     onfocused,
     openForm = false,
+    subAccount,
   }: Props = $props();
 
   let credentialInput = $state<HTMLInputElement | null>(null);
 
   // ── Store handle ──────────────────────────────────────────────────────────
 
-  const accountId = $derived(mail.mailAccountId ?? '');
+  const accountId = $derived(subAccount?.accountId ?? mail.mailAccountId ?? '');
   const handle = $derived(
     accountId ? imapImportStore.forIdentity(identity.id, accountId) : null,
   );
@@ -134,7 +137,7 @@
    */
   const provenanceMailbox = $derived(
     account
-      ? Array.from(mail.mailboxes.values()).find(
+      ? (subAccount?.mailboxes ?? Array.from(mail.mailboxes.values())).find(
           (m) => m.name === account.accountName,
         )
       : null,
@@ -516,6 +519,7 @@
       </div>
 
       <!-- Live worker status sub-panel (re #138). -->
+      {#if !subAccount || liveStatus !== null}
       <div class="live-status-panel" data-testid="import-live-status">
         <div class="live-status-header">
           <span class="live-status-label">{t('settings.import.liveStatus.header')}</span>
@@ -575,6 +579,7 @@
           </span>
         {/if}
       </div>
+      {/if}
 
       <div class="status-actions">
         {#if consentAvailable}

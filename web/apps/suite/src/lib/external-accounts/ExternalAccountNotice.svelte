@@ -80,7 +80,15 @@
     return provider ?? '';
   }
 
+  /** What has stopped, led by the sub-account's name when there is one. */
   function description(a: ExternalAccount): string {
+    const message = stopped(a);
+    return a.sub_account
+      ? t('externalAccounts.subAccount', { name: a.sub_account.name, message })
+      : message;
+  }
+
+  function stopped(a: ExternalAccount): string {
     const params = { account: a.account, provider: providerName(a.provider) };
     if (a.kind === 'calendar') return t('externalAccounts.calendar', params);
     if (a.kind === 'smtp') return t('externalAccounts.smtp', params);

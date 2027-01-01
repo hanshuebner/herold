@@ -29,6 +29,7 @@
   import DiagnosticsForm from './settings/DiagnosticsForm.svelte';
   import SharedFilesForm from './settings/SharedFilesForm.svelte';
   import AccountsSection from './settings/AccountsSection.svelte';
+  import SubAccountSettingsPage from './settings/SubAccountSettingsPage.svelte';
   import CalendarSettingsSection from './settings/CalendarSettingsSection.svelte';
   import { hasCalendars } from '../lib/invite/calendar';
   import { Capability } from '../lib/jmap/types';
@@ -420,6 +421,12 @@
           onclose={closeVerifyDialog}
         />
       {/if}
+
+    {:else if activeSection === 'accounts' && router.parts[2]}
+      <!-- The submission and import settings of one separated identity. -->
+      {#key router.parts[2]}
+        <SubAccountSettingsPage accountId={router.parts[2]} />
+      {/key}
 
     {:else if activeSection === 'accounts'}
       <h2>{t('settings.accounts.heading')}</h2>

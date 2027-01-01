@@ -294,3 +294,35 @@ describe('ExternalAccountNotice', () => {
     expect(mocks.navigate).toHaveBeenCalledWith('/settings/identities/7?repair=smtp');
   });
 });
+
+describe('accounts of a sub-account (re #636)', () => {
+  const sub_account = { id: 'sub1', name: 'club@example.com' };
+
+  it('names the sub-account in the notice', async () => {
+    serve(account({ account: 's@x', sub_account }));
+    render(ExternalAccountNotice);
+    await externalAccounts.load();
+    flushSync();
+    expect(screen.getByTestId('external-account-smtp')).toHaveTextContent(
+      'Separate account club@example.com: s@x: sending through the external mail server has stopped.',
+    );
+  });
+
+  it('opens the password field on the page of the sub-account', async () => {
+    await repair(account({ sub_account }));
+    expect(mocks.navigate).toHaveBeenCalledWith('/settings/accounts/sub1?repair=smtp');
+  });
+
+  it('reads the import of the sub-account', async () => {
+    imports(false);
+    const calls: unknown[] = [];
+    const answer = await mocks.batch();
+    mocks.batch.mockImplementation(async (build: (b: unknown) => void) => {
+      build({ call: (...args: unknown[]) => calls.push(args[1]) });
+      return answer;
+    });
+    await repair(account({ kind: 'imap', id: '9', sub_account }));
+    expect(calls).toEqual([{ accountId: 'sub1' }]);
+    expect(mocks.navigate).toHaveBeenCalledWith('/settings/accounts/sub1?repair=imap');
+  });
+});

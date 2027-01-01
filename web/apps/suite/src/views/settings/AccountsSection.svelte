@@ -6,7 +6,9 @@
    * account, distinct from the From-address Identity list in the
    * Account section above: state (migrating / separated), a progress
    * readout while migrating, last-sync (from the underlying IMAP-import
-   * account, when one exists), and per-account pause / remove actions.
+   * account, when one exists), and per-account pause / remove actions. The
+   * submission and import settings of an entry are on its own page
+   * (SubAccountSettingsPage.svelte, re #636).
    * Separating a new identity happens from that identity's edit page
    * (IdentityEditPage.svelte's "Separate account" section); this section
    * only manages identities that are already separated.
@@ -21,6 +23,8 @@
   import { subAccounts, type SubAccountEntry } from '../../lib/mail/sub-accounts.svelte';
   import { mail } from '../../lib/mail/store.svelte';
   import { auth } from '../../lib/auth/auth.svelte';
+  import { hasExternalSubmission, hasIMAPImport } from '../../lib/auth/capabilities';
+  import { router } from '../../lib/router/router.svelte';
   import { imapImportStore, type IMAPImportHandle } from '../../lib/jmap/imap-import-store.svelte';
   import { separationState, separationProgress, separationOf } from '../../lib/identities/identity-separation';
   import { accountNotificationMute } from '../../lib/notifications/account-mute.svelte';
@@ -195,6 +199,17 @@
           </div>
         {/if}
         <div class="account-actions">
+          {#if !migrating && entry.identity && (hasExternalSubmission() || hasIMAPImport())}
+            <Button
+              variant="secondary"
+              compact
+              onclick={() =>
+                router.navigate(`/settings/accounts/${encodeURIComponent(entry.accountId)}`)}
+              testid="account-settings-{entry.accountId}"
+            >
+              {t('settings.accounts.settings')}
+            </Button>
+          {/if}
           {#if account}
             <Button
               variant="secondary"

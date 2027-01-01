@@ -34,12 +34,21 @@ interface IMAPImportEntry {
   /** null = capability absent or identity has no import config. */
   account: IMAPImportAccount | null;
   error: string | null;
-  /** The accountId used for the JMAP call, cached at load time. */
+  /** The accountId and identity the entry was fetched for. */
   accountId: string | null;
+  identityId: string | null;
+}
+
+/**
+ * Entries are kept per JMAP account: separating an identity moves its import
+ * to the sub-account (re #636).
+ */
+function entryKey(identityId: string, accountId: string): string {
+  return `${accountId}\n${identityId}`;
 }
 
 class IMAPImportStoreImpl {
-  /** Map from identity JMAP id to its cached import state. */
+  /** Map from entryKey() to the cached import state. */
   #entries = $state(new Map<string, IMAPImportEntry>());
 
   static readonly #defaultEntry: IMAPImportEntry = {
@@ -47,16 +56,17 @@ class IMAPImportStoreImpl {
     account: null,
     error: null,
     accountId: null,
+    identityId: null,
   };
 
-  _entry(identityId: string): IMAPImportEntry {
-    return this.#entries.get(identityId) ?? IMAPImportStoreImpl.#defaultEntry;
+  _entry(key: string): IMAPImportEntry {
+    return this.#entries.get(key) ?? IMAPImportStoreImpl.#defaultEntry;
   }
 
-  _patch(identityId: string, patch: Partial<IMAPImportEntry>): void {
-    const entry = this._entry(identityId);
+  _patch(key: string, patch: Partial<IMAPImportEntry>): void {
+    const entry = this._entry(key);
     const updated = { ...entry, ...patch };
-    this.#entries = new Map(this.#entries).set(identityId, updated);
+    this.#entries = new Map(this.#entries).set(key, updated);
   }
 
   #syncRegistered = false;
@@ -71,29 +81,40 @@ class IMAPImportStoreImpl {
   /**
    * Refetch the loaded entries in place: their status stays 'ready', so an
    * open form keeps its fields and focus. A failed fetch keeps what is shown.
+   * All accounts share one request, which the server limits per user.
    */
   async #reload(): Promise<void> {
-    for (const [identityId, entry] of this.#entries) {
-      const accountId = entry.accountId;
-      if (entry.status !== 'ready' || !accountId) continue;
-      try {
-        const { responses } = await jmap.batch((b) => {
+    const loaded = [...this.#entries].filter(
+      ([, e]) => e.status === 'ready' && e.accountId && e.identityId,
+    );
+    const accountIds = [...new Set(loaded.map(([, e]) => e.accountId!))];
+    if (accountIds.length === 0) return;
+    try {
+      const { responses } = await jmap.batch((b) => {
+        for (const accountId of accountIds) {
           b.call('IMAPImport/get', { accountId }, [Capability.HeroldIMAPImport]);
-        });
-        strict(responses);
-        const result = (responses[0]?.[1] ?? {}) as IMAPImportGetResponse;
-        const account = result.list?.find((a) => a.identityId === identityId) ?? null;
-        this._patch(identityId, { account });
-      } catch (err) {
-        console.warn('imap import: reload failed', err);
+        }
+      });
+      for (const [key, entry] of loaded) {
+        const response = responses[accountIds.indexOf(entry.accountId!)];
+        if (!response || response[0] === 'error') {
+          console.warn('imap import: reload failed', response?.[1]);
+          continue;
+        }
+        const result = response[1] as IMAPImportGetResponse;
+        const account = result.list?.find((a) => a.identityId === entry.identityId) ?? null;
+        this._patch(key, { account });
       }
+    } catch (err) {
+      console.warn('imap import: reload failed', err);
     }
   }
 
+  /** Drop what is cached for an identity. */
   evict(identityId: string): void {
-    const next = new Map(this.#entries);
-    next.delete(identityId);
-    this.#entries = next;
+    this.#entries = new Map(
+      [...this.#entries].filter(([, e]) => e.identityId !== identityId),
+    );
   }
 
   /**
@@ -110,6 +131,7 @@ export class IMAPImportHandle {
   readonly identityId: string;
   readonly #accountId: string;
   readonly #store: IMAPImportStoreImpl;
+  readonly #key: string;
 
   constructor(
     identityId: string,
@@ -119,19 +141,20 @@ export class IMAPImportHandle {
     this.identityId = identityId;
     this.#accountId = accountId;
     this.#store = store;
+    this.#key = entryKey(identityId, accountId);
   }
 
   get status(): IMAPImportLoadStatus {
-    return this.#store._entry(this.identityId).status;
+    return this.#store._entry(this.#key).status;
   }
 
   /** The configured IMAPImport account for this identity, or null when unconfigured. */
   get account(): IMAPImportAccount | null {
-    return this.#store._entry(this.identityId).account;
+    return this.#store._entry(this.#key).account;
   }
 
   get error(): string | null {
-    return this.#store._entry(this.identityId).error;
+    return this.#store._entry(this.#key).error;
   }
 
   /**
@@ -139,7 +162,7 @@ export class IMAPImportHandle {
    * No-op if already loading or ready; call refresh() to force re-fetch.
    */
   async load(): Promise<void> {
-    const entry = this.#store._entry(this.identityId);
+    const entry = this.#store._entry(this.#key);
     if (entry.status === 'loading') return;
     if (entry.status === 'ready') return;
     if (entry.status === 'error') return;
@@ -152,10 +175,11 @@ export class IMAPImportHandle {
   }
 
   async #fetch(): Promise<void> {
-    this.#store._patch(this.identityId, {
+    this.#store._patch(this.#key, {
       status: 'loading',
       error: null,
       accountId: this.#accountId,
+      identityId: this.identityId,
     });
     try {
       const { responses } = await jmap.batch((b) => {
@@ -170,14 +194,14 @@ export class IMAPImportHandle {
       // Find the account whose identityId matches.
       const account =
         result.list?.find((a) => a.identityId === this.identityId) ?? null;
-      this.#store._patch(this.identityId, {
+      this.#store._patch(this.#key, {
         status: 'ready',
         account,
         error: null,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.#store._patch(this.identityId, {
+      this.#store._patch(this.#key, {
         status: 'error',
         account: null,
         error: msg,
@@ -221,7 +245,7 @@ export class IMAPImportHandle {
     if (!created) {
       throw new Error('IMAPImport/set create returned no account');
     }
-    this.#store._patch(this.identityId, { status: 'ready', account: created, error: null });
+    this.#store._patch(this.#key, { status: 'ready', account: created, error: null });
     return created;
   }
 
@@ -257,7 +281,7 @@ export class IMAPImportHandle {
     }
     // Refresh to get the updated account state.
     await this.refresh();
-    const updated = this.#store._entry(this.identityId).account;
+    const updated = this.#store._entry(this.#key).account;
     if (!updated) {
       throw new Error('IMAPImport/set update: account missing after refresh');
     }
@@ -289,7 +313,7 @@ export class IMAPImportHandle {
     if (failure) {
       throw new Error(failure.description ?? failure.type);
     }
-    this.#store._patch(this.identityId, {
+    this.#store._patch(this.#key, {
       status: 'ready',
       account: null,
       error: null,

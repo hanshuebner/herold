@@ -27,6 +27,7 @@ vi.mock('./client', () => ({
   strict: vi.fn(),
 }));
 
+import { jmap } from './client';
 import { imapImportStore } from './imap-import-store.svelte';
 
 describe('imapImportStore on an ExternalAccount push', () => {
@@ -38,5 +39,40 @@ describe('imapImportStore on an ExternalAccount push', () => {
     mocks.push.get('ExternalAccount')?.();
     expect(handle.status).toBe('ready');
     await vi.waitFor(() => expect(handle.account?.lastError).toBe('sign-in refused'));
+  });
+});
+
+describe('imapImportStore with sub-accounts (re #636)', () => {
+  it('refetches every account in one request', async () => {
+    const calls: string[] = [];
+    vi.mocked(jmap.batch).mockImplementation(async (build) => {
+      const asked: string[] = [];
+      build({ call: (_n: string, args: { accountId: string }) => asked.push(args.accountId) } as never);
+      calls.push(asked.join(','));
+      return {
+        responses: asked.map((id) => [
+          'IMAPImport/get',
+          { list: [{ id: `i-${id}`, identityId: id === 'a1' ? '42' : '43' }] },
+          'c',
+        ]),
+      } as never;
+    });
+    const own = imapImportStore.forIdentity('42', 'a1');
+    const separated = imapImportStore.forIdentity('43', 'sub1');
+    await own.load();
+    await separated.load();
+    calls.length = 0;
+    mocks.push.get('ExternalAccount')?.();
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]!.split(',').sort()).toEqual(['a1', 'sub1']);
+    expect(separated.account?.id).toBe('i-sub1');
+  });
+
+  it('fetches anew for an identity that moved to a sub-account', async () => {
+    vi.mocked(jmap.batch).mockResolvedValue({
+      responses: [['IMAPImport/get', { list: [] }, 'c']],
+    } as never);
+    await imapImportStore.forIdentity('77', 'a1').load();
+    expect(imapImportStore.forIdentity('77', 'sub2').status).toBe('idle');
   });
 });
