@@ -32,20 +32,19 @@ type Hold struct {
 
 	mu        sync.Mutex
 	account   store.Principal
+	known     bool // account holds the row as it was read first
 	checkedAt time.Time
 	over      bool
 }
 
 // New holds pid from mark. onEnd, when not nil, runs as soon as this
 // process ends the account's sign-ins; a connection closes itself there, so
-// that a command that pushes data does not go on.
+// that a command that pushes data does not go on. When the account row cannot
+// be read here, as after a login that used up its deadline, the next check
+// reads it.
 func New(ctx context.Context, meta store.Metadata, clk clock.Clock, pid store.PrincipalID, mark uint64, onEnd func()) *Hold {
 	h := &Hold{meta: meta, clk: clk, pid: pid, mark: mark, stop: func() {}}
-	p, err := meta.GetPrincipalByID(ctx, pid)
-	if err != nil {
-		h.over = true
-	}
-	h.account, h.checkedAt = p, clk.Now()
+	h.read(ctx)
 	if onEnd != nil {
 		h.stop = meta.SignIns().OnEnd(pid, mark, onEnd)
 	}
@@ -77,22 +76,32 @@ func (h *Hold) valid(ctx context.Context, maxAge time.Duration) bool {
 		h.over = true
 		return false
 	}
-	now := h.clk.Now()
-	if now.Sub(h.checkedAt) < maxAge {
+	if h.known && h.clk.Now().Sub(h.checkedAt) < maxAge {
 		return true
 	}
+	if err := h.read(ctx); err != nil {
+		// A failed read decides nothing; the next command reads again.
+		return !h.over && maxAge > 0
+	}
+	return !h.over
+}
+
+// read compares the account row with the one read first.
+func (h *Hold) read(ctx context.Context) error {
+	now := h.clk.Now()
 	p, err := h.meta.GetPrincipalByID(ctx, h.pid)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		h.over = true
 	case err != nil:
-		// A failed read decides nothing; the next command reads again.
-		return maxAge > 0
+	case !h.known:
+		h.account, h.known, h.checkedAt = p, true, now
+		h.over = p.Flags.Has(store.PrincipalFlagDisabled)
 	default:
 		h.over = store.EndsSignIns(h.account, p)
 		h.checkedAt = now
 	}
-	return !h.over
+	return err
 }
 
 // Release drops the watch of a connection that closes.
