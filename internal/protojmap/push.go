@@ -88,7 +88,8 @@ func (s *Server) handleEventSource(w http.ResponseWriter, r *http.Request) {
 	// The stream ends with the account's sign-ins (re #642).
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	hold := signin.New(ctx, s.store.Meta(), s.clk, p.ID, signin.Mark(s.store.Meta()), cancel)
+	mark, _ := ctx.Value(ctxKeySignInMark).(uint64) // set by requireAuth
+	hold := signin.New(ctx, s.store.Meta(), s.clk, p.ID, mark, cancel)
 	defer hold.Release()
 
 	poll := changeFeedPoller(s.store.Meta().ReadChangeFeed)

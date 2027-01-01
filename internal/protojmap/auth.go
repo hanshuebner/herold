@@ -15,6 +15,7 @@ import (
 	"github.com/hanshuebner/herold/internal/auth/apikey"
 	"github.com/hanshuebner/herold/internal/authsession"
 	"github.com/hanshuebner/herold/internal/clock"
+	"github.com/hanshuebner/herold/internal/signin"
 	"github.com/hanshuebner/herold/internal/store"
 )
 
@@ -49,6 +50,8 @@ const (
 	// session cookie (no Authorization header), as opposed to a Bearer
 	// API key or Basic credentials.
 	ctxKeyCookieAuth
+	// ctxKeySignInMark holds the signin.Mark of the request.
+	ctxKeySignInMark
 )
 
 // PrincipalFromContext returns the authenticated principal attached to
@@ -122,6 +125,8 @@ func InteractiveSessionFromContext(ctx context.Context) bool {
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
+		// Ends of sign-ins count from before the credential is checked.
+		ctx = context.WithValue(ctx, ctxKeySignInMark, signin.Mark(s.store.Meta()))
 		principal, key, sessID, scope, ok := s.authenticate(ctx, r)
 		if !ok {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="jmap"`)
