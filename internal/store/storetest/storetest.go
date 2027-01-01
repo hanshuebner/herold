@@ -732,7 +732,8 @@ func RunMigrationIdempotency(t *testing.T, openAgain func(t *testing.T) store.St
 
 func ctxT(t *testing.T) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	// A hang guard: hundreds of inserts take most of a minute on a loaded host.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	t.Cleanup(cancel)
 	return ctx
 }
