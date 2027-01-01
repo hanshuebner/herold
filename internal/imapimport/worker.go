@@ -1,6 +1,7 @@
 package imapimport
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -364,12 +365,38 @@ func (w *accountWorker) handleAttemptFailure(ctx context.Context, err error) (st
 		slog.String("account_id", w.opts.account.ID),
 		slog.Duration("delay", delay),
 	)
-	select {
-	case <-ctx.Done():
-		return true
-	case <-w.opts.clk.After(delay):
+	return w.waitBeforeRetry(ctx, delay)
+}
+
+// waitBeforeRetry waits out delay and reports whether ctx ended. It rereads the
+// account every stateRecheckInterval and ends the wait as soon as connection
+// settings were saved, counting failures afresh, so that a new credential is
+// tried promptly (re #602).
+func (w *accountWorker) waitBeforeRetry(ctx context.Context, delay time.Duration) bool {
+	for delay > 0 {
+		step := min(delay, stateRecheckInterval)
+		select {
+		case <-ctx.Done():
+			return true
+		case <-w.opts.clk.After(step):
+		}
+		delay -= step
+		if delay <= 0 {
+			break
+		}
+		cur, err := w.opts.store.Meta().GetIMAPImportAccount(ctx, w.opts.account.ID)
+		if err == nil && connectionSettingsChanged(w.opts.account, cur) {
+			w.consecutive = 0
+			break
+		}
 	}
 	return false
+}
+
+func connectionSettingsChanged(a, b store.IMAPImportAccount) bool {
+	return a.Host != b.Host || a.Port != b.Port || a.TLSMode != b.TLSMode ||
+		a.Username != b.Username || a.AuthMethod != b.AuthMethod ||
+		!bytes.Equal(a.CredentialCT, b.CredentialCT)
 }
 
 // refreshAccount copies the durable fields that can change at runtime from a

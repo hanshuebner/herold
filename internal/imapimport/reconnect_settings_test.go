@@ -15,14 +15,22 @@ import (
 
 // recordingDialer fails every attempt and keeps what it was asked to use.
 type recordingDialer struct {
-	mu   sync.Mutex
-	last dialParams
+	mu       sync.Mutex
+	last     dialParams
+	attempts int
+}
+
+func (d *recordingDialer) count() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.attempts
 }
 
 func (d *recordingDialer) Dial(_ context.Context, p dialParams) (Conn, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.last = p
+	d.attempts++
 	return nil, errors.New("authenticate: sign-in failed")
 }
 
@@ -32,8 +40,8 @@ func (d *recordingDialer) seen() dialParams {
 	return d.last
 }
 
-// A worker that is retrying signs in with the connection settings saved since
-// its last attempt (re #602).
+// A worker that is retrying signs in with newly saved connection settings, and
+// does so within its recheck interval (re #602).
 func TestRetryUsesSavedConnectionSettings(t *testing.T) {
 	ha, _ := testharness.Start(t, testharness.Options{})
 	acc := makeAccount(t, ha.Store, accountCfg{
@@ -66,22 +74,31 @@ func TestRetryUsesSavedConnectionSettings(t *testing.T) {
 	}()
 	defer func() { cancel(); <-done }()
 
-	waitFor := func(password, host, username string) {
+	waitFor := func(step time.Duration, steps int, password, host, username string) {
 		t.Helper()
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			p := dialer.seen()
-			if p.CredentialPlaintext == password && p.Host == host && p.Username == username {
-				return
+		for range steps {
+			fc.Advance(step)
+			// Give the worker, once woken, time to make its attempt.
+			for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+				p := dialer.seen()
+				if p.CredentialPlaintext == password && p.Host == host && p.Username == username {
+					return
+				}
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("last attempt used host %q user %q and another password; want %q %q", p.Host, p.Username, host, username)
-			}
-			fc.Advance(backoffCap + time.Second)
-			time.Sleep(time.Millisecond)
 		}
+		p := dialer.seen()
+		t.Fatalf("last attempt used host %q user %q and another password; want %q %q", p.Host, p.Username, host, username)
 	}
-	waitFor("old-password", "imap.example.test", "ivy")
+	waitFor(backoffCap+time.Second, 100, "old-password", "imap.example.test", "ivy")
+	// Fail often enough for the wait between attempts to reach its cap.
+	for i := 0; dialer.count() < 12; i++ {
+		if i >= 500 {
+			t.Fatalf("only %d attempts", dialer.count())
+		}
+		fc.Advance(backoffCap + time.Second)
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
 
 	if _, err := ha.Store.Meta().UpdateIMAPImportAccount(ctx, store.IMAPImportAccountUpdate{
 		ID:           acc.ID,
@@ -97,5 +114,6 @@ func TestRetryUsesSavedConnectionSettings(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpdateIMAPImportAccount: %v", err)
 	}
-	waitFor("new-password", "imap2.example.test", "ivy2")
+	// Three rechecks are far less than the capped wait.
+	waitFor(stateRecheckInterval, 3, "new-password", "imap2.example.test", "ivy2")
 }
