@@ -198,6 +198,11 @@ func TestCompleteMigrationCutover(t *testing.T) {
 		store.IMAPImportAccountStateMigrating, "", nil); err != nil {
 		t.Fatalf("transition to migrating: %v", err)
 	}
+	// A refused sign-in from before the cutover ends with it (re #607).
+	if _, err := ha.Store.Meta().SetExternalAccountRefused(ctx,
+		store.ExternalAccountRef{Kind: store.ExternalAccountIMAP, ID: acc.ID}, true); err != nil {
+		t.Fatalf("SetExternalAccountRefused: %v", err)
+	}
 
 	// --- Run the cutover worker; it should reach migrated and stop. -------
 	cd := &countingDialer{inner: &fakeDialer{ts: ts}}
@@ -263,6 +268,9 @@ func TestCompleteMigrationCutover(t *testing.T) {
 	}
 	if stored.State != store.IMAPImportAccountStateMigrated {
 		t.Errorf("account state = %q; want migrated", stored.State)
+	}
+	if !stored.RefusedSince.IsZero() {
+		t.Errorf("refused since %v after a completed cutover", stored.RefusedSince)
 	}
 
 	// Upstream connection opened and closed cleanly (REQ-IMAP-IMP-93).

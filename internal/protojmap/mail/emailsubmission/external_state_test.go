@@ -36,11 +36,15 @@ func TestEmailSubmission_External_StateWrite(t *testing.T) {
 			before, want store.IdentitySubmissionState
 			outcome      extsubmit.OutcomeState
 			remove       bool
+			// temporary is an AUTH failure that leaves the credentials
+			// unjudged.
+			temporary bool
 		}{
-			"refused":           {before: store.IdentitySubmissionStateOK, outcome: extsubmit.OutcomeAuthFailed, want: store.IdentitySubmissionStateAuthFailed},
-			"accepted again":    {before: store.IdentitySubmissionStateAuthFailed, outcome: extsubmit.OutcomeOK, want: store.IdentitySubmissionStateOK},
-			"removed, refused":  {before: store.IdentitySubmissionStateOK, outcome: extsubmit.OutcomeAuthFailed, remove: true},
-			"removed, accepted": {before: store.IdentitySubmissionStateAuthFailed, outcome: extsubmit.OutcomeOK, remove: true},
+			"temporary AUTH failure": {before: store.IdentitySubmissionStateOK, outcome: extsubmit.OutcomeAuthFailed, want: store.IdentitySubmissionStateOK, temporary: true},
+			"refused":                {before: store.IdentitySubmissionStateOK, outcome: extsubmit.OutcomeAuthFailed, want: store.IdentitySubmissionStateAuthFailed},
+			"accepted again":         {before: store.IdentitySubmissionStateAuthFailed, outcome: extsubmit.OutcomeOK, want: store.IdentitySubmissionStateOK},
+			"removed, refused":       {before: store.IdentitySubmissionStateOK, outcome: extsubmit.OutcomeAuthFailed, remove: true},
+			"removed, accepted":      {before: store.IdentitySubmissionStateAuthFailed, outcome: extsubmit.OutcomeOK, remove: true},
 		} {
 			t.Run(name, func(t *testing.T) {
 				h, st, p, mid, _, router := setup(t, extsubmit.Outcome{})
@@ -61,7 +65,7 @@ func TestEmailSubmission_External_StateWrite(t *testing.T) {
 				}
 				sub := &hookSubmitter{outcome: extsubmit.Outcome{
 					State:              tc.outcome,
-					CredentialsRefused: tc.outcome == extsubmit.OutcomeAuthFailed,
+					CredentialsRefused: tc.outcome == extsubmit.OutcomeAuthFailed && !tc.temporary,
 				}}
 				if tc.remove {
 					sub.during = func() {
@@ -71,6 +75,14 @@ func TestEmailSubmission_External_StateWrite(t *testing.T) {
 					}
 				}
 				h.externalSubmit = sub
+				externalState := func() int64 {
+					st, err := st.Meta().GetJMAPStates(ctx, p.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return st.ExternalAccount
+				}
+				stateBefore := externalState()
 				args, _ := json.Marshal(map[string]any{
 					"accountId": protojmap.AccountIDForPrincipal(p.ID),
 					"create": map[string]any{
@@ -88,6 +100,18 @@ func TestEmailSubmission_External_StateWrite(t *testing.T) {
 					}
 				} else if err != nil || got.State != tc.want {
 					t.Errorf("state %q, %v; want %q", got.State, err, tc.want)
+				} else {
+					// The refusal and its push state follow the identity
+					// state (re #607).
+					want := stateBefore
+					if tc.want != tc.before {
+						want++
+					}
+					refused := tc.want == store.IdentitySubmissionStateAuthFailed
+					if !got.RefusedSince.IsZero() != refused || externalState() != want {
+						t.Errorf("refused since %v, ExternalAccount %d; want refused %v, %d",
+							got.RefusedSince, externalState(), refused, want)
+					}
 				}
 			})
 		}

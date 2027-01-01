@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -40,8 +41,9 @@ import (
 
 // flakyEndpoint forwards to a token endpoint, or answers with a fixed failure.
 type flakyEndpoint struct {
-	srv  *httptest.Server
-	fail atomic.Pointer[tokenFailure]
+	srv   *httptest.Server
+	fail  atomic.Pointer[tokenFailure]
+	calls atomic.Int32
 }
 
 type tokenFailure struct {
@@ -60,6 +62,7 @@ func newFlakyEndpoint(t *testing.T, target string) *flakyEndpoint {
 	t.Helper()
 	f := &flakyEndpoint{}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.calls.Add(1)
 		if tf := f.fail.Load(); tf != nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(tf.status)
@@ -294,7 +297,7 @@ func followToCallback(t *testing.T, sh *submissionHarness, authorizeURL string) 
 	return u.Path + "?" + u.RawQuery
 }
 
-func smtpEnv(t *testing.T, open externalStore, idp *fakeidp.Server, token *flakyEndpoint) (*externalEnv, *fakesmtp.Server, string) {
+func smtpEnv(t *testing.T, open externalStore, idp *fakeidp.Server, token *flakyEndpoint) (*externalEnv, *fakesmtp.Server, *extsubmit.Submitter, string) {
 	t.Helper()
 	smtp := fakesmtp.New(t, fakesmtp.Options{})
 	var sender atomic.Pointer[extsubmit.Submitter]
@@ -319,7 +322,7 @@ func smtpEnv(t *testing.T, open externalStore, idp *fakeidp.Server, token *flaky
 	}
 	sender.Store(s)
 	id := e.insertIdentity(uint64(e.pid), "owner@example.test")
-	return e, smtp, id
+	return e, smtp, s, id
 }
 
 func (e *externalEnv) sendTest(id string) {
@@ -357,18 +360,8 @@ func TestExternalAccounts_SMTPPassword(t *testing.T) {
 }
 
 func testExternalSMTPPassword(t *testing.T, open externalStore) {
-	e, smtp, id := smtpEnv(t, open, nil, nil)
-	sealed, err := secrets.Seal(testDataKey, []byte("smtp-password"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := e.fs.Meta().UpsertIdentitySubmission(context.Background(), store.IdentitySubmission{
-		IdentityID: id, SubmitHost: "127.0.0.1", SubmitPort: 1, SubmitSecurity: "none",
-		SubmitAuthMethod: "password", PasswordCT: sealed,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	e.pointAt(id, smtp.Addr(), nil)
+	e, smtp, _, id := smtpEnv(t, open, nil, nil)
+	e.passwordSMTP(id, smtp)
 	if got := e.entry(id); got.Kind != "smtp" || got.Auth != "password" || got.Account != "owner@example.test" {
 		t.Fatalf("entry = %+v", got)
 	}
@@ -404,25 +397,8 @@ func TestExternalAccounts_SMTPOAuth(t *testing.T) {
 func testExternalSMTPOAuth(t *testing.T, open externalStore) {
 	idp := fakeidp.New(t, fakeidp.Options{AccessTTL: time.Second})
 	token := newFlakyEndpoint(t, idp.TokenURL())
-	e, smtp, id := smtpEnv(t, open, idp, token)
-	connect := func() {
-		t.Helper()
-		res, buf := e.doRequest("POST", "/api/v1/identities/"+id+"/submission/oauth/start?provider=gmail", e.key, nil)
-		loc := res.Header.Get("Location")
-		if loc == "" {
-			var out struct {
-				AuthURL string `json:"auth_url"`
-			}
-			_ = json.Unmarshal(buf, &out)
-			loc = out.AuthURL
-		}
-		res, buf = e.doRequest("GET", followToCallback(t, e.submissionHarness, loc), "", nil)
-		if res.StatusCode >= 400 {
-			t.Fatalf("callback = %d: %s", res.StatusCode, buf)
-		}
-		// The callback keeps the provider's SMTP host; dial the fake.
-		e.pointAt(id, smtp.Addr(), nil)
-	}
+	e, smtp, _, id := smtpEnv(t, open, idp, token)
+	connect := func() { e.connectSMTP(id, smtp) }
 	connect()
 	if got := e.entry(id); got.Auth != "oauth" || got.Provider != "gmail" {
 		t.Fatalf("entry = %+v", got)
@@ -443,6 +419,186 @@ func testExternalSMTPOAuth(t *testing.T, open externalStore) {
 	sameSince(t, "repeated", first, e.expect("repeated", id, "refused", 0))
 	connect()
 	e.expect("reconnected", id, "ok", 1)
+}
+
+// passwordSMTP gives the identity a password configuration for the fake.
+func (e *externalEnv) passwordSMTP(id string, smtp *fakesmtp.Server) {
+	e.t.Helper()
+	sealed, err := secrets.Seal(testDataKey, []byte("smtp-password"))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.fs.Meta().UpsertIdentitySubmission(context.Background(), store.IdentitySubmission{
+		IdentityID: id, SubmitHost: "127.0.0.1", SubmitPort: 1, SubmitSecurity: "none",
+		SubmitAuthMethod: "password", PasswordCT: sealed,
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+	e.pointAt(id, smtp.Addr(), nil)
+}
+
+// park stores n submissions of the identity that wait for its sign-in.
+func (e *externalEnv) park(identityID string, n int) {
+	e.t.Helper()
+	ctx := context.Background()
+	mb, err := e.fs.Meta().InsertMailbox(ctx, store.Mailbox{PrincipalID: e.pid, Name: "parked"})
+	if err != nil {
+		e.t.Fatalf("InsertMailbox: %v", err)
+	}
+	body := "From: owner@example.test\r\nTo: rcpt@remote.test\r\nSubject: parked\r\n\r\nbody\r\n"
+	ref, err := e.fs.Blobs().Put(ctx, strings.NewReader(body))
+	if err != nil {
+		e.t.Fatalf("Put: %v", err)
+	}
+	for range n {
+		if _, _, err := e.fs.Meta().InsertMessage(ctx, store.Message{Blob: ref, Size: int64(len(body))},
+			[]store.MessageMailbox{{MailboxID: mb.ID}}); err != nil {
+			e.t.Fatalf("InsertMessage: %v", err)
+		}
+	}
+	msgs, err := e.fs.Meta().ListMessages(ctx, mb.ID, store.MessageFilter{Limit: n})
+	if err != nil || len(msgs) != n {
+		e.t.Fatalf("ListMessages = %d, %v", len(msgs), err)
+	}
+	now := e.clk.Now()
+	for i, m := range msgs {
+		if err := e.fs.Meta().InsertEmailSubmission(ctx, store.EmailSubmissionRow{
+			ID: strconv.Itoa(900 + i), EnvelopeID: store.EnvelopeID(strconv.Itoa(900 + i)),
+			PrincipalID: e.pid, IdentityID: identityID, EmailID: m.ID,
+			SendAtUs: now.UnixMicro(), CreatedAtUs: now.UnixMicro(), UndoStatus: "pending",
+			Properties: []byte(`{"rcptTo":["rcpt@remote.test"],"mailFrom":"owner@example.test","extState":"auth-failed"}`),
+			External:   true, HeldForReauth: true, HoldDeadlineUs: now.Add(72 * time.Hour).UnixMicro(),
+		}); err != nil {
+			e.t.Fatalf("InsertEmailSubmission: %v", err)
+		}
+	}
+	e.assertParked(identityID, n)
+}
+
+func (e *externalEnv) assertParked(identityID string, want int) {
+	e.t.Helper()
+	rows, err := e.fs.Meta().ListEmailSubmissionsHeldForReauth(context.Background(), identityID)
+	if err != nil || len(rows) != want {
+		e.t.Fatalf("parked = %d, %v; want %d", len(rows), err, want)
+	}
+}
+
+// parkedBlobs adapts store.Blobs to the retry worker's blob surface.
+type parkedBlobs struct{ store.Blobs }
+
+func (b parkedBlobs) Get(ctx context.Context, hash string) (io.ReadCloser, error) {
+	return b.Blobs.Get(ctx, hash)
+}
+
+// retryPass is one pass of the retry worker of a freshly started server.
+func (e *externalEnv) retryPass(sender *extsubmit.Submitter) {
+	(&extsubmit.Retryer{
+		Meta: e.fs.Meta(), Blobs: parkedBlobs{e.fs.Blobs()}, Submit: sender, Now: e.clk.Now,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}).RetryHeld(context.Background())
+}
+
+func TestExternalAccounts_SMTPRetryWorker(t *testing.T) {
+	eachExternalBackend(t, testExternalSMTPRetryWorker)
+}
+
+func testExternalSMTPRetryWorker(t *testing.T, open externalStore) {
+	e, smtp, sender, id := smtpEnv(t, open, nil, nil)
+	e.passwordSMTP(id, smtp)
+	e.park(id, 3)
+	smtp.SetThrottleAuth(true)
+	e.retryPass(sender)
+	e.expect("throttled", id, "ok", 0)
+	smtp.SetThrottleAuth(false)
+	smtp.SetRejectAuth(true)
+	e.retryPass(sender)
+	first := e.expect("refused", id, "refused", 1)
+	e.retryPass(sender)
+	sameSince(t, "repeated", first, e.expect("repeated", id, "refused", 0))
+	smtp.SetRejectAuth(false)
+	e.retryPass(sender)
+	e.expect("delivered", id, "ok", 1)
+	e.assertParked(id, 0)
+}
+
+// TestExternalAccounts_SMTPOAuthRetryWorker: several parked messages and an
+// access token that is due for refresh move the state once per change of the
+// sign-in.
+func TestExternalAccounts_SMTPOAuthRetryWorker(t *testing.T) {
+	eachExternalBackend(t, testExternalSMTPOAuthRetryWorker)
+}
+
+func testExternalSMTPOAuthRetryWorker(t *testing.T, open externalStore) {
+	idp := fakeidp.New(t, fakeidp.Options{AccessTTL: time.Second})
+	token := newFlakyEndpoint(t, idp.TokenURL())
+	e, smtp, sender, id := smtpEnv(t, open, idp, token)
+	e.connectSMTP(id, smtp)
+	e.park(id, 3)
+	// expire makes the stored access token due for a refresh.
+	expire := func() {
+		e.pointAt(id, smtp.Addr(), func(sub *store.IdentitySubmission) {
+			sub.OAuthExpiresAt = e.clk.Now().Add(-time.Minute)
+			sub.RefreshDue = sub.OAuthExpiresAt
+		})
+	}
+	authFailed := func(step string) {
+		t.Helper()
+		sub, err := e.fs.Meta().GetIdentitySubmission(context.Background(), id)
+		if err != nil || sub.State != store.IdentitySubmissionStateAuthFailed {
+			t.Fatalf("%s: identity state %q, %v; want auth-failed", step, sub.State, err)
+		}
+	}
+
+	smtp.SetRejectAuth(true)
+	expire()
+	before := token.calls.Load()
+	e.retryPass(sender)
+	first := e.expect("refused", id, "refused", 1)
+	authFailed("refused")
+	if got := token.calls.Load() - before; got != 1 {
+		t.Fatalf("token requests for 3 parked messages = %d, want 1", got)
+	}
+
+	// A token refresh alone leaves the identity flagged (re #131).
+	smtp.SetRejectAuth(false)
+	smtp.SetThrottleAuth(true)
+	expire()
+	before = token.calls.Load()
+	e.sendTest(id)
+	if token.calls.Load() == before {
+		t.Fatal("the test send did not refresh the token")
+	}
+	sameSince(t, "refreshed", first, e.expect("refreshed", id, "refused", 0))
+	authFailed("refreshed")
+	expire()
+	e.retryPass(sender)
+	sameSince(t, "refreshed in the worker", first, e.expect("refreshed in the worker", id, "refused", 0))
+
+	smtp.SetThrottleAuth(false)
+	expire()
+	e.retryPass(sender)
+	e.expect("delivered", id, "ok", 1)
+	e.assertParked(id, 0)
+}
+
+// connectSMTP runs the identity's OAuth consent against the fake provider.
+func (e *externalEnv) connectSMTP(id string, smtp *fakesmtp.Server) {
+	e.t.Helper()
+	res, buf := e.doRequest("POST", "/api/v1/identities/"+id+"/submission/oauth/start?provider=gmail", e.key, nil)
+	loc := res.Header.Get("Location")
+	if loc == "" {
+		var out struct {
+			AuthURL string `json:"auth_url"`
+		}
+		_ = json.Unmarshal(buf, &out)
+		loc = out.AuthURL
+	}
+	res, buf = e.doRequest("GET", followToCallback(e.t, e.submissionHarness, loc), "", nil)
+	if res.StatusCode >= 400 {
+		e.t.Fatalf("callback = %d: %s", res.StatusCode, buf)
+	}
+	// The callback keeps the provider's SMTP host; dial the fake.
+	e.pointAt(id, smtp.Addr(), nil)
 }
 
 // importRun runs a freshly started IMAP import pool, as after a server
@@ -541,6 +697,17 @@ func testExternalIMAPPassword(t *testing.T, open externalStore) {
 	srv.SetMode(fakeimap.ModeOK)
 	e.importRun(cfg, acc.ID, succeededCycle)
 	e.expect("recovered", acc.ID, "ok", 1)
+	srv.SetMode(fakeimap.ModeAppPassword)
+	e.importRun(cfg, acc.ID, failedAttempt)
+	e.expect("application-specific password required", acc.ID, "refused", 1)
+
+	// Disabling the import ends the notice: nothing signs in any more.
+	res, buf := e.doRequest("PATCH", "/api/v1/principals/"+strconv.FormatUint(uint64(e.pid), 10)+"/imap-imports/"+acc.ID,
+		e.key, map[string]any{"state": "disabled"})
+	if res.StatusCode >= 300 {
+		t.Fatalf("disable = %d: %s", res.StatusCode, buf)
+	}
+	e.expect("disabled", acc.ID, "ok", 1)
 }
 
 func TestExternalAccounts_IMAPOAuth(t *testing.T) {
