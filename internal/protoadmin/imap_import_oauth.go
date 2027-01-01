@@ -45,7 +45,9 @@ const (
 )
 
 type imapOAuthState struct {
+	// pid owns the import; starter, the owner or its parent, started the flow.
 	pid       store.PrincipalID
+	starter   store.PrincipalID
 	accountID string
 	provider  string
 	verifier  string
@@ -157,7 +159,7 @@ func (s *Server) handleIMAPImportOAuthStart(w http.ResponseWriter, r *http.Reque
 	}
 	now := s.clk.Now()
 	putIMAPOAuthState(stateTok, imapOAuthState{
-		pid: account.PrincipalID, accountID: account.ID, provider: name,
+		pid: account.PrincipalID, starter: caller.ID, accountID: account.ID, provider: name,
 		verifier: verifier, binding: binding, returnURL: req.ReturnURL, expires: now.Add(imapOAuthStateTTL),
 	}, now)
 
@@ -219,8 +221,9 @@ func (s *Server) handleIMAPImportOAuthCallback(w http.ResponseWriter, r *http.Re
 		http.Redirect(w, r, withOutcome(returnURL, "imap_oauth", outcome), http.StatusFound)
 	}
 	subject := "imap_import:" + st.accountID
+	auditCtx := withAuditActor(r.Context(), st.starter)
 	fail := func(outcome, reason string) {
-		s.appendAudit(r.Context(), "imap_import.oauth", subject, store.OutcomeFailure, reason,
+		s.appendAudit(auditCtx, "imap_import.oauth", subject, store.OutcomeFailure, reason,
 			map[string]string{"provider": st.provider, "principal_id": fmt.Sprint(uint64(st.pid))})
 		redirect(outcome)
 	}
@@ -306,7 +309,7 @@ func (s *Server) handleIMAPImportOAuthCallback(w http.ResponseWriter, r *http.Re
 		s.loggerFrom(r.Context()).Warn("protoadmin.imap_oauth.state_bump_failed",
 			"activity", observe.ActivityInternal, "account_id", st.accountID, "err", err)
 	}
-	s.appendAudit(r.Context(), "imap_import.oauth", subject, store.OutcomeSuccess, "",
+	s.appendAudit(auditCtx, "imap_import.oauth", subject, store.OutcomeSuccess, "",
 		map[string]string{"provider": st.provider, "principal_id": fmt.Sprint(uint64(st.pid))})
 	redirect("connected")
 }

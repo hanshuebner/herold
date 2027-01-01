@@ -52,6 +52,9 @@ import (
 type oauthStateEntry struct {
 	// OwnerID is the principal that owned the identity at the start.
 	OwnerID store.PrincipalID
+	// StarterID is the principal that started the flow: the owner or its
+	// parent. The callback's audit records name it as the actor.
+	StarterID store.PrincipalID
 	// IdentityID is the JMAP Identity id the flow is for.
 	IdentityID string
 	// Provider is the normalised (lowercase) provider name.
@@ -207,6 +210,7 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 	stateTok, err := storeOAuthState(oauthStateEntry{
 		IdentityID:   identityID,
 		OwnerID:      ownerID,
+		StarterID:    caller.ID,
 		Provider:     providerName,
 		CodeVerifier: verifier,
 		ExpiresAt:    s.clk.Now().Add(5 * time.Minute),
@@ -387,6 +391,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	isPopup := entry.DisplayMode == "popup"
+	auditCtx := withAuditActor(r.Context(), entry.StarterID)
 
 	// failResp writes either a popup completion page (popup mode) or a
 	// problem+json response for general errors. Used for all failure
@@ -533,14 +538,15 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	// Run probe before persisting.
 	probeOutcome := s.opts.ExternalProbe(r.Context(), sub, identity.Email)
 	if probeOutcome.State != extsubmit.OutcomeOK {
-		s.appendAudit(r.Context(), "submission.external.failure",
+		s.appendAudit(auditCtx, "submission.external.failure",
 			fmt.Sprintf("identity:%s", identityID),
 			store.OutcomeFailure,
 			fmt.Sprintf("oauth callback probe failed: %s", probeOutcome.Diagnostic),
 			map[string]string{
-				"category":    string(probeOutcome.State),
-				"provider":    entry.Provider,
-				"auth_method": "oauth2",
+				"principal_id": fmt.Sprintf("%d", ownerID),
+				"category":     string(probeOutcome.State),
+				"provider":     entry.Provider,
+				"auth_method":  "oauth2",
 			})
 		failProbe(probeOutcome)
 		return
@@ -585,7 +591,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		s.opts.ExternalRetryer.RetryForIdentity(r.Context(), identityID)
 	}
 
-	s.appendAudit(r.Context(), "identity.submission.set",
+	s.appendAudit(auditCtx, "identity.submission.set",
 		fmt.Sprintf("identity:%s", identityID),
 		store.OutcomeSuccess, "",
 		map[string]string{

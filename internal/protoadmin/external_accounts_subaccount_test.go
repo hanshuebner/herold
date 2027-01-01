@@ -7,6 +7,7 @@ package protoadmin_test
 // IMAPImport legs are in protojmap, webpush and protojmap/mail/imapimport.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -472,6 +473,132 @@ func testSubAccountIMAPOAuth(t *testing.T, open externalStore) {
 	if string(after.CredentialCT) != string(before.CredentialCT) {
 		t.Fatal("callback wrote to a moved import")
 	}
+}
+
+// TestExternalAccounts_SubAccountOAuthAudit: every audit record of the two
+// OAuth callbacks names the principal that started the flow as its actor, and
+// the account and identity or import concerned, for an owner on an own account
+// and for a parent on a sub-account.
+func TestExternalAccounts_SubAccountOAuthAudit(t *testing.T) {
+	eachExternalBackend(t, testSubAccountOAuthAudit)
+}
+
+func testSubAccountOAuthAudit(t *testing.T, open externalStore) {
+	idp := fakeidp.New(t, fakeidp.Options{})
+	t.Setenv("FAKEIDP_SECRET_636_AUDIT", idp.ClientSecret())
+	var probeFails atomic.Bool
+	s := newSubAccountEnv(t, open, protoadmin.Options{
+		OAuthProviders: map[string]protoadmin.OAuthProviderOptions{"gmail": {
+			ClientID: idp.ClientID(), ClientSecret: idp.ClientSecret(),
+			AuthURL: idp.AuthorizeURL(), TokenURL: idp.TokenURL(), Scopes: []string{"https://mail.google.com/"},
+		}},
+		ExternalProbe: func(context.Context, store.IdentitySubmission, string) extsubmit.Outcome {
+			if probeFails.Load() {
+				return extsubmit.Outcome{State: extsubmit.OutcomeAuthFailed, Diagnostic: "no"}
+			}
+			return extsubmit.Outcome{State: extsubmit.OutcomeOK}
+		},
+		IMAPImportDataKey: testDataKey,
+		IMAPImport: sysconfig.IMAPImportConfig{
+			OAuth: map[string]sysconfig.IMAPImportOAuthProvider{"fake": {
+				ClientID: idp.ClientID(), ClientSecretRef: "$FAKEIDP_SECRET_636_AUDIT", TokenEndpoint: idp.TokenURL(),
+				AuthURL: idp.AuthorizeURL(), Scopes: []string{"https://mail.google.com/"},
+			}},
+		},
+		IMAPImportOAuthProbe: func(context.Context, store.IMAPImportAccount, string) (bool, error) {
+			return false, nil
+		},
+	})
+	imp := s.identityImport(993, store.IMAPImportAuthMethodXOAuth2, "old", testDataKey)
+
+	check := func(step, action, subject string, outcome store.AuditOutcome, owner store.PrincipalID) {
+		t.Helper()
+		entries, err := s.fs.Meta().ListAuditLog(context.Background(), store.AuditLogFilter{Action: action, Limit: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) == 0 {
+			t.Fatalf("%s: no %s record", step, action)
+		}
+		got := slices.MaxFunc(entries, func(a, b store.AuditLogEntry) int { return cmp.Compare(a.ID, b.ID) })
+		if got.ActorKind != store.ActorPrincipal || got.ActorID != fmt.Sprint(uint64(s.pid)) ||
+			got.Subject != subject || got.Outcome != outcome ||
+			got.Metadata["principal_id"] != fmt.Sprint(uint64(owner)) {
+			t.Fatalf("%s: record = actor %v %q subject %q outcome %q principal_id %q, want actor %d subject %q principal_id %d",
+				step, got.ActorKind, got.ActorID, got.Subject, got.Outcome, got.Metadata["principal_id"],
+				s.pid, subject, owner)
+		}
+	}
+	smtp := func(step string, owner store.PrincipalID) {
+		t.Helper()
+		subject := "identity:" + s.identityID
+		for _, fails := range []bool{true, false} {
+			probeFails.Store(fails)
+			res, buf := s.doRequest("GET", s.startSMTPOAuth(), "", nil)
+			if fails {
+				check(step+" probe failure", "submission.external.failure", subject, store.OutcomeFailure, owner)
+				continue
+			}
+			if res.StatusCode != http.StatusNoContent {
+				t.Fatalf("%s: callback = %d: %s", step, res.StatusCode, buf)
+			}
+			check(step+" success", "identity.submission.set", subject, store.OutcomeSuccess, owner)
+		}
+	}
+	imapFlow := func(step string, owner store.PrincipalID) {
+		t.Helper()
+		for _, declined := range []bool{true, false} {
+			req, err := http.NewRequest("POST", s.baseURL+startPath(imp.ID), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+s.key)
+			req.Header.Set("Accept", "application/json")
+			res, err := s.client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out struct {
+				AuthURL string `json:"auth_url"`
+			}
+			err = json.NewDecoder(res.Body).Decode(&out)
+			res.Body.Close()
+			if res.StatusCode != http.StatusOK || err != nil {
+				t.Fatalf("%s: start = %d %v", step, res.StatusCode, err)
+			}
+			u, err := url.Parse(out.AuthURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path, outcome, want := consent(t, u), "connected", store.OutcomeSuccess
+			if declined {
+				path = "/api/v1/oauth/imap-import/callback?error=access_denied&state=" + u.Query().Get("state")
+				outcome, want = "cancelled", store.OutcomeFailure
+			}
+			back, err := http.NewRequest("GET", s.baseURL+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range res.Cookies() {
+				back.AddCookie(c)
+			}
+			done, err := s.client.Do(back)
+			if err != nil {
+				t.Fatal(err)
+			}
+			done.Body.Close()
+			if loc := done.Header.Get("Location"); loc != "/#/settings?imap_oauth="+outcome {
+				t.Fatalf("%s: location = %q", step, loc)
+			}
+			check(step+" "+outcome, "imap_import.oauth", "imap_import:"+imp.ID, want, owner)
+		}
+	}
+
+	smtp("own smtp", s.pid)
+	imapFlow("own imap", s.pid)
+	s.sub = s.separate(s.pid, s.identityID)
+	smtp("sub-account smtp", s.sub)
+	imapFlow("sub-account imap", s.sub)
 }
 
 // TestExternalAccounts_SubAccountRefusals: only the parent reaches a

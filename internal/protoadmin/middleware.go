@@ -167,6 +167,13 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 	return r.ResponseWriter.Write(b)
 }
 
+// withAuditActor returns ctx carrying actor as the principal that audit records
+// name. It serves the callbacks that authenticate by a state token, and its
+// result is for appendAudit alone: it holds the principal's id only.
+func withAuditActor(ctx context.Context, actor store.PrincipalID) context.Context {
+	return context.WithValue(ctx, ctxKeyPrincipal, store.Principal{ID: actor})
+}
+
 // appendAudit writes an audit log entry describing a successful or
 // failed mutation, with an empty Domain. Call sites that act on a
 // specific mail domain (aliases, domain management, DKIM, per-domain
