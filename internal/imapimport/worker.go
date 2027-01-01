@@ -391,6 +391,12 @@ func (w *accountWorker) handleAttemptFailure(ctx context.Context, err error) (st
 // invalidate.
 func (w *accountWorker) refreshAccount(cur store.IMAPImportAccount) {
 	w.opts.account.State = cur.State
+	w.opts.account.Host = cur.Host
+	w.opts.account.Port = cur.Port
+	w.opts.account.TLSMode = cur.TLSMode
+	w.opts.account.Username = cur.Username
+	w.opts.account.AuthMethod = cur.AuthMethod
+	w.opts.account.CredentialCT = cur.CredentialCT
 	w.opts.account.PrincipalID = cur.PrincipalID
 	w.opts.account.BackfillFloorDate = cur.BackfillFloorDate
 	w.opts.account.AccountName = cur.AccountName
