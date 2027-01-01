@@ -2495,6 +2495,7 @@ export const de = {
   'invite.nth.-2': 'vorletzten',
   'externalAccounts.title': 'Anmeldung abgelehnt',
   'externalAccounts.subAccount': 'Getrenntes Konto {name}: {message}',
+  'externalAccounts.subAccountOwn': 'Getrenntes Konto {message}',
   'externalAccounts.calendar': '{provider} Kalender {account}: Termine werden nicht mehr importiert.',
   'externalAccounts.smtp': '{account}: Der Versand über den externen Mailserver ist unterbrochen.',
   'externalAccounts.imap': '{account}: Es werden keine Nachrichten mehr importiert.',

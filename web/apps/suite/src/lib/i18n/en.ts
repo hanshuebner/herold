@@ -2466,6 +2466,7 @@ export const en = {
   'invite.nth.-2': 'second to last',
   'externalAccounts.title': 'Sign-in refused',
   'externalAccounts.subAccount': 'Separate account {name}: {message}',
+  'externalAccounts.subAccountOwn': 'Separate account {message}',
   'externalAccounts.calendar': '{provider} Calendar {account}: events are no longer imported.',
   'externalAccounts.smtp': '{account}: sending through the external mail server has stopped.',
   'externalAccounts.imap': '{account}: mail is no longer imported.',

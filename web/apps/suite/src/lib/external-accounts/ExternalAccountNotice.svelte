@@ -80,12 +80,16 @@
     return provider ?? '';
   }
 
-  /** What has stopped, led by the sub-account's name when there is one. */
+  /**
+   * What has stopped, led by the sub-account's name when there is one. An
+   * account that bears the sub-account's name is named once.
+   */
   function description(a: ExternalAccount): string {
     const message = stopped(a);
-    return a.sub_account
-      ? t('externalAccounts.subAccount', { name: a.sub_account.name, message })
-      : message;
+    if (!a.sub_account) return message;
+    return a.account === a.sub_account.name
+      ? t('externalAccounts.subAccountOwn', { message })
+      : t('externalAccounts.subAccount', { name: a.sub_account.name, message });
   }
 
   function stopped(a: ExternalAccount): string {

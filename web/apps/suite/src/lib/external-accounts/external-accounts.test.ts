@@ -308,6 +308,16 @@ describe('accounts of a sub-account (re #636)', () => {
     );
   });
 
+  it('names an account that bears the sub-account name once', async () => {
+    serve(account({ account: sub_account.name, sub_account }));
+    render(ExternalAccountNotice);
+    await externalAccounts.load();
+    flushSync();
+    const text = screen.getByTestId('external-account-smtp').textContent!;
+    expect(text).toContain('Separate account club@example.com: sending through');
+    expect(text.split(sub_account.name)).toHaveLength(2);
+  });
+
   it('opens the password field on the page of the sub-account', async () => {
     await repair(account({ sub_account }));
     expect(mocks.navigate).toHaveBeenCalledWith('/settings/accounts/sub1?repair=smtp');

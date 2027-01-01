@@ -364,6 +364,7 @@ const _EXTERNAL_ACCOUNT_TEXTS = {
     smtp: '{account}: sending through the external mail server has stopped.',
     imap: '{account}: mail is no longer imported.',
     subAccount: 'Separate account {name}: {message}',
+    subAccountOwn: 'Separate account {message}',
   },
   de: {
     title: 'Anmeldung abgelehnt',
@@ -371,6 +372,7 @@ const _EXTERNAL_ACCOUNT_TEXTS = {
     smtp: '{account}: Der Versand über den externen Mailserver ist unterbrochen.',
     imap: '{account}: Es werden keine Nachrichten mehr importiert.',
     subAccount: 'Getrenntes Konto {name}: {message}',
+    subAccountOwn: 'Getrenntes Konto {message}',
   },
 };
 
@@ -502,9 +504,12 @@ function buildNotificationOptions(payload, locale) {
       if (!namesExternalAccount(payload)) return null;
       const texts = _EXTERNAL_ACCOUNT_TEXTS[locale] ?? _EXTERNAL_ACCOUNT_TEXTS.en;
       const stopped = texts[payload.accountKind].replace('{account}', () => payload.account ?? '');
-      // A separated identity's account is named with its sub-account (re #636).
+      // A separated identity's account is named with its sub-account (re #636),
+      // once when the account's own name is the sub-account's.
+      const subAccountText =
+        payload.account === payload.subAccount ? texts.subAccountOwn : texts.subAccount;
       const body = payload.subAccount
-        ? texts.subAccount.replace(/\{(name|message)\}/g, (_, key) =>
+        ? subAccountText.replace(/\{(name|message)\}/g, (_, key) =>
             key === 'name' ? payload.subAccount : stopped,
           )
         : stopped;

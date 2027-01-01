@@ -83,6 +83,14 @@ describe('external account notification', () => {
     expect(o.tag).toBe('external-account/imap/a/b #1');
   });
 
+  it('names an account that bears the sub-account name once', () => {
+    const o = load('en').buildNotificationOptions(
+      payload({ account: 'club@example.com', subAccount: 'club@example.com' }),
+      'en',
+    )!;
+    expect(o.body).toBe('Separate account club@example.com: mail is no longer imported.');
+  });
+
   it('opens the repair route built from kind and id, not the sent url', () => {
     const sw = load('en');
     const o = sw.buildNotificationOptions(payload(), 'en')!;
