@@ -43,6 +43,7 @@ const { routerMatches, routerNavigate } = vi.hoisted(() => ({
 vi.mock('../../lib/router/router.svelte', () => ({
   router: {
     matches: (...args: string[]) => routerMatches(...args),
+    getParam: () => null,
     parts: [],
     navigate: routerNavigate,
   },
