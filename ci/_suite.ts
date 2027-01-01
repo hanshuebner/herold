@@ -66,15 +66,17 @@ export function suite(p: Pipeline): Suite {
     await web(c);
     await chromium(c, "@herold/admin");
     await chromium(c, "@herold/suite");
-    await $`make build-server`;
+    // With the SPAs embedded: the live suite drives the admin app the binary serves.
+    await $`make build`;
     await Deno.mkdir("report");
     await each(c, {
       "admin": async () => await $`pnpm --dir web --filter @herold/admin test:e2e`,
       "suite, live": async () => {
         // A separable identity, and a fake SMTP server that it submits to
         // (sub-account-external-submission.spec.ts); a fake OIDC provider the
-        // sign-in page redirects to (oidc-auto-redirect.spec.ts). The fakes that
-        // refuse a sign-in serve external-accounts.spec.ts.
+        // sign-in page redirects to (oidc-auto-redirect.spec.ts), which also
+        // confirms step-ups (step-up-provider.spec.ts). The fakes that refuse a
+        // sign-in serve external-accounts.spec.ts.
         const instance = new Deno.Command("bash", {
           args: ["-c", "exec scripts/dev-instance.sh start > report/instance.out 2> report/instance.log"],
           env: {
@@ -88,7 +90,7 @@ export function suite(p: Pipeline): Suite {
         try {
           const said = await ready(instance);
           const env = Object.fromEntries([
-            "SUITE_URL", "SMTP_ADDR", "FAKESMTP_HTTP_ADDR", "STATE_DIR", "FAKEGCAL_URL",
+            "SUITE_URL", "SMTP_ADDR", "FAKESMTP_HTTP_ADDR", "ADMIN_TOTP_SECRET", "STATE_DIR", "FAKEGCAL_URL",
             "FAKEIMAP_ADDR", "FAKEIMAP_USER", "FAKEIMAP_PASSWORD", "FAKEIMAP_CONTROL_URL",
           ].map((name) => [name, said[name]]));
           console.log("the instance is up", env);

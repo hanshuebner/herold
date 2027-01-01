@@ -67,6 +67,9 @@ const heroldPaths = [
   '/auth',
   '/proxy',
   '/api',
+  // The admin SPA as the binary embeds it, on the same origin as in
+  // production (tests/e2e-live/step-up-provider.spec.ts).
+  '/admin',
 ];
 
 const proxy = Object.fromEntries(
