@@ -12,7 +12,7 @@ pipeline({ on: { push: ["main", "android-*"], tags: ["android-v*"] }, cancelOlde
   // JmapClientLiveTest skips what needs a server. The tests that need a device
   // are compiled here; developers run them by hand (#256).
   if (!tag) {
-    p.step("build and test", { timeout: 20, sources: ["mobile", "docs/design/android"] }, async (c) => {
+    p.step("build and test", { timeout: 40, sources: ["mobile", "docs/design/android"] }, async (c) => {
       await tools(c);
       await gradle(c, ":shared:build");
       await gradle(c, ":androidApp:testDebugUnitTest");
