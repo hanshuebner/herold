@@ -303,8 +303,11 @@
   // already scrolled, or scrolled away from by hand.
   let scrolledOnOpen = false;
 
+  // The initial expansion waits for status 'ready': the list view's cache
+  // supplies `emails` while the thread fetch is still in flight, and the
+  // scroll container the alignment acts on is rendered only once it ends.
   $effect(() => {
-    if (!initialised && emails.length > 0) {
+    if (!initialised && status === 'ready' && emails.length > 0) {
       const initial = pickInitialExpanded(emails);
       if (initial.length > 0) {
         expanded = new Set(initial);
