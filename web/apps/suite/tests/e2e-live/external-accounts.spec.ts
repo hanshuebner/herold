@@ -305,6 +305,19 @@ test('refused sign-ins: notice, repair from it, notice gone', async ({ page }) =
     await page.setViewportSize(DESKTOP);
   });
 
+  await test.step('calendar settings already open follow a revocation', async () => {
+    await page.goto('/#/settings/calendar');
+    await expect(page.getByTestId('calendar-account')).toBeVisible();
+    await expect(page.getByTestId('calendar-reconnect')).toHaveCount(0);
+    await mark(page);
+    await control(page, `${env('FAKEGCAL_URL')}/_revoke`);
+    await expect(page.getByTestId('calendar-reconnect')).toBeVisible(slow);
+    expect(await marked(page)).toBe(true);
+    await shot(page, '11-calendar-settings-revoked-live');
+    await page.getByTestId('calendar-reconnect').click();
+    await expect(entry(page, 'calendar')).toHaveCount(0, slow);
+  });
+
   await test.step('three kinds at once, each repaired from the notice', async () => {
     const oauth = (await accounts(page)).find(
       (a) => a.kind === 'smtp' && a.account.startsWith('alice-oauth'),

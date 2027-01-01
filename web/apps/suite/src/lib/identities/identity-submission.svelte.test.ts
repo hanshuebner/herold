@@ -45,10 +45,14 @@ vi.mock('../api/identity-submission', () => ({
 //    the first forIdentity() call and stashes the unsubscribe; we just
 //    need the call to be a no-op that returns a disposer.
 
+const push = vi.hoisted(() => new Map<string, () => void>());
 vi.mock('../jmap/sync.svelte', () => ({
   sync: {
-    on: vi.fn(() => () => {
-      /* no-op unsubscribe */
+    on: vi.fn((type: string, handler: () => void) => {
+      push.set(type, handler);
+      return () => {
+        /* no-op unsubscribe */
+      };
     }),
   },
 }));
@@ -265,5 +269,16 @@ describe('IdentitySubmissionStore._entry — state_unsafe_mutation regression', 
 
     expect(submissionStore._entry('id-e').status).toBe('ready');
     expect(submissionStore._entry('id-e').data).toEqual(status);
+  });
+});
+
+describe('IdentitySubmissionStore — external account state changes (re #602)', () => {
+  it('marks cached entries stale on an ExternalAccount push', async () => {
+    vi.mocked(getSubmission).mockResolvedValue({ configured: true } as never);
+    const handle = submissionStore.forIdentity('push-1');
+    await handle.refresh();
+    expect(handle.status).toBe('ready');
+    push.get('ExternalAccount')?.();
+    expect(handle.status).toBe('idle');
   });
 });

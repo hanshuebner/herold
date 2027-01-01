@@ -426,6 +426,14 @@ describe('IdentityImportSection credential (re #602)', () => {
     expect(screen.getByLabelText(/settings.import.fieldRefreshToken/)).toBe(field);
   });
 
+  it('opens the form at once when the server had no consent client', async () => {
+    mockHandleState.status = 'ready';
+    mockHandleState.account = { ...account, authMethod: 'xoauth2', oauthConsentAvailable: true };
+    renderSection({ focusCredential: true, openForm: true });
+    const field = await screen.findByTestId('import-field-credential');
+    await vi.waitFor(() => expect(field).toHaveFocus());
+  });
+
   it('re-enables an errored import when a new credential is saved', async () => {
     mockHandleState.status = 'ready';
     mockHandleState.account = { ...account, state: 'errored' };

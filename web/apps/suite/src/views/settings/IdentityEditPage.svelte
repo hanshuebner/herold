@@ -509,7 +509,8 @@
   {#if showImport && verified && (isExternalConfigured || importHandle?.account)}
     <IdentityImportSection
       {identity}
-      focusCredential={repairing === 'imap'}
+      focusCredential={repairing === 'imap' || repairing === 'imap-form'}
+      openForm={repairing === 'imap-form'}
       onfocused={repairShown}
     />
   {/if}

@@ -24,6 +24,8 @@ type BatchHandler = (
   call: RecordedCall,
 ) => { responses: unknown[]; sessionState: string };
 
+vi.mock('./sync.svelte', () => ({ sync: { on: () => () => {} } }));
+
 vi.mock('./client', () => {
   let handler: BatchHandler | null = null;
   const allCalls: RecordedCall[] = [];

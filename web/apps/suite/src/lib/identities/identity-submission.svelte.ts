@@ -65,6 +65,8 @@ class IdentitySubmissionStore {
     sync.on('Identity', (_newState, _accountId) => {
       this.invalidateAll();
     });
+    // A refused or restored sign-in moves the external account state.
+    sync.on('ExternalAccount', () => this.invalidateAll());
   }
 
   /**

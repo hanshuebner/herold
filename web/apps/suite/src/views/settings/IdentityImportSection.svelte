@@ -46,9 +46,17 @@
     focusCredential?: boolean;
     /** Called once the field has the focus. */
     onfocused?: () => void;
+    /** With focusCredential: open the form although a consent flow is listed. */
+    openForm?: boolean;
   }
 
-  let { identity, onchange, focusCredential = false, onfocused }: Props = $props();
+  let {
+    identity,
+    onchange,
+    focusCredential = false,
+    onfocused,
+    openForm = false,
+  }: Props = $props();
 
   let credentialInput = $state<HTMLInputElement | null>(null);
 
@@ -219,7 +227,7 @@
   $effect(() => {
     if (!focusCredential || !account) return;
     // With a consent flow the repair at hand is the reconnect button.
-    if (consentAvailable && !formOpen) {
+    if (consentAvailable && !formOpen && !openForm) {
       const button = reconnect?.querySelector('button');
       if (!button) return;
       focusInView(button);

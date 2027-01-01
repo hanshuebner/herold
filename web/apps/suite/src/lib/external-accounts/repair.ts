@@ -35,7 +35,7 @@ export function repairAction(account: ExternalAccount): RepairAction {
   return account.auth === 'password' ? 'password' : 'reconnect';
 }
 
-function editorPath(identityId: string, kind: 'smtp' | 'imap'): string {
+function editorPath(identityId: string, kind: 'smtp' | 'imap' | 'imap-form'): string {
   return `/settings/identities/${encodeURIComponent(identityId)}?${REPAIR_PARAM}=${kind}`;
 }
 
@@ -127,14 +127,13 @@ export async function repair(account: ExternalAccount): Promise<void> {
     case 'imap': {
       const found = await findImport(account.id);
       if (!found) throw new Error(`IMAP import ${account.id} not found`);
-      if (
-        account.auth === 'oauth' &&
-        found.oauthConsentAvailable &&
-        (await startImportConsent(account.id))
-      ) {
-        return;
+      let refused = false;
+      if (account.auth === 'oauth' && found.oauthConsentAvailable) {
+        if (await startImportConsent(account.id)) return;
+        // The server has no consent client after all: the form is the repair.
+        refused = true;
       }
-      router.navigate(editorPath(found.identityId, 'imap'));
+      router.navigate(editorPath(found.identityId, refused ? 'imap-form' : 'imap'));
       return;
     }
   }

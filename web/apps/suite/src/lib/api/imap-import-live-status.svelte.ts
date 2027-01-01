@@ -11,6 +11,7 @@
  */
 
 import { get } from './client';
+import { sync } from '../jmap/sync.svelte';
 
 /** Wire shape of one item from GET /api/v1/me/imap-imports/status. */
 export interface IMAPImportMyStatus {
@@ -42,6 +43,17 @@ class IMAPImportLiveStatusStore {
     await this.#fetch();
   }
 
+  /** Refetch shown values in place, without going through 'loading'. */
+  async reload(): Promise<void> {
+    if (this.status !== 'ready') return;
+    try {
+      const page = await get<StatusPage>('/api/v1/me/imap-imports/status');
+      this.items = page?.items ?? [];
+    } catch (err) {
+      console.warn('imap import status: reload failed', err);
+    }
+  }
+
   /** Force a fresh fetch regardless of current status. */
   async refresh(): Promise<void> {
     await this.#fetch();
@@ -68,3 +80,5 @@ class IMAPImportLiveStatusStore {
 
 /** Module-level singleton. Import as `imapImportLiveStatus`. */
 export const imapImportLiveStatus = new IMAPImportLiveStatusStore();
+
+sync.on('ExternalAccount', () => void imapImportLiveStatus.reload());

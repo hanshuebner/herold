@@ -15,6 +15,7 @@
  */
 
 import { jmap, strict } from './client';
+import { sync } from './sync.svelte';
 import { Capability } from './types';
 import type {
   IMAPImportAccount,
@@ -58,6 +59,37 @@ class IMAPImportStoreImpl {
     this.#entries = new Map(this.#entries).set(identityId, updated);
   }
 
+  #syncRegistered = false;
+
+  /** Register the push handler of the refused sign-in state. Idempotent. */
+  #ensureSyncHandler(): void {
+    if (this.#syncRegistered) return;
+    this.#syncRegistered = true;
+    sync.on('ExternalAccount', () => void this.#reload());
+  }
+
+  /**
+   * Refetch the loaded entries in place: their status stays 'ready', so an
+   * open form keeps its fields and focus. A failed fetch keeps what is shown.
+   */
+  async #reload(): Promise<void> {
+    for (const [identityId, entry] of this.#entries) {
+      const accountId = entry.accountId;
+      if (entry.status !== 'ready' || !accountId) continue;
+      try {
+        const { responses } = await jmap.batch((b) => {
+          b.call('IMAPImport/get', { accountId }, [Capability.HeroldIMAPImport]);
+        });
+        strict(responses);
+        const result = (responses[0]?.[1] ?? {}) as IMAPImportGetResponse;
+        const account = result.list?.find((a) => a.identityId === identityId) ?? null;
+        this._patch(identityId, { account });
+      } catch (err) {
+        console.warn('imap import: reload failed', err);
+      }
+    }
+  }
+
   evict(identityId: string): void {
     const next = new Map(this.#entries);
     next.delete(identityId);
@@ -69,6 +101,7 @@ class IMAPImportStoreImpl {
    * `accountId` is the JMAP mail account id (from `mail.mailAccountId`).
    */
   forIdentity(identityId: string, accountId: string): IMAPImportHandle {
+    this.#ensureSyncHandler();
     return new IMAPImportHandle(identityId, accountId, this);
   }
 }

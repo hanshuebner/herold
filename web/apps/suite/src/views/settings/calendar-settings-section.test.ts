@@ -10,7 +10,15 @@ vi.mock('../../lib/calendar/grants', () => ({
   disconnectGoogleCalendar: () => disconnect(),
 }));
 vi.mock('../../lib/invite/google', () => ({ connectGoogle: vi.fn() }));
-vi.mock('../../lib/jmap/sync.svelte', () => ({ sync: { on: () => () => {} } }));
+const push = vi.hoisted(() => new Map<string, () => void>());
+vi.mock('../../lib/jmap/sync.svelte', () => ({
+  sync: {
+    on: (type: string, handler: () => void) => {
+      push.set(type, handler);
+      return () => push.delete(type);
+    },
+  },
+}));
 const ask = vi.fn();
 vi.mock('../../lib/dialog/confirm.svelte', () => ({ confirm: { ask: () => ask() } }));
 
@@ -39,6 +47,17 @@ describe('CalendarSettingsSection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     load.mockImplementation(async () => connected());
+  });
+
+  it('shows a grant revoked while the page is open (ExternalAccount push)', async () => {
+    render(CalendarSettingsSection);
+    await screen.findByRole('switch', { name: 'Import Team' });
+    expect(screen.queryByTestId('calendar-reconnect')).not.toBeInTheDocument();
+    const revoked = connected();
+    revoked.grant.status = 'needs-consent';
+    load.mockResolvedValue(revoked);
+    push.get('ExternalAccount')?.();
+    expect(await screen.findByTestId('calendar-reconnect')).toBeInTheDocument();
   });
 
   it('shows the account, the calendars, both errors and switches one off', async () => {

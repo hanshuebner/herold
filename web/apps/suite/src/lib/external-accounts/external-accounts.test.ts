@@ -201,7 +201,7 @@ describe('repair', () => {
       }),
     );
     await repair(account({ kind: 'imap', id: '9', auth: 'oauth' }));
-    expect(mocks.navigate).toHaveBeenCalledWith('/settings/identities/42?repair=imap');
+    expect(mocks.navigate).toHaveBeenCalledWith('/settings/identities/42?repair=imap-form');
   });
 
   it('names the settings location of each kind without leaving the page', async () => {

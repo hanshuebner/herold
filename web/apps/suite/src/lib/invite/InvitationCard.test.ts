@@ -39,6 +39,16 @@ vi.mock('./reply', async (orig) => ({
   sendReply: () => sendReply(),
 }));
 
+const push = vi.hoisted(() => new Map<string, () => void>());
+vi.mock('../jmap/sync.svelte', () => ({
+  sync: {
+    on: (type: string, handler: () => void) => {
+      push.set(type, handler);
+      return () => push.delete(type);
+    },
+  },
+}));
+
 vi.mock('../mail/store.svelte', () => ({
   mail: {
     identities: new Map([
@@ -89,6 +99,17 @@ describe('InvitationCard', () => {
     sendReply.mockReset();
     sendReply.mockResolvedValue(undefined);
     connectGoogle.mockReset();
+  });
+
+  it('offers the reconnect when the grant is revoked while the card is open', async () => {
+    hasCalendars.mockReturnValue(true);
+    loadGoogleGrantState.mockResolvedValue('active');
+    render(InvitationCard, { email, invite: parseIcs(ics('REQUEST')), partId: '2' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByTestId('invite-connect-google')).not.toBeInTheDocument();
+    loadGoogleGrantState.mockResolvedValue('needs-consent');
+    push.get('ExternalAccount')?.();
+    expect(await screen.findByTestId('invite-connect-google')).toBeInTheDocument();
   });
 
   describe('consent outcome on return', () => {

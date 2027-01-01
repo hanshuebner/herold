@@ -41,6 +41,7 @@
     NotConfiguredError,
     type GoogleGrantState,
   } from './google';
+  import { sync } from '../jmap/sync.svelte';
 
   interface Props {
     email: Email;
@@ -85,11 +86,17 @@
   // answers 404 / 503 when no Google OAuth client is configured.
   $effect(() => {
     let live = true;
-    void loadGoogleGrantState().then((s) => {
-      if (live) googleState = s;
-    });
+    const load = (): void => {
+      void loadGoogleGrantState().then((s) => {
+        if (live) googleState = s;
+      });
+    };
+    untrack(load);
+    // A revoked or renewed grant moves the external account state.
+    const unsubscribe = sync.on('ExternalAccount', load);
     return () => {
       live = false;
+      unsubscribe();
     };
   });
 

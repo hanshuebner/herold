@@ -60,6 +60,8 @@
   const unsubscribe = sync.on('Calendar', () => void load());
   // The last sync time and errors also follow changes to events.
   const unsubscribeEvents = sync.on('CalendarEvent', () => void load());
+  // A revoked or renewed grant moves the external account state.
+  const unsubscribeAccounts = sync.on('ExternalAccount', () => void load());
 
   onMount(() => {
     untrack(() => {
@@ -77,6 +79,7 @@
     clearTimeout(timer);
     unsubscribe();
     unsubscribeEvents();
+    unsubscribeAccounts();
   });
 
   /**
