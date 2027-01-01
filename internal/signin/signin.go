@@ -18,6 +18,9 @@ import (
 // how late a change made by another process (the offline CLI) takes effect.
 const recheck = 10 * time.Second
 
+// firstRead bounds the read of the account row that a new hold compares with.
+const firstRead = 10 * time.Second
+
 // Mark is the point from which ends of sign-ins count.
 func Mark(meta store.Metadata) uint64 { return meta.SignIns().Mark() }
 
@@ -39,12 +42,16 @@ type Hold struct {
 
 // New holds pid from mark. onEnd, when not nil, runs as soon as this
 // process ends the account's sign-ins; a connection closes itself there, so
-// that a command that pushes data does not go on. When the account row cannot
-// be read here, as after a login that used up its deadline, the next check
-// reads it.
+// that a command that pushes data does not go on. The account row is read
+// here, also when ctx is a command's and its deadline is spent, so that a
+// change another process writes later differs from it. When the read fails,
+// the next check reads the row.
 func New(ctx context.Context, meta store.Metadata, clk clock.Clock, pid store.PrincipalID, mark uint64, onEnd func()) *Hold {
 	h := &Hold{meta: meta, clk: clk, pid: pid, mark: mark, stop: func() {}}
-	h.read(ctx)
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), firstRead)
+	defer cancel()
+	// A failed read leaves the row unknown; valid reads it again.
+	_ = h.read(readCtx)
 	if onEnd != nil {
 		h.stop = meta.SignIns().OnEnd(pid, mark, onEnd)
 	}

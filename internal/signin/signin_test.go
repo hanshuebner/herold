@@ -2,6 +2,7 @@ package signin_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -48,8 +49,21 @@ func TestHoldSeesAnotherWriter(t *testing.T) {
 	}
 }
 
-// A hold taken when the account row could not be read, as after a login
-// that used up its deadline, is decided by the next read.
+// failingMeta is a store whose account read fails while fail is set.
+type failingMeta struct {
+	store.Metadata
+	fail bool
+}
+
+func (m *failingMeta) GetPrincipalByID(ctx context.Context, pid store.PrincipalID) (store.Principal, error) {
+	if m.fail {
+		return store.Principal{}, errors.New("read failed")
+	}
+	return m.Metadata.GetPrincipalByID(ctx, pid)
+}
+
+// A hold taken when the account row could not be read is decided by the next
+// read.
 func TestHoldTakenWithoutAccountRow(t *testing.T) {
 	ctx := context.Background()
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
@@ -70,8 +84,10 @@ func TestHoldTakenWithoutAccountRow(t *testing.T) {
 	ended, cancel := context.WithCancel(ctx)
 	cancel()
 	take := func(pid store.PrincipalID) *signin.Hold {
-		h := signin.New(ended, s.Meta(), clk, pid, signin.Mark(s.Meta()), nil)
+		m := &failingMeta{Metadata: s.Meta(), fail: true}
+		h := signin.New(ctx, m, clk, pid, signin.Mark(m), nil)
 		t.Cleanup(h.Release)
+		m.fail = false
 		return h
 	}
 
@@ -95,5 +111,42 @@ func TestHoldTakenWithoutAccountRow(t *testing.T) {
 	}
 	if take(insert("c@signin.test", 0).ID).ValidNow(ended) {
 		t.Error("a flow completes without a read of its account")
+	}
+}
+
+// A login that used up its deadline still takes the row it was checked
+// against, so a password another process writes before the next command ends
+// the sign-in.
+func TestHoldAfterSpentDeadlineSeesAnotherWriter(t *testing.T) {
+	ctx := context.Background()
+	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	open := func() store.Store {
+		s, err := storesqlite.Open(ctx, path, slog.New(slog.NewTextHandler(io.Discard, nil)), clk)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	}
+	server, cli := open(), open()
+	p, err := server.Meta().InsertPrincipal(ctx, store.Principal{
+		Kind: store.PrincipalKindUser, CanonicalEmail: "a@signin.test", PasswordHash: "one",
+	})
+	if err != nil {
+		t.Fatalf("InsertPrincipal: %v", err)
+	}
+	spent, cancel := context.WithDeadline(ctx, time.Unix(0, 0))
+	defer cancel()
+	hold := signin.New(spent, server.Meta(), clk, p.ID, signin.Mark(server.Meta()), nil)
+	defer hold.Release()
+
+	p.PasswordHash = "two"
+	if err := cli.Meta().UpdatePrincipal(ctx, p); err != nil {
+		t.Fatalf("UpdatePrincipal: %v", err)
+	}
+	clk.Advance(time.Minute)
+	if hold.Valid(ctx) {
+		t.Fatal("the hold outlives a password written by another process")
 	}
 }
