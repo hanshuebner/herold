@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hanshuebner/herold/internal/clock"
@@ -112,15 +113,15 @@ type accountWorker struct {
 	// (REQ-IMAP-IMP-21/73). It is sticky for the worker's lifetime: subsequent
 	// sessions skip the second-connection attempt entirely and run in
 	// single-connection mode, so the worker stops hammering a connection-capped
-	// upstream. Accessed only from the worker's supervising goroutine.
-	forceSingleConn bool
+	// upstream. Atomic: the supervising and write-back goroutines both use it.
+	forceSingleConn atomic.Bool
 
 	// rateLimitBackoffShift is the extra backoff exponent accumulated from
 	// upstream rate-limit responses (REQ-IMAP-IMP-73), added on top of the
 	// consecutive-failure exponent in backoffDuration. Reset to 0 on a fully
 	// successful enabled session alongside the consecutive counter. Capped at
-	// maxRateLimitBackoffShift.
-	rateLimitBackoffShift int
+	// maxRateLimitBackoffShift. Atomic, like forceSingleConn.
+	rateLimitBackoffShift atomic.Int32
 
 	// seenBackfillDone is set once runSeenBackfill (seenbackfill.go, re
 	// #316) has run for this worker's process lifetime, the same
@@ -241,7 +242,7 @@ func (w *accountWorker) run(ctx context.Context) {
 			// upstream does not regain a second connection just because one
 			// single-conn session succeeded.
 			w.consecutive = 0
-			w.rateLimitBackoffShift = 0
+			w.rateLimitBackoffShift.Store(0)
 			w.status.setConsecutiveFailures(0)
 			now := w.opts.clk.Now()
 			if setErr := w.opts.store.Meta().SetIMAPImportAccountState(
@@ -316,10 +317,7 @@ func (w *accountWorker) handleAttemptFailure(ctx context.Context, err error) (st
 	// rate-limiting still accumulates consecutive failures and ultimately flips
 	// the account to errored below.
 	if kind == "rate_limit" {
-		w.forceSingleConn = true
-		if w.rateLimitBackoffShift < maxRateLimitBackoffShift {
-			w.rateLimitBackoffShift++
-		}
+		w.enterSingleConnMode()
 	}
 
 	if errors.Is(err, errSignInRefused) {
@@ -368,7 +366,7 @@ func (w *accountWorker) handleAttemptFailure(ctx context.Context, err error) (st
 
 	// Exponential backoff with jitter (REQ-IMAP-IMP-25), raised by any
 	// accumulated rate-limit shift (REQ-IMAP-IMP-73).
-	delay := backoffDurationShift(w.consecutive, w.rateLimitBackoffShift)
+	delay := backoffDurationShift(w.consecutive, int(w.rateLimitBackoffShift.Load()))
 	w.status.setPhase(PhaseBackoff, w.opts.clk.Now())
 	w.opts.log.Info("imapimport: waiting before retry",
 		slog.String("account_id", w.opts.account.ID),
@@ -622,7 +620,7 @@ func (w *accountWorker) attempt(ctx context.Context) error {
 	// session.
 	wbCtx, wbCancel := context.WithCancel(ctx)
 	var wbWg sync.WaitGroup
-	if w.forceSingleConn {
+	if w.forceSingleConn.Load() {
 		w.opts.log.Info("imapimport: rate-limit fallback active; skipping write-back",
 			slog.String("account_id", account.ID),
 		)
@@ -822,9 +820,18 @@ func (w *accountWorker) noteSecondaryConnError(err error) {
 	if classifyErrorKind(err) != "rate_limit" {
 		return
 	}
-	w.forceSingleConn = true
-	if w.rateLimitBackoffShift < maxRateLimitBackoffShift {
-		w.rateLimitBackoffShift++
+	w.enterSingleConnMode()
+}
+
+// enterSingleConnMode makes single-connection mode sticky and raises the
+// rate-limit backoff exponent up to its cap (REQ-IMAP-IMP-73).
+func (w *accountWorker) enterSingleConnMode() {
+	w.forceSingleConn.Store(true)
+	for {
+		n := w.rateLimitBackoffShift.Load()
+		if n >= maxRateLimitBackoffShift || w.rateLimitBackoffShift.CompareAndSwap(n, n+1) {
+			return
+		}
 	}
 }
 

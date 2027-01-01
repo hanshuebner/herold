@@ -80,27 +80,27 @@ func TestNoteSecondaryConnErrorRateLimit(t *testing.T) {
 	// leaves forceSingleConn / shift untouched — runIDLELoop still falls back to
 	// single mode, but it is not a throttling signal.
 	w.noteSecondaryConnError(errors.New("connection refused"))
-	if w.forceSingleConn || w.rateLimitBackoffShift != 0 {
+	if w.forceSingleConn.Load() || w.rateLimitBackoffShift.Load() != 0 {
 		t.Fatalf("non-rate-limit error mutated state: forceSingle=%v shift=%d",
-			w.forceSingleConn, w.rateLimitBackoffShift)
+			w.forceSingleConn.Load(), w.rateLimitBackoffShift.Load())
 	}
 
 	// A rate-limit error forces single-conn mode and bumps the exponent.
 	w.noteSecondaryConnError(errors.New("[NO] Too many simultaneous connections"))
-	if !w.forceSingleConn {
+	if !w.forceSingleConn.Load() {
 		t.Error("forceSingleConn = false; want true after rate-limit error")
 	}
-	if w.rateLimitBackoffShift != 1 {
-		t.Errorf("rateLimitBackoffShift = %d; want 1", w.rateLimitBackoffShift)
+	if w.rateLimitBackoffShift.Load() != 1 {
+		t.Errorf("rateLimitBackoffShift = %d; want 1", w.rateLimitBackoffShift.Load())
 	}
 
 	// Repeated rate-limiting keeps accumulating but is capped.
 	for i := 0; i < maxRateLimitBackoffShift+5; i++ {
 		w.noteSecondaryConnError(errors.New("rate limited"))
 	}
-	if w.rateLimitBackoffShift != maxRateLimitBackoffShift {
+	if w.rateLimitBackoffShift.Load() != maxRateLimitBackoffShift {
 		t.Errorf("rateLimitBackoffShift = %d; want cap %d",
-			w.rateLimitBackoffShift, maxRateLimitBackoffShift)
+			w.rateLimitBackoffShift.Load(), maxRateLimitBackoffShift)
 	}
 }
 
@@ -118,11 +118,11 @@ func TestRateLimitFlipsToErrored(t *testing.T) {
 	if !stop {
 		t.Fatal("handleAttemptFailure returned stop=false; want true at the failure limit")
 	}
-	if !w.forceSingleConn {
+	if !w.forceSingleConn.Load() {
 		t.Error("forceSingleConn = false; want true after a rate-limit failure")
 	}
-	if w.rateLimitBackoffShift != 1 {
-		t.Errorf("rateLimitBackoffShift = %d; want 1", w.rateLimitBackoffShift)
+	if w.rateLimitBackoffShift.Load() != 1 {
+		t.Errorf("rateLimitBackoffShift = %d; want 1", w.rateLimitBackoffShift.Load())
 	}
 	cur, err := ha.Store.Meta().GetIMAPImportAccount(ctx, acc.ID)
 	if err != nil {
@@ -143,7 +143,7 @@ func TestForceSingleConnSkipsExtraConnections(t *testing.T) {
 	// are opened once single-conn mode is forced.
 	cd := &countingDialer{inner: &fakeDialer{ts: ts}}
 	w.opts.dialer = cd
-	w.forceSingleConn = true
+	w.forceSingleConn.Store(true)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

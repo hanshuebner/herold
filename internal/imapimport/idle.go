@@ -86,7 +86,7 @@ func (w *accountWorker) runIDLELoop(ctx context.Context, primary Conn) error {
 	// connection is used at all: "single" when a sticky rate-limit fallback
 	// (REQ-IMAP-IMP-73) makes the primary serve sync rounds too, "dual"
 	// otherwise.
-	if w.forceSingleConn {
+	if w.forceSingleConn.Load() {
 		w.status.setConnMode("single")
 	} else {
 		w.status.setConnMode("dual")
@@ -96,7 +96,7 @@ func (w *accountWorker) runIDLELoop(ctx context.Context, primary Conn) error {
 		slog.String("account_id", account.ID),
 		slog.Bool("idle", supportsIDLE),
 		slog.Bool("notify", supportsNOTIFY),
-		slog.Bool("single_conn", w.forceSingleConn),
+		slog.Bool("single_conn", w.forceSingleConn.Load()),
 	)
 
 	// Watch-mode selection (REQ-IMAP-IMP-27/29): NOTIFY+IDLE > IDLE > poll.
@@ -117,40 +117,17 @@ func (w *accountWorker) runIDLELoop(ctx context.Context, primary Conn) error {
 // idleLoop drives the primary connection in a repeating IDLE → wake → sync
 // cycle when the upstream advertises IDLE but not NOTIFY. REQ-IMAP-IMP-20.
 func (w *accountWorker) idleLoop(ctx context.Context, primary Conn) error {
-	account := w.opts.account
-	log := w.opts.log
-
-	// We need INBOX selected on the primary connection so IDLE fires for
-	// INBOX updates (REQ-IMAP-IMP-20).  Other folders are handled via the
-	// periodic full-sync round triggered on each wake.
-	if _, err := primary.Select(ctx, "INBOX"); err != nil {
-		// If INBOX doesn't exist upstream yet that is non-fatal; we just
-		// won't receive IDLE notifications for it.
-		log.Debug("imapimport: INBOX SELECT before IDLE failed (non-fatal)",
-			slog.String("account_id", account.ID),
-			slog.String("error", err.Error()),
-		)
-	}
-
 	return w.idleLoopCore(ctx, primary)
 }
 
 // notifyIdleLoop drives the primary connection with NOTIFY+IDLE so events from
-// all personal mailboxes wake the sync loop (REQ-IMAP-IMP-27). It SELECTs
-// INBOX, issues NOTIFY SET, then runs the same IDLE wake→sync cycle as
+// all personal mailboxes wake the sync loop (REQ-IMAP-IMP-27). It issues
+// NOTIFY SET, then runs the same IDLE wake→sync cycle as
 // idleLoopCore. On a server NO/BAD rejection it falls back to idleLoopCore
 // (watch mode "idle") and logs once; the worker does not flip to errored.
 func (w *accountWorker) notifyIdleLoop(ctx context.Context, primary Conn) error {
 	account := w.opts.account
 	log := w.opts.log
-
-	// SELECT INBOX so IDLE delivers INBOX events (same as idleLoop).
-	if _, err := primary.Select(ctx, "INBOX"); err != nil {
-		log.Debug("imapimport: INBOX SELECT before NOTIFY+IDLE failed (non-fatal)",
-			slog.String("account_id", account.ID),
-			slog.String("error", err.Error()),
-		)
-	}
 
 	// Issue NOTIFY SET for SELECTED (all events) + PERSONAL (core events).
 	if err := primary.EnableNotify(ctx); err != nil {
@@ -181,16 +158,56 @@ func (w *accountWorker) notifyIdleLoop(ctx context.Context, primary Conn) error 
 }
 
 // idleLoopCore is the repeating IDLE → wake → sync inner loop shared by
-// idleLoop and notifyIdleLoop. It assumes the mailbox is already selected and
-// (for NOTIFY mode) NOTIFY SET has already been issued.
+// idleLoop and notifyIdleLoop. For NOTIFY mode, NOTIFY SET has already been
+// issued.
+//
+// INBOX is selected on the primary before each IDLE (REQ-IMAP-IMP-20). Mail
+// that is part of the mailbox a SELECT reports raises no event, so a SELECT
+// that shows INBOX ahead of its last sync starts a round. One such round runs
+// between two IDLEs; if INBOX still shows as ahead after it, the worker enters
+// IDLE and the next round starts at the latest after stateRecheckInterval, so a
+// server that always reports something new is synced at a bounded rate.
 func (w *accountWorker) idleLoopCore(ctx context.Context, primary Conn) error {
 	account := w.opts.account
 	log := w.opts.log
+
+	// inboxSelected is false while the primary may have another folder (or
+	// none) selected; caughtUp records that a round for mail found by SELECT
+	// has run since the last IDLE.
+	inboxSelected, caughtUp := false, false
 
 	for {
 		if ctx.Err() != nil {
 			return nil
 		}
+
+		// roundDue marks INBOX as ahead of its last sync while this
+		// iteration goes to IDLE.
+		roundDue := false
+		if !inboxSelected {
+			behind, err := w.selectInbox(ctx, primary)
+			// A failed SELECT (INBOX missing upstream) is non-fatal: IDLE
+			// runs without INBOX events and the SELECT is tried again.
+			inboxSelected = err == nil
+			if err != nil {
+				log.Debug("imapimport: INBOX SELECT before IDLE failed (non-fatal)",
+					slog.String("account_id", account.ID),
+					slog.String("error", err.Error()),
+				)
+			}
+			if behind && !caughtUp {
+				caughtUp = true
+				if w.runWakeRound(ctx, primary) {
+					inboxSelected = false
+				}
+				if w.stateChangedFromEnabled(ctx) {
+					return errStateChanged
+				}
+				continue
+			}
+			roundDue = behind
+		}
+		caughtUp = false
 
 		idleStart := w.opts.clk.Now()
 		// Phase: idle (blocking in IDLE command).
@@ -226,7 +243,9 @@ func (w *accountWorker) idleLoopCore(ctx context.Context, primary Conn) error {
 			if w.stateChangedFromEnabled(ctx) {
 				return errStateChanged
 			}
-			continue
+			if !roundDue {
+				continue
+			}
 
 		case waitErr := <-waitDone:
 			// Either an unsolicited update (waitErr == nil from our
@@ -243,30 +262,8 @@ func (w *accountWorker) idleLoopCore(ctx context.Context, primary Conn) error {
 			w.emitDebugEvent(ctx, "imapimport.idle.woke", "IDLE woke; scheduling sync round", nil)
 		}
 
-		// Run sync on the sync connection (second conn or primary in
-		// single-conn mode). REQ-IMAP-IMP-22 latency target is here.
-		w.status.setPhase(PhaseSyncing, w.opts.clk.Now())
-		syncErr := w.syncAfterWake(ctx, primary)
-		if syncErr != nil {
-			// Non-fatal: log and continue the IDLE loop (don't reconnect for
-			// a single failed sync round).
-			log.Warn("imapimport: sync after IDLE wake failed",
-				slog.String("account_id", account.ID),
-				slog.String("error", syncErr.Error()),
-			)
-			w.emitDebugEvent(ctx, "imapimport.sync.round.failed",
-				"sync round after IDLE wake failed: "+syncErr.Error(), nil)
-		} else {
-			syncNow := w.opts.clk.Now()
-			w.status.recordSyncOK(syncNow)
-			w.persistSuccessAt(ctx, syncNow)
-			snap := w.status.snapshot()
-			w.emitDebugEvent(ctx, "imapimport.sync.round.completed",
-				"sync round after IDLE wake completed",
-				map[string]string{
-					"messages_fetched": fmt.Sprintf("%d", snap.MessagesFetched),
-					"flags_propagated": fmt.Sprintf("%d", snap.FlagsPropagated),
-				})
+		if w.runWakeRound(ctx, primary) {
+			inboxSelected = false
 		}
 
 		// A runtime transition observed after the sync round re-dispatches
@@ -275,6 +272,55 @@ func (w *accountWorker) idleLoopCore(ctx context.Context, primary Conn) error {
 			return errStateChanged
 		}
 	}
+}
+
+// selectInbox selects INBOX on the primary and reports whether it holds
+// messages the last sync of INBOX did not see: UIDNEXT has grown, or
+// UIDVALIDITY has changed, compared with the folder cursor. An INBOX without a
+// cursor (excluded, or placed through another folder) reports false.
+func (w *accountWorker) selectInbox(ctx context.Context, primary Conn) (bool, error) {
+	si, err := primary.Select(ctx, "INBOX")
+	if err != nil {
+		return false, err
+	}
+	cursor, found, err := w.opts.store.Meta().GetIMAPImportFolderCursor(ctx, w.opts.account.ID, "INBOX")
+	if err != nil {
+		// The SELECT stands; the next event or reconnect syncs the folder.
+		w.opts.log.Warn("imapimport: reading the INBOX cursor failed",
+			slog.String("account_id", w.opts.account.ID),
+			slog.String("error", err.Error()))
+		return false, nil
+	}
+	return found && (cursor.UIDValidity != uint64(si.UIDValidity) || uint64(si.UIDNext) > cursor.UIDNext), nil
+}
+
+// runWakeRound runs one sync round from the IDLE loop and records its outcome.
+// A failed round is logged and leaves the loop running. It reports whether the
+// round ran over the primary, which leaves another folder selected there.
+// REQ-IMAP-IMP-22.
+func (w *accountWorker) runWakeRound(ctx context.Context, primary Conn) (onPrimary bool) {
+	w.status.setPhase(PhaseSyncing, w.opts.clk.Now())
+	onPrimary, syncErr := w.syncAfterWake(ctx, primary)
+	if syncErr != nil {
+		w.opts.log.Warn("imapimport: sync after IDLE wake failed",
+			slog.String("account_id", w.opts.account.ID),
+			slog.String("error", syncErr.Error()),
+		)
+		w.emitDebugEvent(ctx, "imapimport.sync.round.failed",
+			"sync round after IDLE wake failed: "+syncErr.Error(), nil)
+		return onPrimary
+	}
+	syncNow := w.opts.clk.Now()
+	w.status.recordSyncOK(syncNow)
+	w.persistSuccessAt(ctx, syncNow)
+	snap := w.status.snapshot()
+	w.emitDebugEvent(ctx, "imapimport.sync.round.completed",
+		"sync round after IDLE wake completed",
+		map[string]string{
+			"messages_fetched": fmt.Sprintf("%d", snap.MessagesFetched),
+			"flags_propagated": fmt.Sprintf("%d", snap.FlagsPropagated),
+		})
+	return onPrimary
 }
 
 // noopPollLoop drives the primary connection via periodic NOOP polling.
@@ -313,7 +359,7 @@ func (w *accountWorker) noopPollLoop(ctx context.Context, primary Conn) error {
 		}
 
 		w.status.setPhase(PhaseSyncing, w.opts.clk.Now())
-		if syncErr := w.syncAfterWake(ctx, primary); syncErr != nil {
+		if _, syncErr := w.syncAfterWake(ctx, primary); syncErr != nil {
 			log.Warn("imapimport: sync after NOOP poll failed",
 				slog.String("account_id", account.ID),
 				slog.String("error", syncErr.Error()),
@@ -349,10 +395,10 @@ func (w *accountWorker) noopPollLoop(ctx context.Context, primary Conn) error {
 // In sticky single-connection mode (a prior rate-limit / too-many-connections
 // rejection, REQ-IMAP-IMP-73), or when opening the on-demand connection is
 // refused, the round runs over the primary, which is NOT in IDLE at this point
-// (IDLE has been closed before this call).
-func (w *accountWorker) syncAfterWake(ctx context.Context, primary Conn) error {
-	if w.forceSingleConn {
-		return w.syncAllFolders(ctx, primary)
+// (IDLE has been closed before this call). onPrimary reports that case.
+func (w *accountWorker) syncAfterWake(ctx context.Context, primary Conn) (onPrimary bool, err error) {
+	if w.forceSingleConn.Load() {
+		return true, w.syncAllFolders(ctx, primary)
 	}
 
 	syncConn, err := w.openSecondaryConn(ctx)
@@ -362,14 +408,14 @@ func (w *accountWorker) syncAfterWake(ctx context.Context, primary Conn) error {
 		// transient and a fresh secondary is retried on the next round. Either
 		// way, run this round over the primary so the wake is not dropped.
 		w.noteSecondaryConnError(err)
-		if w.forceSingleConn {
+		if w.forceSingleConn.Load() {
 			w.status.setConnMode("single")
 		}
 		w.opts.log.Info("imapimport: on-demand FETCH connection unavailable; using primary for this round",
 			slog.String("account_id", w.opts.account.ID),
 			slog.String("reason", redactError(err)),
 		)
-		return w.syncAllFolders(ctx, primary)
+		return true, w.syncAllFolders(ctx, primary)
 	}
 	defer func() {
 		if logoutErr := syncConn.Logout(); logoutErr != nil {
@@ -379,7 +425,7 @@ func (w *accountWorker) syncAfterWake(ctx context.Context, primary Conn) error {
 		}
 		syncConn.Close()
 	}()
-	return w.syncAllFolders(ctx, syncConn)
+	return false, w.syncAllFolders(ctx, syncConn)
 }
 
 // openSecondaryConn dials a new authenticated connection to the same
