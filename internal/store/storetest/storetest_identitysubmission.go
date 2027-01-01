@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -582,5 +583,148 @@ func testIdentitySubmission_CTValidation_NilFields(t *testing.T, s store.Store) 
 	}
 	if got.PasswordCT != nil {
 		t.Errorf("PasswordCT = %v; want nil", got.PasswordCT)
+	}
+}
+
+// seedConditionalSubmission stores row and returns it as read back.
+func seedConditionalSubmission(t *testing.T, s store.Store, row store.IdentitySubmission) store.IdentitySubmission {
+	t.Helper()
+	ctx := ctxT(t)
+	if err := s.Meta().UpsertIdentitySubmission(ctx, row); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	got, err := s.Meta().GetIdentitySubmission(ctx, row.IdentityID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	return got
+}
+
+// conditionalSubmissionBase returns a password row for a fresh identity.
+func conditionalSubmissionBase(t *testing.T, s store.Store, email string) store.IdentitySubmission {
+	t.Helper()
+	p := mustInsertPrincipal(t, s, email)
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	return store.IdentitySubmission{
+		IdentityID:       mustMaterializeDefaultIdentity(t, s, p.ID),
+		SubmitHost:       "smtp.example.com",
+		SubmitPort:       587,
+		SubmitSecurity:   "starttls",
+		SubmitAuthMethod: "password",
+		SubmitUsername:   "user",
+		PasswordCT:       []byte("v1:pw"),
+		State:            store.IdentitySubmissionStateAuthFailed,
+		StateAt:          at,
+		CreatedAt:        at,
+	}
+}
+
+// submissionChanges are the configuration changes a conditional write has to
+// notice on a password row.
+var submissionChanges = map[string]func(*store.IdentitySubmission){
+	"password": func(r *store.IdentitySubmission) { r.PasswordCT = []byte("v1:other") },
+	"host":     func(r *store.IdentitySubmission) { r.SubmitHost = "smtp.other.example" },
+	"port":     func(r *store.IdentitySubmission) { r.SubmitPort = 465 },
+	"security": func(r *store.IdentitySubmission) { r.SubmitSecurity = "implicit_tls" },
+	"user":     func(r *store.IdentitySubmission) { r.SubmitUsername = "other" },
+	"method": func(r *store.IdentitySubmission) {
+		r.SubmitAuthMethod = "oauth2"
+		r.PasswordCT = nil
+		r.OAuthAccessCT = []byte("v1:at")
+	},
+}
+
+// testConditionalSubmissionWrite runs write against the unchanged row, against
+// each change made since the row was read, and against a removed row.
+func testConditionalSubmissionWrite(t *testing.T, s store.Store, email string,
+	write func(context.Context, store.IdentitySubmission) error,
+	written func(store.IdentitySubmission) bool,
+) {
+	t.Helper()
+	ctx := ctxT(t)
+	base := conditionalSubmissionBase(t, s, email)
+
+	read := seedConditionalSubmission(t, s, base)
+	if err := write(ctx, read); err != nil {
+		t.Fatalf("unchanged row: %v", err)
+	}
+	got, err := s.Meta().GetIdentitySubmission(ctx, base.IdentityID)
+	if err != nil || !written(got) || !bytes.Equal(got.PasswordCT, base.PasswordCT) || got.SubmitHost != base.SubmitHost {
+		t.Fatalf("unchanged row: %+v, %v", got, err)
+	}
+
+	for name, change := range submissionChanges {
+		read = seedConditionalSubmission(t, s, base)
+		changed := base
+		change(&changed)
+		want := seedConditionalSubmission(t, s, changed)
+		if err := write(ctx, read); !errors.Is(err, store.ErrConflict) {
+			t.Errorf("changed %s: err %v; want ErrConflict", name, err)
+		}
+		got, err := s.Meta().GetIdentitySubmission(ctx, base.IdentityID)
+		if err != nil || got.State != want.State || !got.StateAt.Equal(want.StateAt) ||
+			got.SubmitUsername != want.SubmitUsername || !bytes.Equal(got.PasswordCT, want.PasswordCT) {
+			t.Errorf("changed %s: row written: %+v, %v", name, got, err)
+		}
+	}
+
+	read = seedConditionalSubmission(t, s, base)
+	if err := s.Meta().DeleteIdentitySubmission(ctx, base.IdentityID); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if err := write(ctx, read); !errors.Is(err, store.ErrConflict) {
+		t.Errorf("removed row: err %v; want ErrConflict", err)
+	}
+	if _, err := s.Meta().GetIdentitySubmission(ctx, base.IdentityID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("removed row is back: %v", err)
+	}
+}
+
+func testIdentitySubmission_UpdateKeepingPassword(t *testing.T, s store.Store) {
+	testConditionalSubmissionWrite(t, s, "sub-keep@example.com",
+		func(ctx context.Context, read store.IdentitySubmission) error {
+			return s.Meta().UpdateIdentitySubmissionKeepingPassword(ctx, read, "renamed")
+		},
+		func(got store.IdentitySubmission) bool {
+			return got.SubmitUsername == "renamed" && got.State == store.IdentitySubmissionStateOK
+		})
+}
+
+func testIdentitySubmission_SetState(t *testing.T, s store.Store) {
+	at := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+	write := func(ctx context.Context, read store.IdentitySubmission) error {
+		return s.Meta().SetIdentitySubmissionState(ctx, read, store.IdentitySubmissionStateOK, at)
+	}
+	written := func(got store.IdentitySubmission) bool {
+		return got.State == store.IdentitySubmissionStateOK && got.StateAt.Equal(at) && got.SubmitUsername == "user"
+	}
+	testConditionalSubmissionWrite(t, s, "sub-state@example.com", write, written)
+
+	// A save of the same values moves StateAt; an OAuth token refresh that
+	// keeps it does not count as a change.
+	ctx := ctxT(t)
+	base := conditionalSubmissionBase(t, s, "sub-state-oauth@example.com")
+	base.SubmitAuthMethod, base.PasswordCT = "oauth2", nil
+	base.OAuthAccessCT = []byte("v1:at")
+	base.OAuthTokenEndpoint, base.OAuthClientID = "https://idp.example/token", "client"
+
+	read := seedConditionalSubmission(t, s, base)
+	refreshed := read
+	refreshed.OAuthAccessCT = []byte("v1:at2")
+	seedConditionalSubmission(t, s, refreshed)
+	if err := write(ctx, read); err != nil {
+		t.Fatalf("refreshed token: %v", err)
+	}
+	got, err := s.Meta().GetIdentitySubmission(ctx, base.IdentityID)
+	if err != nil || string(got.OAuthAccessCT) != "v1:at2" || got.State != store.IdentitySubmissionStateOK {
+		t.Fatalf("refreshed token: %+v, %v", got, err)
+	}
+
+	read = seedConditionalSubmission(t, s, base)
+	saved := base
+	saved.StateAt = base.StateAt.Add(time.Second)
+	seedConditionalSubmission(t, s, saved)
+	if err := write(ctx, read); !errors.Is(err, store.ErrConflict) {
+		t.Errorf("saved again: err %v; want ErrConflict", err)
 	}
 }

@@ -180,6 +180,38 @@ func (m *metadata) UpdateIdentitySubmissionKeepingPassword(ctx context.Context, 
 	})
 }
 
+func (m *metadata) SetIdentitySubmissionState(ctx context.Context, read store.IdentitySubmission, state store.IdentitySubmissionState, at time.Time) error {
+	nowUs := usMicros(m.s.clock.Now().UTC())
+	return m.runTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE identity_submission
+			   SET state = ?, state_at_us = ?, updated_at_us = ?
+			 WHERE identity_id = ? AND submit_auth_method = ?
+			   AND submit_host = ? AND submit_port = ? AND submit_security = ?
+			   AND COALESCE(submit_username, '') = ? AND password_ct IS ?
+			   AND COALESCE(oauth_token_endpoint, '') = ?
+			   AND COALESCE(oauth_client_id, '') = ?
+			   AND state_at_us = ?`,
+			string(state), usMicros(at), nowUs,
+			read.IdentityID, read.SubmitAuthMethod,
+			read.SubmitHost, read.SubmitPort, read.SubmitSecurity,
+			read.SubmitUsername, nullOrBytes(read.PasswordCT),
+			read.OAuthTokenEndpoint, read.OAuthClientID,
+			usMicros(read.StateAt))
+		if err != nil {
+			return mapErr(err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("storesqlite: SetIdentitySubmissionState rows affected: %w", err)
+		}
+		if n == 0 {
+			return store.ErrConflict
+		}
+		return nil
+	})
+}
+
 func (m *metadata) GetIdentitySubmission(ctx context.Context, identityID string) (store.IdentitySubmission, error) {
 	row := m.s.db.QueryRowContext(ctx,
 		`SELECT `+identitySubmissionSelectCols+` FROM identity_submission WHERE identity_id = ?`,

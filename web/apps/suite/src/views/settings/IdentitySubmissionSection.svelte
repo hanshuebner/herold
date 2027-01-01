@@ -232,10 +232,36 @@
           diagnostic: detail?.diagnostic ?? err.message,
         };
       } else {
+        if (err instanceof ApiError && err.status === 409) {
+          // Saved or removed elsewhere while the connection was tested.
+          await showCurrentConfiguration();
+        }
         saveError = describeSubmissionError(err);
       }
     } finally {
       saving = false;
+    }
+  }
+
+  function resetFields(): void {
+    host = '';
+    port = 587;
+    security = 'starttls';
+    authMethod = 'password';
+    authUser = identity.email;
+    password = '';
+  }
+
+  /**
+   * Re-reads the configuration. The fields follow a configured one through the
+   * pre-fill effect; a removed one leaves them at their defaults.
+   */
+  async function showCurrentConfiguration(): Promise<void> {
+    await handle.refresh();
+    if (handle.data?.configured) {
+      password = '';
+    } else {
+      resetFields();
     }
   }
 
@@ -254,12 +280,7 @@
       if (domainAuthoritative) {
         useExternal = false;
       }
-      host = '';
-      port = 587;
-      security = 'starttls';
-      authMethod = 'password';
-      authUser = identity.email;
-      password = '';
+      resetFields();
       probeError = null;
       saveError = null;
       await handle.refresh();
@@ -489,6 +510,10 @@
           <span>{t('settings.submission.useExternal')}</span>
         </label>
       </div>
+    {/if}
+
+    {#if !useExternal && saveError}
+      <p class="form-error" role="alert">{saveError}</p>
     {/if}
 
     {#if useExternal}

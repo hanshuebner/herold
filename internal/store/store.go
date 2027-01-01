@@ -2131,6 +2131,16 @@ type Metadata interface {
 	// returned otherwise, a removed row included.
 	UpdateIdentitySubmissionKeepingPassword(ctx context.Context, read IdentitySubmission, username string) error
 
+	// SetIdentitySubmissionState records the outcome of an attempt made with
+	// the configuration read: it writes State and StateAt and no other part of
+	// the row. The write happens only while authentication method, host, port,
+	// security mode, user name, password ciphertext, OAuth token endpoint and
+	// client id, and StateAt still equal those of read, and ErrConflict is
+	// returned otherwise, a removed row included. OAuth tokens are left out of
+	// the comparison, so a token refreshed during the attempt does not count
+	// as a change.
+	SetIdentitySubmissionState(ctx context.Context, read IdentitySubmission, state IdentitySubmissionState, at time.Time) error
+
 	// GetIdentitySubmission returns the submission config for identityID.
 	// Returns ErrNotFound when no row is present (i.e., the identity
 	// uses herold's default outbound queue).

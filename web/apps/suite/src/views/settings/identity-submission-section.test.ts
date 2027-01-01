@@ -992,3 +992,52 @@ describe('IdentitySubmissionSection OAuth to password (re #605)', () => {
     }));
   });
 });
+
+describe('IdentitySubmissionSection changed elsewhere (re #611)', () => {
+  const configured = {
+    configured: true,
+    submit_host: 'smtp.example.com',
+    submit_port: 587,
+    submit_security: 'starttls',
+    submit_auth_method: 'password',
+    available_oauth_providers: [] as string[],
+    domain_authoritative: true,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    _mockHandle.status = 'ready';
+    _mockHandle.data = { ...configured, domain_authoritative: false };
+    _mockHandle.error = null;
+  });
+
+  async function saveIntoConflict(current: typeof _mockHandle.data): Promise<void> {
+    const { ApiError } = await import('../../lib/api/client');
+    vi.mocked(putSubmission).mockRejectedValueOnce(
+      new ApiError(409, 'HTTP 409', { type: 'https://netzhansa.com/problems/submission_changed' }),
+    );
+    _mockHandle.refresh.mockImplementationOnce(async () => {
+      _mockHandle.data = current;
+    });
+    render(IdentitySubmissionSection, { props: { identity: IDENTITY } });
+    await fireEvent.input(screen.getByLabelText('Host'), { target: { value: 'smtp.typed.example' } });
+    await fireEvent.input(screen.getByLabelText(/^Password/), { target: { value: 'typed' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save and test connection' }));
+    await screen.findByText(/configuration changed while the connection was tested/);
+  }
+
+  it('reads the configuration again after a 409', async () => {
+    await saveIntoConflict({ ...configured, domain_authoritative: false });
+    expect(_mockHandle.refresh).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText(/^Password/)).toHaveValue('');
+  });
+
+  it('empties the fields when the configuration was removed', async () => {
+    await saveIntoConflict({
+      configured: false,
+      available_oauth_providers: [],
+      domain_authoritative: false,
+    });
+    expect(screen.getByLabelText('Host')).toHaveValue('');
+  });
+});

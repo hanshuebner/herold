@@ -174,6 +174,34 @@ func (m *metadata) UpdateIdentitySubmissionKeepingPassword(ctx context.Context, 
 	})
 }
 
+func (m *metadata) SetIdentitySubmissionState(ctx context.Context, read store.IdentitySubmission, state store.IdentitySubmissionState, at time.Time) error {
+	nowUs := usMicros(m.s.clock.Now().UTC())
+	return m.runTx(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			UPDATE identity_submission
+			   SET state = $1, state_at_us = $2, updated_at_us = $3
+			 WHERE identity_id = $4 AND submit_auth_method = $5
+			   AND submit_host = $6 AND submit_port = $7 AND submit_security = $8
+			   AND COALESCE(submit_username, '') = $9 AND password_ct IS NOT DISTINCT FROM $10
+			   AND COALESCE(oauth_token_endpoint, '') = $11
+			   AND COALESCE(oauth_client_id, '') = $12
+			   AND state_at_us = $13`,
+			string(state), usMicros(at), nowUs,
+			read.IdentityID, read.SubmitAuthMethod,
+			read.SubmitHost, read.SubmitPort, read.SubmitSecurity,
+			read.SubmitUsername, pgNullBytes(read.PasswordCT),
+			read.OAuthTokenEndpoint, read.OAuthClientID,
+			usMicros(read.StateAt))
+		if err != nil {
+			return mapErr(err)
+		}
+		if tag.RowsAffected() == 0 {
+			return store.ErrConflict
+		}
+		return nil
+	})
+}
+
 func (m *metadata) GetIdentitySubmission(ctx context.Context, identityID string) (store.IdentitySubmission, error) {
 	row := m.s.pool.QueryRow(ctx,
 		`SELECT `+identitySubmissionSelectColsPG+` FROM identity_submission WHERE identity_id = $1`,
