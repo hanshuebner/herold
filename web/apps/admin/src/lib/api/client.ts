@@ -19,7 +19,7 @@
  * waits for elevation, then retries the request once (REQ-AS-20..23, re #79).
  */
 
-import { parseStepUpMethods, type StepUpMethods } from '@herold/design-system/step-up';
+import { parseStepUpMethods, strandedAccounts, type StepUpMethods } from '@herold/design-system/step-up';
 import { t } from '../i18n/i18n.svelte';
 
 export interface ApiResponse<T> {
@@ -177,6 +177,13 @@ async function request<T>(
       if (parts.length === 0 && errBody.message) parts.push(errBody.message);
       if (parts.length === 0 && errBody.error) parts.push(errBody.error);
       errorMessage = parts.length > 0 ? parts.join(': ') : `HTTP ${response.status}`;
+      const stranded = strandedAccounts(problem);
+      if (stranded) {
+        errorMessage = t(
+          path.endsWith('/totp') ? 'secondFactor.refused.totp' : 'secondFactor.refused.change',
+          { accounts: stranded.join(', ') },
+        );
+      }
     } catch {
       errorMessage = `HTTP ${response.status}`;
     }

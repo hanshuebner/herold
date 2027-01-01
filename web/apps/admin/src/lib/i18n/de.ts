@@ -1088,4 +1088,6 @@ export const de = {
   'apps.error.disableFailed': 'Die App konnte nicht deaktiviert werden',
   'apps.error.accessFailed': 'Der Zugriff konnte nicht geändert werden',
   'apps.error.removeFailed': 'Die App konnte nicht entfernt werden',
+  'secondFactor.refused.totp': 'Nicht deaktiviert. Administratoren brauchen einen zweiten Faktor, und diese Konten hätten dann keinen: {accounts}. Verknüpfen Sie zuerst einen Anmeldeanbieter, der als zweiter Faktor zählt, oder entziehen Sie die Administratorrolle.',
+  'secondFactor.refused.change': 'Nicht geändert. Administratoren brauchen einen zweiten Faktor, und diese Konten hätten dann keinen: {accounts}. Richten Sie für sie zuerst TOTP ein oder entziehen Sie ihnen die Administratorrolle und versuchen Sie es dann erneut.',
 };

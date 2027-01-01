@@ -2494,4 +2494,7 @@ export const en = {
   'settings.submission.reconnect': 'Reconnect',
   'externalAccounts.repairFailed': 'Could not start the reconnect: {error}',
   'settings.import.fieldRefreshToken': 'Refresh token',
+  'settings.security.secondFactorRefused.totp': 'Not switched off. An administrator needs a second factor, and these accounts would have none: {accounts}. First link a sign-in provider that counts as a second factor, or remove the administrator role.',
+  'settings.security.secondFactorRefused.change': 'Not changed. An administrator needs a second factor, and these accounts would have none: {accounts}. First set up TOTP for them or remove their administrator role, then try again.',
+  'settings.submission.testModal.openWindow': 'Open the sign-in window',
 } as const;

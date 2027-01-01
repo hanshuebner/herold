@@ -222,7 +222,7 @@
     position: fixed;
     inset: 0;
     background: rgba(0, 0, 0, 0.6);
-    z-index: 999;
+    z-index: 1100;
     cursor: default;
   }
 
@@ -232,7 +232,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    z-index: 1000;
+    z-index: 1101;
     pointer-events: none;
     padding: var(--spacing-05);
   }

@@ -17,7 +17,7 @@
    *     (never "*") and checks event.data.type === "herold:oauth-result".
    */
   import { connectionTest } from './connection-test.svelte';
-  import { startOAuthPopup } from '../api/identity-submission';
+  import { openOAuthWindow, startOAuthPopup } from '../api/identity-submission';
   import { ApiError } from '../api/client';
   import Button from '@herold/design-system/Button.svelte';
   import { t } from '../i18n/i18n.svelte';
@@ -37,6 +37,8 @@
   let phase = $state<Phase>('result');
   let reauthDetail = $state('');
   let popupError = $state('');
+  /** The consent address of a window the browser blocked. */
+  let blockedUrl = $state('');
 
   // Reset internal state whenever a new dialog opens.
   $effect(() => {
@@ -82,11 +84,13 @@
     if (!ctx || !ctx.provider) return;
 
     popupError = '';
+    blockedUrl = '';
     phase = 'authorizing';
 
     let popup: Window | null = null;
+    let authUrl = '';
     try {
-      popup = await startOAuthPopup(ctx.identityId, ctx.provider);
+      ({ popup, authUrl } = await startOAuthPopup(ctx.identityId, ctx.provider));
     } catch (err) {
       const msg =
         err instanceof ApiError
@@ -102,10 +106,25 @@
     if (!popup) {
       // window.open returned null (blocked by the browser).
       popupError = t('settings.submission.testModal.popupBlocked');
+      blockedUrl = authUrl;
       phase = 'result';
       return;
     }
 
+    watch(popup);
+  }
+
+  /** Open a blocked window again, from a click. */
+  function openBlocked(): void {
+    const popup = openOAuthWindow(blockedUrl);
+    if (!popup) return;
+    popupError = '';
+    blockedUrl = '';
+    phase = 'authorizing';
+    watch(popup);
+  }
+
+  function watch(popup: Window): void {
     // Listen for the completion message from the popup completion page.
     let settled = false;
 
@@ -137,7 +156,7 @@
     // Poll for the popup being closed without sending a message (user closed
     // the window manually before completing the flow).
     const closedPoll = setInterval(() => {
-      if (popup!.closed && !settled) {
+      if (popup.closed && !settled) {
         settled = true;
         window.removeEventListener('message', onMessage);
         clearInterval(closedPoll);
@@ -259,7 +278,12 @@
           {/if}
         </div>
         <div class="actions">
-          {#if showReauthBtn}
+          {#if blockedUrl}
+            <Button variant="secondary" onclick={openBlocked}>
+              {t('settings.submission.testModal.openWindow')}
+            </Button>
+          {/if}
+          {#if showReauthBtn && !blockedUrl}
             <Button variant="secondary" onclick={() => void reauthorize()}>
               {t('settings.submission.testModal.reauthorize')}
             </Button>

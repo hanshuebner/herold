@@ -459,3 +459,19 @@ export function takeStepUpReturn(): StepUpReturn | null {
   pendingReturn = null;
   return r;
 }
+
+// ── Refused changes to a second factor ─────────────────────────────────────
+
+/**
+ * The accounts named by a 409 `admin_second_factor_required` problem body:
+ * the change would have left these admins without a second factor
+ * (REQ-AUTH-44). Null for any other problem.
+ */
+export function strandedAccounts(problem: unknown): string[] | null {
+  const p = problem as { type?: unknown; accounts?: unknown } | null | undefined;
+  if (typeof p?.type !== 'string' || !p.type.endsWith('/admin_second_factor_required')) return null;
+  const list = Array.isArray(p.accounts) ? p.accounts : [];
+  return list
+    .map((a) => (a as { email?: unknown }).email)
+    .filter((e): e is string => typeof e === 'string');
+}

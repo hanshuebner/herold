@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { strandedAccounts } from '@herold/design-system/step-up';
   /**
    * Security settings panel — Phase 4 (REQ-ADM-203).
    *
@@ -228,7 +229,7 @@
       totpDisablePassword = '';
       toast.show({ message: t('settings.security.twoFactorDisabledToast'), timeoutMs: 4000 });
     } catch (err) {
-      totpDisableError = errorMessage(err);
+      totpDisableError = errorMessage(err, 'settings.security.secondFactorRefused.totp');
     } finally {
       totpLoading = false;
     }
@@ -329,8 +330,12 @@
 
   // --- Helpers ---
 
-  function errorMessage(err: unknown): string {
-    if (err instanceof ApiError) return err.message;
+  /** `refused` words a 409 that keeps an admin's second factor. */
+  function errorMessage(err: unknown, refused = 'settings.security.secondFactorRefused.change'): string {
+    if (err instanceof ApiError) {
+      const stranded = strandedAccounts(err.detail);
+      return stranded ? t(refused, { accounts: stranded.join(', ') }) : err.message;
+    }
     if (err instanceof Error) return err.message;
     return String(err);
   }

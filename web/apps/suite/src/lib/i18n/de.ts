@@ -2523,4 +2523,7 @@ export const de = {
   'settings.submission.reconnect': 'Neu verbinden',
   'externalAccounts.repairFailed': 'Die Neuverbindung konnte nicht gestartet werden: {error}',
   'settings.import.fieldRefreshToken': 'Refresh-Token',
+  'settings.security.secondFactorRefused.totp': 'Nicht deaktiviert. Administratoren brauchen einen zweiten Faktor, und diese Konten hätten dann keinen: {accounts}. Verknüpfen Sie zuerst einen Anmeldeanbieter, der als zweiter Faktor zählt, oder entziehen Sie die Administratorrolle.',
+  'settings.security.secondFactorRefused.change': 'Nicht geändert. Administratoren brauchen einen zweiten Faktor, und diese Konten hätten dann keinen: {accounts}. Richten Sie für sie zuerst TOTP ein oder entziehen Sie ihnen die Administratorrolle und versuchen Sie es dann erneut.',
+  'settings.submission.testModal.openWindow': 'Anmeldefenster öffnen',
 } as const;
