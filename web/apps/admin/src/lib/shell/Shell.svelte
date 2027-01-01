@@ -19,6 +19,7 @@
     { labelKey: 'shell.nav.oidcProviders', path: '/oidc-providers', segment: 'oidc-providers' },
     { labelKey: 'shell.nav.apps', path: '/apps', segment: 'apps' },
     { labelKey: 'shell.nav.queue', path: '/queue', segment: 'queue' },
+    { labelKey: 'shell.nav.spam', path: '/spam', segment: 'spam' },
     { labelKey: 'shell.nav.audit', path: '/audit', segment: 'audit' },
     { labelKey: 'shell.nav.events', path: '/events', segment: 'events' },
     { labelKey: 'shell.nav.imapImports', path: '/imap-imports', segment: 'imap-imports' },

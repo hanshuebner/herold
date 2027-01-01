@@ -33,6 +33,7 @@
   import IMAPImportsView from './views/IMAPImportsView.svelte';
   import SettingsView from './views/SettingsView.svelte';
   import HelpView from './views/HelpView.svelte';
+  import SpamView from './views/SpamView.svelte';
   import NotFoundView from './views/NotFoundView.svelte';
 
   // Admin-global keyboard shortcuts.
@@ -100,6 +101,12 @@
     key: 'g h',
     description: t('shortcuts.goHelp'),
     action: () => router.navigate('/help'),
+  });
+
+  keyboard.registerGlobal({
+    key: 'g f',
+    description: t('shortcuts.goSpam'),
+    action: () => router.navigate('/spam'),
   });
 
   // Hydrate the locale (and any future settings) once the principal is
@@ -339,6 +346,8 @@
       <QueueItemView id={queueId} />
     {:else if router.matches('queue')}
       <QueueView />
+    {:else if router.matches('spam')}
+      <SpamView />
     {:else if router.matches('audit')}
       <AuditView />
     {:else if router.matches('events')}

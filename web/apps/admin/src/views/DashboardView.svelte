@@ -231,6 +231,9 @@
     <div class="card" class:card-warning={dashboard.spamStatus?.enabled === false}>
       <div class="card-header">
         <h2 class="card-title">{t('dashboard.spam.title')}</h2>
+        <button type="button" class="card-link" onclick={() => router.navigate('/spam')}>
+          {t('dashboard.spam.statistics')}
+        </button>
       </div>
 
       {#if dashboard.spamStatusError}
