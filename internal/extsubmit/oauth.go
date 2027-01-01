@@ -32,21 +32,17 @@ type OAuthClientCredentials struct {
 	TokenEndpoint string
 }
 
-// SubmissionUpsertStore is the minimal store interface the Refresher needs:
-// a single method to persist the updated IdentitySubmission after a refresh.
-// It is satisfied by store.Metadata (via any concrete store backend) and by
-// trivial test doubles.
-type SubmissionUpsertStore interface {
-	UpsertIdentitySubmission(ctx context.Context, sub store.IdentitySubmission) error
+// TokenStore is the store surface the Refresher needs to persist a refreshed
+// token. It is satisfied by store.Metadata and by trivial test doubles.
+type TokenStore interface {
+	UpdateIdentitySubmissionOAuthTokens(ctx context.Context, read, refreshed store.IdentitySubmission) error
 }
 
 // Refresher holds the dependency surface needed to refresh an OAuth2 access
 // token for one IdentitySubmission and persist the result.
 type Refresher struct {
-	// Meta is the store used to upsert the updated IdentitySubmission after a
-	// successful refresh. Accepts any store.Metadata value or a test double
-	// that implements SubmissionUpsertStore.
-	Meta SubmissionUpsertStore
+	// Meta persists the token fields after a successful refresh.
+	Meta TokenStore
 	// DataKey is the 32-byte AEAD key used by secrets.Seal / secrets.Open.
 	DataKey []byte
 	// Now is a clock function injected for deterministic testing.
@@ -65,8 +61,12 @@ func (r *Refresher) now() time.Time {
 // is not within the refresh window (or has already expired), Refresh contacts
 // the token endpoint using sub.OAuthRefreshCT.
 //
-// On success it seals the new token, updates sub in the store, and returns
-// the plaintext access token for immediate use.
+// On success it seals the new token, writes the token fields of the row, and
+// returns the plaintext access token for immediate use. A refresh leaves State
+// and StateAt alone: only an attempt against the SMTP server says whether the
+// credentials work. When the configuration was removed or replaced since sub
+// was read, nothing is written and the token is still returned, so that the
+// attempt in progress finishes with the configuration it started with.
 //
 // On a 4xx response from the token endpoint, Refresh returns ErrAuthFailed.
 // Any other error (network, seal/open failure) is returned as-is.
@@ -140,10 +140,9 @@ func (r *Refresher) Refresh(ctx context.Context, sub store.IdentitySubmission, c
 	if !newToken.Expiry.IsZero() {
 		updated.RefreshDue = newToken.Expiry.Add(-RefreshLeadTime)
 	}
-	updated.State = store.IdentitySubmissionStateOK
-	updated.StateAt = r.now()
 
-	if err := r.Meta.UpsertIdentitySubmission(ctx, updated); err != nil {
+	err = r.Meta.UpdateIdentitySubmissionOAuthTokens(ctx, sub, updated)
+	if err != nil && !errors.Is(err, store.ErrConflict) {
 		return "", fmt.Errorf("extsubmit: persist refreshed token: %w", err)
 	}
 

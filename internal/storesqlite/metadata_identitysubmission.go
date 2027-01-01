@@ -212,6 +212,45 @@ func (m *metadata) SetIdentitySubmissionState(ctx context.Context, read store.Id
 	})
 }
 
+func (m *metadata) UpdateIdentitySubmissionOAuthTokens(ctx context.Context, read, refreshed store.IdentitySubmission) error {
+	if err := store.ValidateIdentitySubmissionCTs(refreshed); err != nil {
+		return err
+	}
+	nowUs := usMicros(m.s.clock.Now().UTC())
+	return m.runTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE identity_submission
+			   SET oauth_access_ct = ?, oauth_refresh_ct = ?,
+			       oauth_expires_at_us = ?, refresh_due_us = ?, updated_at_us = ?
+			 WHERE identity_id = ? AND submit_auth_method = ?
+			   AND submit_host = ? AND submit_port = ? AND submit_security = ?
+			   AND COALESCE(submit_username, '') = ?
+			   AND password_ct IS ?
+			   AND COALESCE(oauth_token_endpoint, '') = ?
+			   AND COALESCE(oauth_client_id, '') = ?
+			   AND oauth_refresh_ct IS ?
+			   AND oauth_client_secret_ct IS ?`,
+			nullOrBytes(refreshed.OAuthAccessCT), nullOrBytes(refreshed.OAuthRefreshCT),
+			nullOrMicros(refreshed.OAuthExpiresAt), nullOrMicros(refreshed.RefreshDue), nowUs,
+			read.IdentityID, read.SubmitAuthMethod,
+			read.SubmitHost, read.SubmitPort, read.SubmitSecurity,
+			read.SubmitUsername, nullOrBytes(read.PasswordCT),
+			read.OAuthTokenEndpoint, read.OAuthClientID,
+			nullOrBytes(read.OAuthRefreshCT), nullOrBytes(read.OAuthClientSecretCT))
+		if err != nil {
+			return mapErr(err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("storesqlite: UpdateIdentitySubmissionOAuthTokens rows affected: %w", err)
+		}
+		if n == 0 {
+			return store.ErrConflict
+		}
+		return nil
+	})
+}
+
 func (m *metadata) GetIdentitySubmission(ctx context.Context, identityID string) (store.IdentitySubmission, error) {
 	row := m.s.db.QueryRowContext(ctx,
 		`SELECT `+identitySubmissionSelectCols+` FROM identity_submission WHERE identity_id = ?`,

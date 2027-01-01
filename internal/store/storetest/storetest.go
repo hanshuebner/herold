@@ -492,6 +492,7 @@ func Run(t *testing.T, f Factory) {
 		{"IdentitySubmission_GetNotFound", testIdentitySubmission_GetNotFound},
 		{"IdentitySubmission_StateTransition", testIdentitySubmission_StateTransition},
 		{"IdentitySubmission_UpdateKeepingPassword", testIdentitySubmission_UpdateKeepingPassword},
+		{"IdentitySubmission_UpdateOAuthTokens", testIdentitySubmission_UpdateOAuthTokens},
 		{"IdentitySubmission_SetState", testIdentitySubmission_SetState},
 		{"IdentitySubmission_Delete_NotFoundAfter", testIdentitySubmission_Delete_NotFoundAfter},
 		{"IdentitySubmission_Cascade_OnIdentityDelete", testIdentitySubmission_Cascade},

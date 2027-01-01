@@ -22,7 +22,7 @@ type trackingMeta struct {
 	upserted []store.IdentitySubmission
 }
 
-func (m *trackingMeta) UpsertIdentitySubmission(_ context.Context, sub store.IdentitySubmission) error {
+func (m *trackingMeta) UpdateIdentitySubmissionOAuthTokens(_ context.Context, _, sub store.IdentitySubmission) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.upserted = append(m.upserted, sub)
@@ -103,8 +103,8 @@ func TestRefresher_HappyPath(t *testing.T) {
 	if string(pt) != "new-access-token-001" {
 		t.Errorf("sealed access token decrypts to %q; want new-access-token-001", string(pt))
 	}
-	if got.State != store.IdentitySubmissionStateOK {
-		t.Errorf("state after refresh = %q; want ok", got.State)
+	if got.State != sub.State || !got.StateAt.Equal(sub.StateAt) {
+		t.Errorf("refresh moved the state: %q at %v", got.State, got.StateAt)
 	}
 }
 

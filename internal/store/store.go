@@ -2167,6 +2167,15 @@ type Metadata interface {
 	// as a change.
 	SetIdentitySubmissionState(ctx context.Context, read IdentitySubmission, state IdentitySubmissionState, at time.Time) error
 
+	// UpdateIdentitySubmissionOAuthTokens writes the token fields of refreshed
+	// (access and refresh token ciphertext, expiry, refresh due time) and no
+	// other part of the row; State and StateAt stay. The write happens only
+	// while authentication method, host, port, security mode, user name,
+	// password ciphertext, token endpoint, client id, client secret and
+	// refresh token ciphertext still equal those of read, and ErrConflict is
+	// returned otherwise, a removed row included.
+	UpdateIdentitySubmissionOAuthTokens(ctx context.Context, read, refreshed IdentitySubmission) error
+
 	// GetIdentitySubmission returns the submission config for identityID.
 	// Returns ErrNotFound when no row is present (i.e., the identity
 	// uses herold's default outbound queue).

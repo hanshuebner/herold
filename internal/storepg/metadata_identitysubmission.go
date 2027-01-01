@@ -202,6 +202,41 @@ func (m *metadata) SetIdentitySubmissionState(ctx context.Context, read store.Id
 	})
 }
 
+func (m *metadata) UpdateIdentitySubmissionOAuthTokens(ctx context.Context, read, refreshed store.IdentitySubmission) error {
+	if err := store.ValidateIdentitySubmissionCTs(refreshed); err != nil {
+		return err
+	}
+	nowUs := usMicros(m.s.clock.Now().UTC())
+	return m.runTx(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			UPDATE identity_submission
+			   SET oauth_access_ct = $1, oauth_refresh_ct = $2,
+			       oauth_expires_at_us = $3, refresh_due_us = $4, updated_at_us = $5
+			 WHERE identity_id = $6 AND submit_auth_method = $7
+			   AND submit_host = $8 AND submit_port = $9 AND submit_security = $10
+			   AND COALESCE(submit_username, '') = $11
+			   AND password_ct IS NOT DISTINCT FROM $12
+			   AND COALESCE(oauth_token_endpoint, '') = $13
+			   AND COALESCE(oauth_client_id, '') = $14
+			   AND oauth_refresh_ct IS NOT DISTINCT FROM $15
+			   AND oauth_client_secret_ct IS NOT DISTINCT FROM $16`,
+			pgNullBytes(refreshed.OAuthAccessCT), pgNullBytes(refreshed.OAuthRefreshCT),
+			pgNullMicros(refreshed.OAuthExpiresAt), pgNullMicros(refreshed.RefreshDue), nowUs,
+			read.IdentityID, read.SubmitAuthMethod,
+			read.SubmitHost, read.SubmitPort, read.SubmitSecurity,
+			read.SubmitUsername, pgNullBytes(read.PasswordCT),
+			read.OAuthTokenEndpoint, read.OAuthClientID,
+			pgNullBytes(read.OAuthRefreshCT), pgNullBytes(read.OAuthClientSecretCT))
+		if err != nil {
+			return mapErr(err)
+		}
+		if tag.RowsAffected() == 0 {
+			return store.ErrConflict
+		}
+		return nil
+	})
+}
+
 func (m *metadata) GetIdentitySubmission(ctx context.Context, identityID string) (store.IdentitySubmission, error) {
 	row := m.s.pool.QueryRow(ctx,
 		`SELECT `+identitySubmissionSelectColsPG+` FROM identity_submission WHERE identity_id = $1`,

@@ -700,8 +700,8 @@ func testIdentitySubmission_SetState(t *testing.T, s store.Store) {
 	}
 	testConditionalSubmissionWrite(t, s, "sub-state@example.com", write, written)
 
-	// A save of the same values moves StateAt; an OAuth token refresh that
-	// keeps it does not count as a change.
+	// A save of the same values moves StateAt; a token refresh does not move
+	// it and does not count as a change.
 	ctx := ctxT(t)
 	base := conditionalSubmissionBase(t, s, "sub-state-oauth@example.com")
 	base.SubmitAuthMethod, base.PasswordCT = "oauth2", nil
@@ -711,7 +711,9 @@ func testIdentitySubmission_SetState(t *testing.T, s store.Store) {
 	read := seedConditionalSubmission(t, s, base)
 	refreshed := read
 	refreshed.OAuthAccessCT = []byte("v1:at2")
-	seedConditionalSubmission(t, s, refreshed)
+	if err := s.Meta().UpdateIdentitySubmissionOAuthTokens(ctx, read, refreshed); err != nil {
+		t.Fatalf("token write: %v", err)
+	}
 	if err := write(ctx, read); err != nil {
 		t.Fatalf("refreshed token: %v", err)
 	}
@@ -726,5 +728,78 @@ func testIdentitySubmission_SetState(t *testing.T, s store.Store) {
 	seedConditionalSubmission(t, s, saved)
 	if err := write(ctx, read); !errors.Is(err, store.ErrConflict) {
 		t.Errorf("saved again: err %v; want ErrConflict", err)
+	}
+}
+
+func testIdentitySubmission_UpdateOAuthTokens(t *testing.T, s store.Store) {
+	ctx := ctxT(t)
+	base := conditionalSubmissionBase(t, s, "sub-tokens@example.com")
+	base.SubmitAuthMethod, base.PasswordCT = "oauth2", nil
+	base.OAuthAccessCT, base.OAuthRefreshCT = []byte("v1:at"), []byte("v1:rt")
+	base.OAuthTokenEndpoint, base.OAuthClientID = "https://idp.example/token", "client"
+	base.OAuthClientSecretCT = []byte("v1:secret")
+
+	refresh := func(read store.IdentitySubmission) error {
+		next := read
+		next.OAuthAccessCT, next.OAuthRefreshCT = []byte("v1:at2"), []byte("v1:rt2")
+		next.OAuthExpiresAt = base.StateAt.Add(time.Hour)
+		next.RefreshDue = base.StateAt.Add(50 * time.Minute)
+		// Fields outside the token fields are not written.
+		next.SubmitHost, next.State = "smtp.ignored.example", store.IdentitySubmissionStateOK
+		return s.Meta().UpdateIdentitySubmissionOAuthTokens(ctx, read, next)
+	}
+
+	read := seedConditionalSubmission(t, s, base)
+	if err := refresh(read); err != nil {
+		t.Fatalf("unchanged row: %v", err)
+	}
+	got, err := s.Meta().GetIdentitySubmission(ctx, base.IdentityID)
+	if err != nil || string(got.OAuthAccessCT) != "v1:at2" || string(got.OAuthRefreshCT) != "v1:rt2" ||
+		!got.OAuthExpiresAt.Equal(base.StateAt.Add(time.Hour)) ||
+		!got.RefreshDue.Equal(base.StateAt.Add(50*time.Minute)) {
+		t.Fatalf("tokens not written: %+v, %v", got, err)
+	}
+	if got.State != base.State || !got.StateAt.Equal(base.StateAt) || got.SubmitHost != base.SubmitHost {
+		t.Fatalf("other fields written: %+v", got)
+	}
+
+	changes := map[string]func(*store.IdentitySubmission){
+		"host":          func(r *store.IdentitySubmission) { r.SubmitHost = "smtp.other.example" },
+		"port":          func(r *store.IdentitySubmission) { r.SubmitPort = 465 },
+		"security":      func(r *store.IdentitySubmission) { r.SubmitSecurity = "implicit_tls" },
+		"user":          func(r *store.IdentitySubmission) { r.SubmitUsername = "other" },
+		"endpoint":      func(r *store.IdentitySubmission) { r.OAuthTokenEndpoint = "https://other.example/token" },
+		"client id":     func(r *store.IdentitySubmission) { r.OAuthClientID = "other" },
+		"client secret": func(r *store.IdentitySubmission) { r.OAuthClientSecretCT = []byte("v1:other") },
+		"refresh token": func(r *store.IdentitySubmission) { r.OAuthRefreshCT = []byte("v1:consent") },
+		"method": func(r *store.IdentitySubmission) {
+			r.SubmitAuthMethod, r.PasswordCT = "password", []byte("v1:pw")
+			r.OAuthAccessCT, r.OAuthRefreshCT = nil, nil
+		},
+	}
+	for name, change := range changes {
+		read = seedConditionalSubmission(t, s, base)
+		changed := base
+		change(&changed)
+		want := seedConditionalSubmission(t, s, changed)
+		if err := refresh(read); !errors.Is(err, store.ErrConflict) {
+			t.Errorf("changed %s: err %v; want ErrConflict", name, err)
+		}
+		got, err := s.Meta().GetIdentitySubmission(ctx, base.IdentityID)
+		if err != nil || !bytes.Equal(got.OAuthAccessCT, want.OAuthAccessCT) ||
+			!bytes.Equal(got.OAuthRefreshCT, want.OAuthRefreshCT) {
+			t.Errorf("changed %s: row written: %+v, %v", name, got, err)
+		}
+	}
+
+	read = seedConditionalSubmission(t, s, base)
+	if err := s.Meta().DeleteIdentitySubmission(ctx, base.IdentityID); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if err := refresh(read); !errors.Is(err, store.ErrConflict) {
+		t.Errorf("removed row: err %v; want ErrConflict", err)
+	}
+	if _, err := s.Meta().GetIdentitySubmission(ctx, base.IdentityID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("removed row is back: %v", err)
 	}
 }
