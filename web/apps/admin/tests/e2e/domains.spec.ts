@@ -23,7 +23,7 @@ const DOMAINS_RESP = {
 };
 
 const ALIASES = [
-  { id: 'alias-1', local: 'postmaster', domain: 'example.com', target_principal_id: 1, expires_at: null, created_at: NOW },
+  { id: 'alias-1', local: 'postmaster', domain: 'example.com', target_principal_id: 1, target_email: 'admin@example.com', expires_at: null, created_at: NOW },
   { id: 'alias-2', local: 'info', domain: 'example.com', target_principal_id: 2, expires_at: null, created_at: NOW },
 ];
 
@@ -246,9 +246,9 @@ test.describe('domains', () => {
     await expect(page.getByRole('heading', { name: 'Aliases' })).toBeVisible();
     await expect(page.getByText('sales@example.com')).toBeVisible();
     await expect(page.getByText('someone@gmail.com')).toBeVisible();
-    await expect(page.getByText('external')).toBeVisible();
-    // Internal-target rows keep showing the principal id.
-    await expect(page.locator('.col-target').getByText('#1', { exact: true })).toBeVisible();
+    await expect(page.getByText('external', { exact: true })).toBeVisible();
+    // Account targets show the account's address.
+    await expect(page.locator('.col-target').getByText('admin@example.com')).toBeVisible();
   });
 
   test('alias create modal posts external target_address in external mode (re #181)', async ({ page }) => {

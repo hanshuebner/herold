@@ -9,7 +9,7 @@
  * from the list response (see Phase 2 audit section 4).
  */
 
-import { apiGet, apiPost, apiDelete } from '../api/client';
+import { apiGet, apiPost, apiPatch, apiDelete } from '../api/client';
 import { t } from '../i18n/i18n.svelte';
 
 export interface DomainRecord {
@@ -28,6 +28,8 @@ export interface AliasRecord {
   domain: string;
   target_principal_id?: number;
   target_address?: string;
+  /** The account's address when the target is an account. */
+  target_email?: string;
   expires_at?: string | null;
   created_at: string;
 }
@@ -38,6 +40,13 @@ export interface CreateAliasPayload {
   target_principal_id?: number;
   target_address?: string;
   expires_at?: string;
+}
+
+/** Changed fields only; `expires_at: null` clears the expiry. */
+export interface UpdateAliasPayload {
+  target_principal_id?: number;
+  target_address?: string;
+  expires_at?: string | null;
 }
 
 export type DomainDetailStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -110,6 +119,16 @@ class DomainDetailState {
     if (this.domain) {
       await this.loadAliases(this.domain.name);
     }
+    return { ok: true, errorMessage: null };
+  }
+
+  async updateAlias(id: string, payload: UpdateAliasPayload): Promise<OpResult> {
+    const result = await apiPatch<AliasRecord>(`/api/v1/aliases/${id}`, payload);
+    if (!result.ok || !result.data) {
+      return { ok: false, errorMessage: result.errorMessage ?? t('domainDetail.error.updateAliasFailed') };
+    }
+    const updated = result.data;
+    this.aliases = this.aliases.map((a) => (a.id === id ? updated : a));
     return { ok: true, errorMessage: null };
   }
 

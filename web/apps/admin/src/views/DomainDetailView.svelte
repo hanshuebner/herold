@@ -1,7 +1,13 @@
 <script lang="ts">
-  import { domainDetail, type CreateAliasPayload } from '../lib/domains/domain-detail.svelte';
+  import {
+    domainDetail,
+    type AliasRecord,
+    type CreateAliasPayload,
+    type UpdateAliasPayload,
+  } from '../lib/domains/domain-detail.svelte';
   import { router } from '../lib/router/router.svelte';
   import Dialog from '../lib/ui/Dialog.svelte';
+  import Tabs from '../lib/ui/Tabs.svelte';
   import { formatDateOnly } from '../lib/format';
   import { t } from '../lib/i18n/i18n.svelte';
 
@@ -13,6 +19,12 @@
   $effect(() => {
     void domainDetail.load(name);
   });
+
+  let activeTab = $state('aliases');
+  const tabs = $derived([
+    { value: 'aliases', label: t('domainDetail.tabs.aliases') },
+    { value: 'domain', label: t('domainDetail.tabs.domain') },
+  ]);
 
   // --- Delete domain ---
   let deleteConfirmName = $state('');
@@ -37,7 +49,7 @@
     }
   }
 
-  // --- New alias dialog ---
+  // --- Alias dialog (create and edit) ---
   // The target is either an internal principal or an arbitrary
   // external email address (re #181); aliasTargetMode selects which
   // input the operator sees.
@@ -52,6 +64,9 @@
   let aliasExpiresAt = $state('');
   let aliasError = $state<string | null>(null);
   let aliasSubmitting = $state(false);
+  // The alias being edited; null while the dialog creates one.
+  let editing = $state<AliasRecord | null>(null);
+  let expiresInput = $state<HTMLInputElement | null>(null);
 
   // Simple shape check so the submit button can gate on validity without
   // duplicating the server's authoritative net/mail parsing.
@@ -74,7 +89,17 @@
   let principalSearching = $state(false);
   let principalDropdownOpen = $state(false);
 
+  /** ISO timestamp as a datetime-local value in the browser's time zone. */
+  function toLocalInput(iso: string | null | undefined): string {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  }
+
   function openAlias(): void {
+    if (principalSearchTimer !== null) clearTimeout(principalSearchTimer);
+    editing = null;
     aliasTargetMode = 'principal';
     aliasLocal = '';
     aliasPrincipalSearch = '';
@@ -86,6 +111,21 @@
     principalOptions = [];
     principalDropdownOpen = false;
     aliasOpen = true;
+  }
+
+  function openEdit(alias: AliasRecord): void {
+    openAlias();
+    editing = alias;
+    aliasLocal = alias.local;
+    aliasExpiresAt = toLocalInput(alias.expires_at);
+    if (alias.target_address) {
+      aliasTargetMode = 'external';
+      aliasExternalAddress = alias.target_address;
+    } else if (alias.target_principal_id !== undefined) {
+      aliasPrincipalId = alias.target_principal_id;
+      aliasPrincipalEmail = alias.target_email ?? '';
+      aliasPrincipalSearch = aliasPrincipalEmail;
+    }
   }
 
   let principalSearchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -124,7 +164,7 @@
           const email = p.email ?? p.canonical_email ?? '';
           return email.toLowerCase().includes(needle);
         })
-        .map((p) => ({ id: Number(p.id), email: p.email ?? p.canonical_email ?? String(p.id) }))
+        .map((p) => ({ id: Number(p.id), email: p.email ?? p.canonical_email ?? '' }))
         .slice(0, 8);
       principalDropdownOpen = principalOptions.length > 0;
     } finally {
@@ -139,36 +179,59 @@
     principalDropdownOpen = false;
   }
 
-  async function handleCreateAlias(e: SubmitEvent): Promise<void> {
+  async function handleSubmitAlias(e: SubmitEvent): Promise<void> {
     e.preventDefault();
     if (aliasSubmitting) return;
 
-    const payload: CreateAliasPayload = {
-      local: aliasLocal.trim().toLowerCase(),
-      domain: name,
-    };
+    const target: Pick<CreateAliasPayload, 'target_principal_id' | 'target_address'> = {};
     if (aliasTargetMode === 'principal') {
       if (!aliasPrincipalId) {
         aliasError = t('domainDetail.alias.selectPrincipal');
         return;
       }
-      payload.target_principal_id = aliasPrincipalId;
+      target.target_principal_id = aliasPrincipalId;
     } else {
       const addr = aliasExternalAddress.trim().toLowerCase();
       if (!isValidExternalAddress(addr)) {
         aliasError = t('domainDetail.alias.enterExternalAddress');
         return;
       }
-      payload.target_address = addr;
+      target.target_address = addr;
     }
-    if (aliasExpiresAt.trim()) {
-      payload.expires_at = new Date(aliasExpiresAt).toISOString();
+    // A partly filled datetime field reports an empty value.
+    if (expiresInput?.validity?.badInput) {
+      aliasError = t('domainDetail.alias.incompleteExpiry');
+      return;
+    }
+    const expiresAt = aliasExpiresAt ? new Date(aliasExpiresAt).toISOString() : null;
+
+    const original = editing;
+    let changes: UpdateAliasPayload = {};
+    if (original) {
+      const targetChanged =
+        target.target_address !== undefined
+          ? target.target_address !== original.target_address?.toLowerCase()
+          : target.target_principal_id !== original.target_principal_id;
+      if (targetChanged) changes = { ...target };
+      // Compared as field values, which carry minute precision.
+      if (aliasExpiresAt !== toLocalInput(original.expires_at)) changes.expires_at = expiresAt;
+      if (Object.keys(changes).length === 0) {
+        aliasOpen = false;
+        return;
+      }
     }
 
     aliasError = null;
     aliasSubmitting = true;
 
-    const result = await domainDetail.createAlias(payload);
+    const result = original
+      ? await domainDetail.updateAlias(original.id, changes)
+      : await domainDetail.createAlias({
+          local: aliasLocal.trim().toLowerCase(),
+          domain: name,
+          ...target,
+          ...(expiresAt ? { expires_at: expiresAt } : {}),
+        });
     aliasSubmitting = false;
 
     if (!result.ok) {
@@ -191,34 +254,23 @@
     deleteAliasConfirmId = null;
   }
 
-  function formatDate(iso: string | null | undefined): string {
-    if (!iso) return t('domainDetail.aliases.neverExpires');
-    return formatDateOnly(iso);
+  // The alias whose delete button takes the focus back after a cancel.
+  let refocusDeleteId = $state<string | null>(null);
+
+  function focusWhen(node: HTMLElement, wanted: boolean): void {
+    if (wanted) node.focus();
+  }
+
+  function cancelDeleteAlias(id: string): void {
+    refocusDeleteId = id;
+    deleteAliasConfirmId = null;
   }
 </script>
 
 <div class="detail-page">
   <div class="page-header">
-    <button
-      type="button"
-      class="back-btn"
-      onclick={() => router.navigate('/domains')}
-      aria-label={t('domainDetail.backAriaLabel')}
-    >
-      {t('domainDetail.back')}
-    </button>
     {#if domainDetail.domain}
-      <div class="header-info">
-        <h1 class="page-title">{domainDetail.domain.name}</h1>
-      </div>
-      <button
-        type="button"
-        class="btn-danger-outline"
-        onclick={() => { deleteConfirmName = ''; deleteError = null; }}
-        aria-controls="delete-zone"
-      >
-        {t('domainDetail.deleteDomain')}
-      </button>
+      <h1 class="page-title">{domainDetail.domain.name}</h1>
     {:else if domainDetail.status === 'loading'}
       <div class="spinner" role="status" aria-label={t('common.loading')}></div>
     {/if}
@@ -229,7 +281,8 @@
   {/if}
 
   {#if domainDetail.status === 'ready' && domainDetail.domain}
-    <!-- Aliases section -->
+    <Tabs bind:value={activeTab} {tabs}>
+    {#if activeTab === 'aliases'}
     <div class="section">
       <div class="section-header">
         <h2 class="section-title">{t('domainDetail.aliases.title')}</h2>
@@ -246,27 +299,36 @@
         <table class="table">
           <thead>
             <tr>
-              <th class="col-local">{t('domainDetail.aliases.table.local')}</th>
-              <th class="col-target">{t('domainDetail.aliases.table.target')}</th>
-              <th class="col-expires">{t('domainDetail.aliases.table.expires')}</th>
-              <th class="col-actions"></th>
+              <th>{t('domainDetail.aliases.table.local')}</th>
+              <th>{t('domainDetail.aliases.table.type')}</th>
+              <th>{t('domainDetail.aliases.table.target')}</th>
+              <th>{t('domainDetail.aliases.table.expires')}</th>
+              <th></th>
             </tr>
           </thead>
           <tbody>
             {#each domainDetail.aliases as alias (alias.id)}
               <tr class="table-row">
                 <td class="col-local">
-                  <span class="mono">{alias.local}@{alias.domain}</span>
+                  <span class="mono alias-address">{alias.local}@{alias.domain}</span>
+                </td>
+                <td class="col-type">
+                  <span class="type-badge">
+                    {alias.target_address
+                      ? t('domainDetail.aliases.typeExternal')
+                      : t('domainDetail.aliases.typeInternal')}
+                  </span>
                 </td>
                 <td class="col-target">
-                  {#if alias.target_address}
-                    <span class="mono">{alias.target_address}</span>
-                    <span class="target-badge">{t('domainDetail.aliases.targetExternalBadge')}</span>
+                  {#if alias.target_address ?? alias.target_email}
+                    {@const parts = (alias.target_address ?? alias.target_email ?? '').split('@')}
+                    <!-- A long address breaks after the "@" first. -->
+                    <span class="mono">{parts[0]}@<wbr />{parts.slice(1).join('@')}</span>
                   {:else}
-                    <span class="mono">#{alias.target_principal_id}</span>
+                    <span class="unknown-target">{t('domainDetail.aliases.targetUnknown')}</span>
                   {/if}
                 </td>
-                <td class="col-expires">{formatDate(alias.expires_at)}</td>
+                <td class="col-expires">{formatDateOnly(alias.expires_at)}</td>
                 <td class="col-actions">
                   {#if deleteAliasConfirmId === alias.id}
                     <div class="inline-confirm">
@@ -274,6 +336,7 @@
                       <button
                         type="button"
                         class="btn-danger-sm"
+                        use:focusWhen={true}
                         onclick={() => void confirmDeleteAlias(alias.id)}
                       >
                         {t('domainDetail.aliases.confirm')}
@@ -281,32 +344,42 @@
                       <button
                         type="button"
                         class="btn-ghost-sm"
-                        onclick={() => { deleteAliasConfirmId = null; }}
+                        onclick={() => cancelDeleteAlias(alias.id)}
                       >
                         {t('common.cancel')}
                       </button>
                     </div>
                   {:else}
-                    <button
-                      type="button"
-                      class="btn-ghost-sm"
-                      onclick={() => { deleteAliasConfirmId = alias.id; deleteAliasError = null; }}
-                    >
-                      {t('domainDetail.aliases.delete')}
-                    </button>
+                    <div class="row-actions">
+                      <button type="button" class="btn-ghost-sm" onclick={() => openEdit(alias)}>
+                        {t('domainDetail.aliases.edit')}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-ghost-sm"
+                        use:focusWhen={refocusDeleteId === alias.id}
+                        onclick={() => {
+                          refocusDeleteId = null;
+                          deleteAliasConfirmId = alias.id;
+                          deleteAliasError = null;
+                        }}
+                      >
+                        {t('domainDetail.aliases.delete')}
+                      </button>
+                    </div>
                   {/if}
                 </td>
               </tr>
             {:else}
               <tr>
-                <td colspan="4" class="empty-row">{t('domainDetail.aliases.empty')}</td>
+                <td colspan="5" class="empty-row">{t('domainDetail.aliases.empty')}</td>
               </tr>
             {/each}
           </tbody>
         </table>
       </div>
     </div>
-
+    {:else}
     <!-- Delete domain zone -->
     <div class="danger-zone" id="delete-zone">
       <h3 class="danger-title">{t('domainDetail.danger.title')}</h3>
@@ -340,12 +413,18 @@
         {/if}
       </form>
     </div>
+    {/if}
+    </Tabs>
   {/if}
 </div>
 
-<!-- New alias dialog -->
-<Dialog bind:open={aliasOpen} title={t('domainDetail.alias.dialogTitle')} width="520px">
-  <form class="create-form" onsubmit={handleCreateAlias} novalidate>
+<!-- Alias dialog -->
+<Dialog
+  bind:open={aliasOpen}
+  title={editing ? t('domainDetail.alias.editTitle') : t('domainDetail.alias.dialogTitle')}
+  width="520px"
+>
+  <form class="create-form" onsubmit={handleSubmitAlias} novalidate>
     <div class="field">
       <label for="ca-local" class="label">{t('domainDetail.alias.local')}</label>
       <div class="alias-address-row">
@@ -356,6 +435,7 @@
           placeholder="postmaster"
           required
           bind:value={aliasLocal}
+          readonly={editing !== null}
           disabled={aliasSubmitting}
         />
         <span class="at-domain">@{name}</span>
@@ -416,7 +496,6 @@
                   onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectPrincipal(opt); } }}
                 >
                   <span class="ac-email">{opt.email}</span>
-                  <span class="ac-id">#{opt.id}</span>
                 </li>
               {/each}
             </ul>
@@ -424,7 +503,9 @@
         </div>
         {#if aliasPrincipalId}
           <p class="field-hint">
-            {t('domainDetail.alias.selected', { email: aliasPrincipalEmail, id: aliasPrincipalId })}
+            {aliasPrincipalEmail
+              ? t('domainDetail.alias.selected', { email: aliasPrincipalEmail })
+              : t('domainDetail.alias.keepsAccount')}
           </p>
         {/if}
       {:else}
@@ -446,6 +527,7 @@
         id="ca-expires"
         type="datetime-local"
         class="input"
+        bind:this={expiresInput}
         bind:value={aliasExpiresAt}
         disabled={aliasSubmitting}
       />
@@ -471,7 +553,11 @@
           !aliasLocal.trim() ||
           (aliasTargetMode === 'principal' ? !aliasPrincipalId : !isValidExternalAddress(aliasExternalAddress))}
       >
-        {aliasSubmitting ? t('domainDetail.alias.creating') : t('domainDetail.alias.create')}
+        {#if editing}
+          {aliasSubmitting ? t('common.saving') : t('common.save')}
+        {:else}
+          {aliasSubmitting ? t('domainDetail.alias.creating') : t('domainDetail.alias.create')}
+        {/if}
       </button>
     </div>
   </form>
@@ -479,35 +565,11 @@
 
 <style>
   .detail-page {
-    max-width: 1000px;
+    max-width: 1200px;
   }
 
   .page-header {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--spacing-05);
-    margin-bottom: var(--spacing-07);
-    flex-wrap: wrap;
-  }
-
-  .back-btn {
-    background: none;
-    border: none;
-    color: var(--interactive);
-    font-size: var(--type-body-compact-01-size);
-    cursor: pointer;
-    padding: var(--spacing-02) 0;
-    flex-shrink: 0;
-    margin-top: 4px;
-    transition: opacity var(--duration-fast-02) var(--easing-productive-enter);
-  }
-  .back-btn:hover {
-    opacity: 0.8;
-  }
-
-  .header-info {
-    flex: 1;
-    min-width: 0;
+    margin-bottom: var(--spacing-05);
   }
 
   .page-title {
@@ -573,7 +635,7 @@
     background: var(--layer-01);
     border: 1px solid var(--border-subtle-01);
     border-radius: var(--radius-lg);
-    overflow: hidden;
+    overflow-x: auto;
   }
 
   .table {
@@ -612,19 +674,49 @@
     vertical-align: middle;
   }
 
-  .col-local { width: 40%; }
-  .col-target { width: 25%; }
-  .col-expires { width: 20%; white-space: nowrap; }
-  .col-actions { width: 15%; text-align: right; }
+  .alias-address,
+  .col-type,
+  .col-expires {
+    white-space: nowrap;
+  }
+  .col-target {
+    width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .col-actions {
+    width: 1%;
+    white-space: nowrap;
+    text-align: right;
+  }
+
+  /* Transparent at rest, so the buttons stay focusable and readable. */
+  .row-actions {
+    display: flex;
+    gap: var(--spacing-02);
+    justify-content: flex-end;
+    opacity: 0;
+  }
+  .table-row:hover .row-actions,
+  .table-row:focus-within .row-actions {
+    opacity: 1;
+  }
+  @media (hover: none) {
+    .row-actions {
+      opacity: 1;
+    }
+  }
+
+  .unknown-target {
+    color: var(--text-helper);
+  }
 
   .mono {
     font-family: var(--font-mono);
     font-size: var(--type-code-01-size);
   }
 
-  .target-badge {
+  .type-badge {
     display: inline-block;
-    margin-left: var(--spacing-02);
     padding: 1px var(--spacing-02);
     font-size: var(--type-helper-text-01-size);
     font-weight: 600;
@@ -639,6 +731,44 @@
     padding: var(--spacing-07) var(--spacing-05) !important;
     text-align: center;
     color: var(--text-helper);
+  }
+
+  /* Narrow screens: one block per alias. */
+  @media (max-width: 640px) {
+    .table,
+    .table tbody,
+    .table tr,
+    .table td {
+      display: block;
+    }
+    .table thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+    .table-row {
+      padding: var(--spacing-03) 0;
+    }
+    .table td {
+      padding: var(--spacing-01) var(--spacing-04);
+    }
+    .alias-address {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .table td.col-expires:empty {
+      display: none;
+    }
+    .col-target,
+    .col-actions {
+      width: auto;
+    }
+    .row-actions,
+    .inline-confirm {
+      justify-content: flex-start;
+    }
   }
 
   /* Inline confirm */
@@ -665,7 +795,6 @@
     border: 1px solid var(--support-error);
     border-radius: var(--radius-lg);
     background: color-mix(in srgb, var(--support-error) 5%, transparent);
-    margin-top: var(--spacing-08);
   }
 
   .danger-title {
@@ -859,13 +988,6 @@
     white-space: nowrap;
   }
 
-  .ac-id {
-    font-family: var(--font-mono);
-    font-size: var(--type-code-01-size);
-    color: var(--text-helper);
-    flex-shrink: 0;
-  }
-
   .field-hint {
     font-size: var(--type-body-compact-01-size);
     color: var(--text-helper);
@@ -946,26 +1068,6 @@
   .btn-danger:disabled {
     opacity: 0.6;
     cursor: not-allowed;
-  }
-
-  .btn-danger-outline {
-    padding: var(--spacing-02) var(--spacing-04);
-    background: none;
-    color: var(--support-error);
-    border-radius: var(--radius-md);
-    font-family: var(--font-sans);
-    font-size: var(--type-body-compact-01-size);
-    font-weight: 500;
-    min-height: var(--touch-min);
-    cursor: pointer;
-    border: 1px solid var(--support-error);
-    transition: background var(--duration-fast-02) var(--easing-productive-enter);
-    white-space: nowrap;
-    flex-shrink: 0;
-    margin-top: 2px;
-  }
-  .btn-danger-outline:hover {
-    background: color-mix(in srgb, var(--support-error) 10%, transparent);
   }
 
   .btn-danger-sm {
