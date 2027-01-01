@@ -9,6 +9,39 @@
   }
   let { children }: Props = $props();
 
+  let views = $state<HTMLDivElement | null>(null);
+
+  // While locked, what dialogs have put next to the application in the body
+  // is hidden and out of reach as well. Focus comes back afterwards.
+  $effect(() => {
+    if (!auth.locked || !views) return;
+    const own = views;
+    const focused = document.activeElement as HTMLElement | null;
+    const hidden = new Set<HTMLElement>();
+    const hide = (): void => {
+      for (const el of document.body.children) {
+        if (!(el instanceof HTMLElement) || el.contains(own) || el.inert) continue;
+        el.inert = true;
+        el.setAttribute('data-app-hidden', '');
+        hidden.add(el);
+      }
+    };
+    hide();
+    const observer = new MutationObserver(hide);
+    observer.observe(document.body, { childList: true });
+    return () => {
+      observer.disconnect();
+      for (const el of hidden) {
+        el.inert = false;
+        el.removeAttribute('data-app-hidden');
+      }
+      // After the views are reachable again.
+      setTimeout(() => {
+        if (focused?.isConnected) focused.focus();
+      });
+    };
+  });
+
   // Kick off bootstrap once; the auth singleton is idempotent.
   $effect(() => {
     if (auth.status === 'idle') {
@@ -17,11 +50,23 @@
   });
 </script>
 
-{#if auth.status === 'ready'}
-  {@render children?.()}
+{#if auth.status === 'ready' || auth.locked}
+  <!-- Kept mounted under the lock; rebuilt when the account changes. -->
+  <div
+    class="views"
+    bind:this={views}
+    inert={auth.locked}
+    aria-hidden={auth.locked ? 'true' : undefined}
+    data-app-locked={auth.locked ? '' : undefined}
+  >
+    {#key String(auth.principal?.id ?? '')}
+      {@render children?.()}
+    {/key}
+  </div>
 {:else if auth.status === 'unauthenticated'}
   <LoginView />
-{:else}
+{/if}
+{#if auth.status !== 'ready' && auth.status !== 'unauthenticated' && !auth.locked}
   <!-- bootstrapping / step_up_pending: show centered spinner -->
   <div class="splash" role="status" aria-live="polite">
     <div class="card">
@@ -38,6 +83,16 @@
 <AdminStepUpModal />
 
 <style>
+  .views {
+    display: contents;
+  }
+  .views[data-app-locked],
+  .views[data-app-locked] :global(*),
+  :global([data-app-hidden]),
+  :global([data-app-hidden] *) {
+    visibility: hidden !important;
+  }
+
   .splash {
     display: flex;
     align-items: center;

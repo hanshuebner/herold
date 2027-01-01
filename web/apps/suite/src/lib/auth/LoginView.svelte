@@ -11,16 +11,11 @@
     type SignInProvider,
   } from './oidc';
   import {
-    autoRedirectProvider,
-    DECIDE_DEADLINE_MS,
-    holdAutoRedirect,
-    NAVIGATE_STALL_MS,
+    autoRedirectRunner,
     noteSignInAttempt,
     passwordAddress,
-    probeSession,
     redirectBlocker,
     releaseAutoRedirect,
-    whenVisible,
   } from './auto-redirect';
 
   let email = $state('');
@@ -63,59 +58,39 @@
   );
   /** Provider name shown while redirecting. */
   let targetName = $state('');
-  /** Bounds the time the form stays hidden. */
-  let formTimer: ReturnType<typeof setTimeout> | undefined;
-
   function showForm(): void {
-    clearTimeout(formTimer);
+    redirect.stop();
     phase = 'form';
     redirectingTo = null;
   }
 
-  async function autoRedirect(options: Promise<SignInOptions>): Promise<void> {
-    // A background tab waits until it is looked at: several tabs expiring
-    // together would overwrite each other's pending provider flow.
-    await whenVisible();
-    if (phase !== 'deciding') return;
-    formTimer = setTimeout(showForm, DECIDE_DEADLINE_MS);
-    const provider = autoRedirectProvider(await options);
-    if (phase !== 'deciding') return;
-    if (provider === null || blockedNow()) return showForm();
-    const session = await probeSession();
-    if (phase !== 'deciding') return;
-    if (session === 'revoked') {
-      holdAutoRedirect();
+  const redirect = autoRedirectRunner({
+    phase: () => phase,
+    blocked: blockedNow,
+    showForm,
+    revoked: () => {
       auth.forcedLoginReason = 'revoked';
-      return showForm();
-    }
-    noteSignInAttempt();
-    if (session === 'active') {
-      clearTimeout(formTimer);
-      auth.resume();
-      return;
-    }
-    targetName = provider.name;
-    phase = 'redirecting';
-    redirectingTo = provider.id;
-    try {
-      const url = await beginSignIn(provider.id, window.location.hash);
-      if (phase !== 'redirecting') return;
-      window.location.assign(url);
-      clearTimeout(formTimer);
-      formTimer = setTimeout(showForm, NAVIGATE_STALL_MS);
-    } catch (err) {
-      if (phase !== 'redirecting') return;
+      showForm();
+    },
+    resume: () => auth.resume(),
+    redirecting: (provider) => {
+      targetName = provider.name;
+      phase = 'redirecting';
+      redirectingTo = provider.id;
+    },
+    begin: (id) => beginSignIn(id, window.location.hash),
+    failed: (err) => {
       errorMessage = err instanceof Error && err.message ? err.message : t('login.oidc.error.failed');
       showForm();
-    }
-  }
+    },
+  });
 
   onMount(() => {
     const options = getSignInOptions();
     void options.then((o) => {
       providers = o.providers;
     });
-    if (phase === 'deciding') void autoRedirect(options);
+    if (phase === 'deciding') void redirect.run(options);
 
     // Back from the provider may restore this page as it was left.
     const onPageShow = (e: PageTransitionEvent): void => {
@@ -124,7 +99,7 @@
     window.addEventListener('pageshow', onPageShow);
     return () => {
       window.removeEventListener('pageshow', onPageShow);
-      clearTimeout(formTimer);
+      redirect.stop();
       phase = 'form';
     };
   });

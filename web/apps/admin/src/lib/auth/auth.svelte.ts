@@ -27,6 +27,7 @@
 import { router } from '../router/router.svelte';
 import { t } from '../i18n/i18n.svelte';
 import { readAdminCsrfToken } from '../api/client';
+import { holdAutoRedirect, noteSignedIn } from '@herold/design-system/signin';
 import { parseStepUpMethods, type StepUpMethods } from '@herold/design-system/step-up';
 
 export type AuthStatus =
@@ -104,6 +105,11 @@ export interface LoginResult {
   errorMessage: string | null;
 }
 
+/** How long before an elevation deadline the server is asked for it again. */
+const REFRESH_LEAD_MS = 5_000;
+/** How often, at most, activity is reported to the server. */
+const TOUCH_INTERVAL_MS = 60_000;
+
 class Auth {
   status = $state<AuthStatus>('idle');
   principal = $state<Principal | null>(null);
@@ -120,6 +126,26 @@ class Auth {
    * active. Updated by updateElevation() after a successful step-up.
    */
   elevationExpiresAt = $state<Date | null>(null);
+
+  /**
+   * True once the views are up, until the session ends. They stay mounted
+   * through a lapsed elevation (`locked`), so unsaved input survives it.
+   */
+  entered = $state(false);
+
+  /** The account the kept views belong to. */
+  #enteredAs: string | null = null;
+
+  /** The lock of re #106 over views that are kept: hidden and out of reach. */
+  get locked(): boolean {
+    return this.entered && this.status === 'step_up_pending';
+  }
+
+  /** Refreshes the deadline shortly before it passes. */
+  #refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** When activity last reached the server. */
+  #lastTouch = 0;
 
   /**
    * Handle for the pending elevation-expiry timer. Cleared on logout,
@@ -176,8 +202,21 @@ class Auth {
       clearTimeout(this.#elevationTimer);
       this.#elevationTimer = null;
     }
+    if (this.#refreshTimer !== null) {
+      clearTimeout(this.#refreshTimer);
+      this.#refreshTimer = null;
+    }
     if (expiresAt === null) return;
     const delayMs = Math.max(0, expiresAt.getTime() - Date.now());
+    // The server's deadline moves with every elevated request, here or in
+    // another tab: ask for it before locking.
+    const lead = Math.min(REFRESH_LEAD_MS, delayMs / 2);
+    if (lead >= 500) {
+      this.#refreshTimer = setTimeout(() => {
+        this.#refreshTimer = null;
+        void this.#refreshElevation();
+      }, delayMs - lead);
+    }
     this.#elevationTimer = setTimeout(() => {
       this.#elevationTimer = null;
       if (this.status === 'ready') {
@@ -200,6 +239,80 @@ class Auth {
       this.#scheduleElevationExpiry(null);
       this.elevationExpiresAt = null;
       this.status = 'step_up_pending';
+    }
+  }
+
+  async #fetchMe(): Promise<AuthMeResponse | null> {
+    try {
+      const response = await fetch('/api/v1/auth/me', {
+        method: 'GET',
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      });
+      if (response.status === 401) this.handleUnauthorized();
+      return response.status === 200 ? ((await response.json()) as AuthMeResponse) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Moves the timers to a deadline the server has pushed back. */
+  async #refreshElevation(): Promise<void> {
+    const me = await this.#fetchMe();
+    if (!me || this.status !== 'ready') return;
+    if (String(me.principal_id) !== this.#enteredAs) {
+      await this.#startOver();
+      return;
+    }
+    const deadline = this.#parseElevation(me.elevation_expires_at);
+    if (deadline && deadline.getTime() > (this.elevationExpiresAt?.getTime() ?? 0)) {
+      this.elevationExpiresAt = deadline;
+      this.#scheduleElevationExpiry(deadline);
+    }
+    this.#scheduleSessionExpiry(
+      this.#parseDate(me.session_idle_deadline ?? me.session_expires_at),
+    );
+  }
+
+  /**
+   * Somebody is working in the app. Typing and reading send no request, so
+   * an elevated one is made now and then, which extends the idle time on the
+   * server, and the timers follow the deadline it reports.
+   */
+  noteActivity(): void {
+    if (this.status !== 'ready' || !this.elevationExpiresAt) return;
+    const now = Date.now();
+    const remaining = this.elevationExpiresAt.getTime() - now;
+    if (remaining <= 0) return;
+    const interval = Math.min(TOUCH_INTERVAL_MS, Math.max(1_000, remaining / 3));
+    if (now - this.#lastTouch < interval) return;
+    this.#lastTouch = now;
+    void fetch('/api/v1/server/status', {
+      method: 'GET',
+      credentials: 'include',
+      headers: { Accept: 'application/json' },
+    })
+      .then((response) => (response.ok ? this.#refreshElevation() : undefined))
+      .catch(() => {
+        // Without the server the deadline stands.
+      });
+  }
+
+  /** Another account holds the session: drop the kept views. */
+  async #startOver(): Promise<void> {
+    this.entered = false;
+    this.principal = null;
+    this.#scheduleElevationExpiry(null);
+    this.status = 'idle';
+    await this.bootstrap();
+  }
+
+  /** While locked, notice that another account has signed in meanwhile. */
+  async checkAccount(): Promise<void> {
+    if (!this.locked) return;
+    const me = await this.#fetchMe();
+    if (me && this.locked && String(me.principal_id) !== this.#enteredAs) {
+      await this.#startOver();
     }
   }
 
@@ -266,6 +379,7 @@ class Auth {
   async bootstrap(): Promise<void> {
     if (this.status === 'bootstrapping' || this.status === 'ready') return;
     this.status = 'bootstrapping';
+    this.entered = false;
     this.errorMessage = null;
     try {
       const response = await fetch('/api/v1/auth/me', {
@@ -286,12 +400,14 @@ class Auth {
       }
 
       const me = (await response.json()) as AuthMeResponse;
+      noteSignedIn();
       const roles = me.roles ?? [];
       const isAdmin = roles.includes('admin') || roles.includes('superadmin');
 
       if (!isAdmin) {
         // Authenticated but not an admin principal — the admin SPA is not
         // accessible to end-user principals.
+        this.errorMessage = t('auth.error.notAdmin');
         this.status = 'unauthenticated';
         return;
       }
@@ -347,7 +463,10 @@ class Auth {
           scopes: body.scopes,
         };
         this._applyClientlogBlock(body.clientlog);
+        this.#enteredAs = String(body.principal_id);
+        this.entered = true;
         this.status = 'ready';
+        if (router.current === '/login') router.replace('/dashboard');
         // Arm the proactive expiry timer so the TOTP requestor appears
         // automatically when the elevation window closes (re #106).
         this.#scheduleElevationExpiry(this.elevationExpiresAt);
@@ -362,9 +481,11 @@ class Auth {
         return;
       }
       this.#scheduleElevationExpiry(null);
+      this.entered = false;
       this.status = 'unauthenticated';
     } catch {
       this.#scheduleElevationExpiry(null);
+      this.entered = false;
       this.status = 'unauthenticated';
     }
   }
@@ -375,6 +496,13 @@ class Auth {
    * REQ-AS-21, re #79.
    */
   async afterStepUp(): Promise<void> {
+    if (this.entered) {
+      const me = await this.#fetchMe();
+      if (me && String(me.principal_id) !== this.#enteredAs) {
+        await this.#startOver();
+        return;
+      }
+    }
     await this.#fetchServerStatus();
     // If the status is now 'ready', navigate to dashboard if at root.
     if (this.status === 'ready') {
@@ -481,6 +609,9 @@ class Auth {
     this.elevationExpiresAt = null;
     this.#scheduleElevationExpiry(null);
     this.#scheduleSessionExpiry(null);
+    // A sign-out stays signed out: no automatic provider sign-in.
+    holdAutoRedirect();
+    this.entered = false;
     this.status = 'unauthenticated';
     router.replace('/login');
   }
@@ -497,6 +628,7 @@ class Auth {
       this.elevationExpiresAt = null;
       this.#scheduleElevationExpiry(null);
       this.#scheduleSessionExpiry(null);
+      this.entered = false;
       this.status = 'unauthenticated';
       router.replace('/login');
     }
@@ -530,6 +662,10 @@ if (typeof document !== 'undefined') {
     if (document.visibilityState === 'visible') {
       auth.checkElevationExpiry();
       auth.checkSessionExpiry();
+      void auth.checkAccount();
     }
   });
+  for (const type of ['keydown', 'pointerdown', 'input', 'wheel']) {
+    document.addEventListener(type, () => auth.noteActivity(), { capture: true, passive: true });
+  }
 }

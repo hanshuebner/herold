@@ -59,6 +59,8 @@ class Engine {
   }
 
   #handle(e: KeyboardEvent): void {
+    // A locked app (AuthGate) takes no shortcuts.
+    if (document.querySelector('[data-app-locked]')) return;
     if (this.#shouldSkipForFocus(e)) return;
 
     // Two-key sequence: previous key was 'g'; this is the second key.

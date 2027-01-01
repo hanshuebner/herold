@@ -90,7 +90,8 @@
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        adminStepUp.cancel(isBootstrap);
+        // Over a locked page a stray Escape must not discard what is kept.
+        if (!auth.locked) adminStepUp.cancel(isBootstrap);
       }
     };
     document.addEventListener('keydown', onKey, { capture: true });

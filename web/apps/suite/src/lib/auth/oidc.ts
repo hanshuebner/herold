@@ -18,13 +18,11 @@
  * choice) signs in.
  */
 
+import type { SignInOptions, SignInProvider } from '@herold/design-system/signin';
 import { get, post } from '../api/client';
 
-/** One provider offered on the sign-in page. */
-export interface SignInProvider {
-  id: string;
-  name: string;
-}
+export { signInErrorKey, takeSignInError } from '@herold/design-system/signin';
+export type { SignInOptions, SignInProvider };
 
 /** One link between the signed-in principal and a provider identity. */
 export interface OidcLink {
@@ -43,13 +41,6 @@ export async function listSignInProviders(): Promise<SignInProvider[]> {
   } catch {
     return [];
   }
-}
-
-/** What the sign-in page needs to know about external providers. */
-export interface SignInOptions {
-  providers: SignInProvider[];
-  /** [server.ui] oidc_auto_redirect (see auto-redirect.ts). */
-  autoRedirect: boolean;
 }
 
 /** Like listSignInProviders, with the operator's redirect option. */
@@ -85,14 +76,6 @@ export async function beginLink(principalId: string, providerId: string): Promis
   return res.auth_url;
 }
 
-/** Sign-in failure reasons the callback reports via ?oidc_error=. */
-const SIGN_IN_ERRORS = new Set(['not_linked', 'expired', 'browser_mismatch', 'cancelled', 'failed']);
-
-/** i18n key for a sign-in failure reason; unknown reasons map to 'failed'. */
-export function signInErrorKey(reason: string): string {
-  return `login.oidc.error.${SIGN_IN_ERRORS.has(reason) ? reason : 'failed'}`;
-}
-
 /** Link outcomes the callback reports via the oidc_link hash parameter. */
 const LINK_OUTCOMES = new Set([
   'linked',
@@ -106,18 +89,4 @@ const LINK_OUTCOMES = new Set([
 /** i18n key for a link outcome; unknown outcomes map to 'failed'. */
 export function linkOutcomeKey(outcome: string): string {
   return `settings.security.oidc.outcome.${LINK_OUTCOMES.has(outcome) ? outcome : 'failed'}`;
-}
-
-/**
- * Reads and removes ?oidc_error= from the page URL so a reload does not
- * show the message again. Returns the reason, or null when absent.
- */
-export function takeSignInError(loc: Location = window.location, hist: History = window.history): string | null {
-  const params = new URLSearchParams(loc.search);
-  const reason = params.get('oidc_error');
-  if (reason === null) return null;
-  params.delete('oidc_error');
-  const qs = params.toString();
-  hist.replaceState(hist.state, '', loc.pathname + (qs ? `?${qs}` : '') + loc.hash);
-  return reason;
 }

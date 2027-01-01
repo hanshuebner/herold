@@ -19,7 +19,9 @@
     "./fonts.css": "./src/fonts.css",
     "./step-up": "./src/stepup/provider-step-up.ts",
     "./ProviderStepUp.svelte": "./src/stepup/ProviderStepUp.svelte",
-    "./dates": "./src/format/dates.ts"
+    "./dates": "./src/format/dates.ts",
+    "./signin": "./src/signin/auto-redirect.ts",
+    "./admin-return": "./src/signin/admin-return.ts"
   },
   "dependencies": {
     "@fontsource/ibm-plex-mono": "^5.0.0",

@@ -60,6 +60,7 @@
       class="dialog-content"
       style="--dialog-width: {width}"
       interactOutsideBehavior={stepUpOpen ? 'ignore' : 'close'}
+      escapeKeydownBehavior={stepUpOpen ? 'ignore' : 'close'}
     >
       <div class="dialog-header">
         <BitsDialog.Title class="dialog-title">{title}</BitsDialog.Title>

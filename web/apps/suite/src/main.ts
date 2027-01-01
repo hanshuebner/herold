@@ -1,5 +1,6 @@
 import { mount } from 'svelte';
 import { receiveStepUpReturn } from '@herold/design-system/step-up';
+import { forwardAdminSignIn } from '@herold/design-system/admin-return';
 import App from './App.svelte';
 import AppHandoffView from './lib/apps/AppHandoffView.svelte';
 import { isHandoffHash } from './lib/apps/app-actions';
@@ -44,9 +45,13 @@ receiveStepUpReturn();
 
 // The tab an app action opens renders only the handoff placeholder
 // (REQ-APPS-10): no session bootstrap, no shell, no keyboard engine.
-const app = isHandoffHash(window.location.hash)
-  ? mount(AppHandoffView, { target, props: { hash: window.location.hash } })
-  : mountSuite(target);
+// A provider sign-in started on the admin sign-in page lands here; the admin
+// app is where it goes on, so the suite does not start.
+const app = forwardAdminSignIn()
+  ? undefined
+  : isHandoffHash(window.location.hash)
+    ? mount(AppHandoffView, { target, props: { hash: window.location.hash } })
+    : mountSuite(target);
 
 function mountSuite(el: HTMLElement): ReturnType<typeof mount> {
   // One global keydown listener for the whole suite shell.
