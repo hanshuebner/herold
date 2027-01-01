@@ -26,6 +26,7 @@
 
 import { router } from '../router/router.svelte';
 import { t } from '../i18n/i18n.svelte';
+import { readAdminCsrfToken } from '../api/client';
 
 export type AuthStatus =
   | 'idle'
@@ -458,10 +459,13 @@ class Auth {
    */
   async logout(): Promise<void> {
     try {
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      const csrf = readAdminCsrfToken();
+      if (csrf) headers['X-CSRF-Token'] = csrf;
       await fetch('/api/v1/auth/logout', {
         method: 'POST',
         credentials: 'include',
-        headers: { Accept: 'application/json' },
+        headers,
       });
     } catch {
       // Swallow network errors: we are logging out regardless.
