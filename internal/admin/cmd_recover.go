@@ -3,6 +3,7 @@ package admin
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -10,6 +11,9 @@ import (
 	"github.com/hanshuebner/herold/internal/store"
 	"github.com/hanshuebner/herold/internal/sysconfig"
 )
+
+// recoveryKeyTTL is how long a key minted by recover authenticates.
+const recoveryKeyTTL = time.Hour
 
 // newRecoverCmd builds the `herold recover` subcommand. It opens the
 // store directly (offline, like `bootstrap`) so no running server is
@@ -20,6 +24,8 @@ import (
 //
 //   - --reset-totp    clear the TOTP secret and disable the TOTPEnabled flag
 //   - --mint-api-key  mint a fresh one-shot Bearer key for TOTP re-enrollment
+//
+// The key is valid for one hour (recoveryKeyTTL).
 //
 // At least one of the two action flags must be supplied. The command
 // composes cleanly with the one-shot bootstrap-key model (re #21): a
@@ -46,7 +52,7 @@ TOTPEnabled flag, and ends the principal's web sessions.  The principal
 can subsequently re-enroll via the TOTP endpoints.
 
 --mint-api-key mints a fresh one-shot Bearer token for the principal.
-The key is consumed automatically after the first successful
+The key is valid for one hour and is consumed automatically after the first successful
 POST /api/v1/principals/{pid}/totp/confirm (re #21).  The key is
 printed and optionally saved to ~/.herold/credentials.toml.
 
@@ -121,11 +127,13 @@ Audit entries are written to the store for every action performed.
 				if err != nil {
 					return fmt.Errorf("recover: generate api key: %w", err)
 				}
+				expires := clk.Now().Add(recoveryKeyTTL).UTC().Truncate(time.Second)
 				if _, err := st.Meta().InsertAPIKey(ctx, store.APIKey{
 					PrincipalID: p.ID,
 					Hash:        keyHash,
 					Name:        "recovery",
 					OneShot:     true,
+					ExpiresAt:   expires,
 				}); err != nil {
 					return fmt.Errorf("recover: insert api key: %w", err)
 				}
@@ -152,7 +160,8 @@ Audit entries are written to the store for every action performed.
 				fmt.Fprintln(w, "recover: one-shot recovery API key minted")
 				fmt.Fprintf(w, "  email:   %s\n", adminEmail)
 				fmt.Fprintf(w, "  api_key: %s\n", keyPlain)
-				fmt.Fprintln(w, "the key is consumed after the first successful TOTP confirm.")
+				fmt.Fprintf(w, "the key is valid until %s and is consumed after the first successful TOTP confirm.\n",
+					expires.Format(time.RFC3339))
 
 				if saveCredentialsFlag {
 					path, savedURL, err := saveCredentials(keyPlain, effectiveServerURL, cmd.ErrOrStderr())

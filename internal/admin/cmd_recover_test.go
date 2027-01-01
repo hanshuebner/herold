@@ -3,8 +3,10 @@ package admin
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -24,7 +26,16 @@ import (
 // returned path so that `herold recover` opens the same database.
 func seedRecoverFixture(t *testing.T) (cfgPath string, cfg *sysconfig.Config) {
 	t.Helper()
+	return seedRecoverFixtureOn(t, "sqlite")
+}
+
+// seedRecoverFixtureOn is seedRecoverFixture on a named store backend.
+func seedRecoverFixtureOn(t *testing.T, backend string) (cfgPath string, cfg *sysconfig.Config) {
+	t.Helper()
 	cfgPath, cfg = minimalConfigFixture(t)
+	if backend == "postgres" {
+		cfgPath = usePostgres(t, cfgPath, cfg)
+	}
 
 	// Direct store open to seed the principal; close before the CLI runs.
 	clk := clock.NewReal()
@@ -351,4 +362,80 @@ func TestRecoverCmd_ResetTOTPEndsSessions(t *testing.T) {
 	if _, err := st.Meta().GetActiveElevation(ctx, "earlier", clk.Now().UnixMicro()); err == nil {
 		t.Fatal("the elevation survives the reset")
 	}
+}
+
+// TestRecoverCmd_KeyExpires verifies that the recovery key is valid for one
+// hour and that the command prints the time (re #635).
+func TestRecoverCmd_KeyExpires(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			cfgPath, cfg := seedRecoverFixtureOn(t, backend)
+			ctx := context.Background()
+			before := time.Now()
+			out, _, err := runRecoverArgs(t, cfgPath,
+				"--email", "admin@test.local", "--mint-api-key", "--save-credentials=false")
+			if err != nil {
+				t.Fatalf("recover: %v", err)
+			}
+			key := extractPrintedAPIKey(t, out)
+
+			st, err := openStore(ctx, cfg, discardLogger(), clock.NewReal())
+			if err != nil {
+				t.Fatalf("openStore: %v", err)
+			}
+			t.Cleanup(func() { _ = st.Close() })
+			row, err := st.Meta().GetAPIKeyByHash(ctx, protoadmin.HashAPIKey(key))
+			if err != nil {
+				t.Fatalf("GetAPIKeyByHash: %v", err)
+			}
+			if d := row.ExpiresAt.Sub(before); d < 59*time.Minute || d > 61*time.Minute {
+				t.Fatalf("key expires %v after the command, want one hour (ExpiresAt=%v)", d, row.ExpiresAt)
+			}
+			if !strings.Contains(out, row.ExpiresAt.UTC().Format(time.RFC3339)) {
+				t.Errorf("output does not name the expiry: %s", out)
+			}
+			for at, want := range map[time.Duration]int{59 * time.Minute: http.StatusOK, 61 * time.Minute: http.StatusUnauthorized} {
+				clk := clock.NewFake(before.Add(at))
+				dir := directory.New(st.Meta(), discardLogger(), clk, nil)
+				rp := directoryoidc.New(st.Meta(), discardLogger(), &http.Client{Timeout: 5 * time.Second}, clk)
+				srv := protoadmin.NewServer(st, dir, rp, discardLogger(), clk, protoadmin.Options{})
+				rec := httptest.NewRecorder()
+				req, _ := http.NewRequest("GET", "/api/v1/api-keys", nil)
+				req.Header.Set("Authorization", "Bearer "+key)
+				srv.Handler().ServeHTTP(rec, req)
+				if rec.Code != want {
+					t.Errorf("%v after minting: %d, want %d: %s", at, rec.Code, want, rec.Body.String())
+				}
+			}
+		})
+	}
+}
+
+// usePostgres points the configuration file at the HEROLD_PG_DSN database.
+func usePostgres(t *testing.T, cfgPath string, cfg *sysconfig.Config) string {
+	t.Helper()
+	dsn := os.Getenv("HEROLD_PG_DSN")
+	if dsn == "" {
+		t.Skip("HEROLD_PG_DSN not set")
+	}
+	blobDir := t.TempDir()
+	truncatePostgres(t, dsn, blobDir)
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := fmt.Sprintf("backend = \"sqlite\"\n[server.storage.sqlite]\npath = %q", cfg.Server.Storage.SQLite.Path)
+	next := fmt.Sprintf("backend = \"postgres\"\n[server.storage.postgres]\ndsn = %q\nblob_dir = %q", dsn, blobDir)
+	if !strings.Contains(string(raw), old) {
+		t.Fatalf("storage block not found in %s", raw)
+	}
+	if err := os.WriteFile(cfgPath, []byte(strings.Replace(string(raw), old, next, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := sysconfig.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("sysconfig.Load: %v", err)
+	}
+	*cfg = *loaded
+	return cfgPath
 }
