@@ -1766,6 +1766,10 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 	if cfg.Server.ExternalSubmission.Enabled && extRetryer != nil {
 		heldRetryInterval := 5 * time.Minute
 		g.Go(func() error {
+			// Passes run side by side: one that waits on a slow server does
+			// not delay the next one for the other identities.
+			var passes sync.WaitGroup
+			defer passes.Wait()
 			t := clk.After(heldRetryInterval)
 			for {
 				select {
@@ -1773,7 +1777,11 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 					return nil
 				case <-t:
 				}
-				extRetryer.RetryHeld(gctx)
+				passes.Add(1)
+				go func() {
+					defer passes.Done()
+					extRetryer.RetryHeld(gctx)
+				}()
 				t = clk.After(heldRetryInterval)
 			}
 		})

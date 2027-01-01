@@ -188,8 +188,10 @@ func (r *Retryer) holdWindow() time.Duration {
 }
 
 // RetryHeld runs one pass over every identity with parked submissions and
-// retries them with the identity's current config. The server calls it on a
-// fixed interval (re #131).
+// retries them with the identity's current config. Identities are handled side
+// by side, so a server that is slow to answer holds up only its own. The server
+// calls it on a fixed interval (re #131); a pass skips the identities an
+// earlier one still works on.
 func (r *Retryer) RetryHeld(ctx context.Context) {
 	ids, err := r.Meta.ListIdentitiesWithHeldSubmissions(ctx)
 	if err != nil && !errors.Is(err, context.Canceled) {
@@ -197,9 +199,15 @@ func (r *Retryer) RetryHeld(ctx context.Context) {
 			slog.String("activity", observe.ActivityInternal),
 			slog.String("err", err.Error()))
 	}
+	var wg sync.WaitGroup
 	for _, identityID := range ids {
-		r.retryHeldIdentity(ctx, identityID)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r.retryHeldIdentity(ctx, identityID)
+		}()
 	}
+	wg.Wait()
 }
 
 // retryHeldIdentity completes what can be completed without a config, then

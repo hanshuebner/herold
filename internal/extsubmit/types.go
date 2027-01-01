@@ -59,6 +59,10 @@ type Outcome struct {
 	// AUTH or MAIL FROM rejection applies uniformly to every recipient
 	// and is carried in State/Diagnostic alone).
 	Recipients []RecipientOutcome
+	// Uncertain is set when the connection ended after the message body was
+	// sent and before the reply to it: the server may have taken the
+	// message. State is OutcomePermanent, so the message is not sent again.
+	Uncertain bool
 }
 
 // RecipientOutcome records the SMTP result for one RCPT TO address within

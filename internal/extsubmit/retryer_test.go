@@ -8,6 +8,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -334,4 +335,65 @@ func TestRetryer_RetryHeld(t *testing.T) {
 	if sub.calls != 1 || len(meta.updates) != 1 || meta.updates[0].heldForReauth {
 		t.Fatalf("calls = %d, updates = %+v, want one delivery", sub.calls, meta.updates)
 	}
+}
+
+// blockingSubmitter holds the redelivery of one identity until released.
+type blockingSubmitter struct {
+	blocked string
+	release chan struct{}
+	sent    chan string
+}
+
+func (s *blockingSubmitter) Submit(_ context.Context, sub store.IdentitySubmission, _ extsubmit.Envelope) extsubmit.Outcome {
+	if sub.IdentityID == s.blocked {
+		<-s.release
+	}
+	s.sent <- sub.IdentityID
+	return extsubmit.Outcome{State: extsubmit.OutcomeOK}
+}
+
+// lockedMeta serialises the stub for a pass that handles identities side by
+// side.
+type lockedMeta struct {
+	mu sync.Mutex
+	*stubRetryMeta
+}
+
+func (m *lockedMeta) ListEmailSubmissionsHeldForReauth(ctx context.Context, id string) ([]store.EmailSubmissionRow, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stubRetryMeta.ListEmailSubmissionsHeldForReauth(ctx, id)
+}
+
+func (m *lockedMeta) UpdateEmailSubmissionHeld(ctx context.Context, id string, held bool, undo string, props []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stubRetryMeta.UpdateEmailSubmissionHeld(ctx, id, held, undo, props)
+}
+
+func (m *lockedMeta) IncrementJMAPState(ctx context.Context, pid store.PrincipalID, kind store.JMAPStateKind) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stubRetryMeta.IncrementJMAPState(ctx, pid, kind)
+}
+
+func TestRetryHeld_SlowIdentityDoesNotHoldUpOthers(t *testing.T) {
+	deadline := time.Now().Add(time.Hour)
+	meta := &lockedMeta{stubRetryMeta: &stubRetryMeta{rows: []store.EmailSubmissionRow{
+		makeHeldRow("s1", "slow", deadline), makeHeldRow("s2", "quick", deadline),
+	}}}
+	sub := &blockingSubmitter{blocked: "slow", release: make(chan struct{}), sent: make(chan string, 2)}
+	r := &extsubmit.Retryer{Meta: meta, Blobs: &stubBlobGetter{data: []byte("x")}, Submit: sub}
+	done := make(chan struct{})
+	go func() { defer close(done); r.RetryHeld(context.Background()) }()
+	select {
+	case got := <-sub.sent:
+		if got != "quick" {
+			t.Errorf("sent %q first, want quick", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Errorf("the other identity waits behind the slow one")
+	}
+	close(sub.release)
+	<-done
 }

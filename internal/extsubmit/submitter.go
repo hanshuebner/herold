@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -44,6 +45,33 @@ type Submitter struct {
 	tlsWrapFn func(conn net.Conn, serverName string) (*tls.Conn, error)
 	// Now is a clock function injected for deterministic testing.
 	Now func() time.Time
+	// Timeouts bounds the phases of a session. The zero value selects
+	// session.DefaultTimeouts.
+	Timeouts session.Timeouts
+	// SessionLimit bounds a whole session, so that a server answering just
+	// within every phase timeout cannot hold an attempt open. Zero selects
+	// one hour.
+	SessionLimit time.Duration
+}
+
+// UncertainDiagnostic opens the diagnostic of an attempt that may have
+// delivered the message.
+const UncertainDiagnostic = "the connection ended before the server confirmed the message; it may have been delivered and is not sent again"
+
+func (s *Submitter) timeouts() session.Timeouts {
+	if s.Timeouts == (session.Timeouts{}) {
+		return session.DefaultTimeouts()
+	}
+	return s.Timeouts
+}
+
+// withSessionLimit derives the context one session runs under.
+func (s *Submitter) withSessionLimit(ctx context.Context) (context.Context, context.CancelFunc) {
+	limit := s.SessionLimit
+	if limit <= 0 {
+		limit = time.Hour
+	}
+	return context.WithTimeout(ctx, limit)
 }
 
 // SetDialFn installs an injectable dialer for tests. The default dialer uses
@@ -84,6 +112,9 @@ func (s *Submitter) dial(ctx context.Context, host string, port int) (net.Conn, 
 
 // tlsWrap upgrades conn to TLS against serverName.
 func (s *Submitter) tlsWrap(conn net.Conn, serverName string) (*tls.Conn, error) {
+	if d := s.timeouts().Command; d > 0 {
+		_ = conn.SetDeadline(time.Now().Add(d))
+	}
 	if s.tlsWrapFn != nil {
 		return s.tlsWrapFn(conn, serverName)
 	}
@@ -146,12 +177,16 @@ func (s *Submitter) accessToken(ctx context.Context, sub store.IdentitySubmissio
 
 // buildSession dials, optionally wraps in TLS (implicit), reads the greeting,
 // sends EHLO, optionally upgrades to TLS (STARTTLS), re-EHLOs, and returns the
-// ready session. The caller owns the conn and must close it.
+// ready session. The caller owns the conn and must close it. The connection is
+// closed as soon as ctx ends, which unblocks whatever phase is waiting.
 func (s *Submitter) buildSession(ctx context.Context, sub store.IdentitySubmission) (*session.Session, net.Conn, error) {
 	conn, err := s.dial(ctx, sub.SubmitHost, sub.SubmitPort)
 	if err != nil {
 		return nil, nil, fmt.Errorf("dial %s:%d: %w", sub.SubmitHost, sub.SubmitPort, err)
 	}
+
+	// Closing the TCP connection also ends a TLS session running over it.
+	context.AfterFunc(ctx, func() { _ = conn.Close() })
 
 	var sess *session.Session
 
@@ -167,6 +202,8 @@ func (s *Submitter) buildSession(ctx context.Context, sub store.IdentitySubmissi
 	default:
 		sess = session.New(conn)
 	}
+
+	sess.SetTimeouts(s.timeouts())
 
 	// Greeting.
 	gr, err := sess.ReadGreeting()
@@ -302,6 +339,8 @@ func (s *Submitter) Submit(ctx context.Context, sub store.IdentitySubmission, en
 		observe.RecordSubmissionOutcome(string(out.State), s.now().Sub(start))
 	}()
 
+	ctx, cancel := s.withSessionLimit(ctx)
+	defer cancel()
 	sess, conn, err := s.buildSession(ctx, sub)
 	if err != nil {
 		out.State = OutcomeUnreachable
@@ -402,12 +441,17 @@ func (s *Submitter) Submit(ctx context.Context, sub store.IdentitySubmission, en
 	mtaID, err := sess.Data(bytes.NewReader(bodyBytes))
 	if err != nil {
 		// err text already includes the SMTP code.
-		if strings.HasPrefix(err.Error(), "DATA final:") {
+		diag := fmt.Sprintf("DATA: %s", err.Error())
+		if errors.Is(err, session.ErrDeliveryUncertain) {
+			out.State = OutcomePermanent
+			out.Uncertain = true
+			diag = UncertainDiagnostic + " (" + err.Error() + ")"
+		} else if strings.HasPrefix(err.Error(), "DATA final:") {
 			out.State = OutcomePermanent // default; mapSMTPCode not accessible here
 		} else {
 			out.State = OutcomeUnreachable
 		}
-		out.Diagnostic = fmt.Sprintf("DATA: %s", err.Error())
+		out.Diagnostic = diag
 		// DATA covers the whole transaction: a rejection here means no
 		// recipient actually received the message, including those
 		// accepted at RCPT TO. Downgrade them so per-recipient reporting
@@ -445,6 +489,8 @@ func (s *Submitter) Submit(ctx context.Context, sub store.IdentitySubmission, en
 func (s *Submitter) Probe(ctx context.Context, sub store.IdentitySubmission, fromAddr string) Outcome {
 	out := Outcome{}
 
+	ctx, cancel := s.withSessionLimit(ctx)
+	defer cancel()
 	sess, conn, err := s.buildSession(ctx, sub)
 	if err != nil {
 		out.State = OutcomeUnreachable
@@ -511,6 +557,11 @@ func (s *Submitter) Probe(ctx context.Context, sub store.IdentitySubmission, fro
 // AuthLogin, AuthXOAUTH2, and ErrAuthFailed from the OAuth refresher.
 func isAuthError(err error) bool {
 	if err == nil {
+		return false
+	}
+	// A network failure carries addresses and ports whose digits mean nothing.
+	var netErr net.Error
+	if errors.As(err, &netErr) {
 		return false
 	}
 	msg := strings.ToLower(err.Error())

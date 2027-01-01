@@ -10,10 +10,73 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // bufSize is the default read/write buffer size for session I/O.
 const bufSize = 4096
+
+// Timeouts bounds each phase of a session. A zero value leaves that phase
+// without a deadline of its own.
+type Timeouts struct {
+	// Greeting covers the wait for the 220 banner.
+	Greeting time.Duration
+	// Command covers one command and its reply (EHLO, STARTTLS, each AUTH
+	// step, MAIL, RCPT, RSET).
+	Command time.Duration
+	// DataInit covers DATA and the 354 reply.
+	DataInit time.Duration
+	// DataBlock covers each write of the message body.
+	DataBlock time.Duration
+	// DataFinal covers the wait for the reply to the body.
+	DataFinal time.Duration
+	// Quit covers QUIT and its reply.
+	Quit time.Duration
+}
+
+// DefaultTimeouts returns the client timeouts of RFC 5321 section 4.5.3.2.
+// QUIT has no value there; its reply carries no information the caller needs.
+func DefaultTimeouts() Timeouts {
+	return Timeouts{
+		Greeting:  5 * time.Minute,
+		Command:   5 * time.Minute,
+		DataInit:  2 * time.Minute,
+		DataBlock: 3 * time.Minute,
+		DataFinal: 10 * time.Minute,
+		Quit:      30 * time.Second,
+	}
+}
+
+// ErrDeliveryUncertain marks a Data error raised after the complete body was
+// handed to the connection: the remote may have accepted the message.
+var ErrDeliveryUncertain = errors.New("smtp: no reply to the message body")
+
+// blockWriter gives every write of the body its own deadline.
+type blockWriter struct {
+	conn    net.Conn
+	timeout time.Duration
+}
+
+// blockSize is the largest piece written under one deadline.
+const blockSize = 16 * 1024
+
+func (w blockWriter) Write(p []byte) (int, error) {
+	var written int
+	for len(p) > 0 {
+		if w.timeout > 0 {
+			if err := w.conn.SetDeadline(time.Now().Add(w.timeout)); err != nil {
+				return written, err
+			}
+		}
+		n, err := w.conn.Write(p[:min(len(p), blockSize)])
+		written += n
+		if err != nil {
+			return written, err
+		}
+		p = p[n:]
+	}
+	return written, nil
+}
 
 // Session is a single outbound SMTP client session wrapping one net.Conn.
 // Methods correspond to one conversational phase each; they do not block
@@ -28,6 +91,20 @@ type Session struct {
 	enhancedCodes bool
 	// Pipelining is true when the remote advertised PIPELINING.
 	Pipelining bool
+	timeouts   Timeouts
+	// broken is set once the connection failed, so that Quit only closes it.
+	broken bool
+}
+
+// SetTimeouts installs the per-phase deadlines. Without it the session sets
+// no deadline on the connection.
+func (s *Session) SetTimeouts(t Timeouts) { s.timeouts = t }
+
+// arm sets the connection deadline for the phase that starts now.
+func (s *Session) arm(d time.Duration) {
+	if d > 0 {
+		_ = s.conn.SetDeadline(time.Now().Add(d))
+	}
 }
 
 // New wraps conn in a Session. The caller is responsible for setting any
@@ -92,6 +169,7 @@ func (r Reply) IsPermanent() bool { return r.Code/100 == 5 }
 
 // ReadGreeting reads the 220 banner. The caller checks Reply.IsSuccess.
 func (s *Session) ReadGreeting() (Reply, error) {
+	s.arm(s.timeouts.Greeting)
 	return s.readReply()
 }
 
@@ -286,7 +364,11 @@ func (s *Session) RcptTo(addr string, opts ...Opt) (Reply, error) {
 // string (the text of the reply) and a nil error. On a non-2xx it returns the
 // reply text as the diagnostic string and a non-nil error carrying the code.
 func (s *Session) Data(payload io.Reader) (mtaID string, err error) {
-	r, err := s.Cmd("DATA")
+	s.arm(s.timeouts.DataInit)
+	if err := s.writeLine("DATA"); err != nil {
+		return "", err
+	}
+	r, err := s.readReply()
 	if err != nil {
 		return "", err
 	}
@@ -294,8 +376,10 @@ func (s *Session) Data(payload io.Reader) (mtaID string, err error) {
 		return "", fmt.Errorf("DATA: %d %s", r.Code, strings.TrimSpace(r.Text))
 	}
 	// Dot-stuff and stream the body.
-	endedAtLineStart, err := writeDotStuffed(s.writer, payload)
+	body := bufio.NewWriterSize(blockWriter{conn: s.conn, timeout: s.timeouts.DataBlock}, bufSize)
+	endedAtLineStart, err := writeDotStuffed(body, payload)
 	if err != nil {
+		s.broken = true
 		return "", fmt.Errorf("DATA body write: %w", err)
 	}
 	// The terminator must land on its own line. When the body's last line
@@ -303,19 +387,24 @@ func (s *Session) Data(payload io.Reader) (mtaID string, err error) {
 	// (re #336): without this CRLF, ".\r\n" concatenates onto that line and
 	// the remote never sees the RFC 5321 <CRLF>.<CRLF> end-of-DATA marker.
 	if !endedAtLineStart {
-		if _, err := s.writer.WriteString("\r\n"); err != nil {
+		if _, err := body.WriteString("\r\n"); err != nil {
+			s.broken = true
 			return "", fmt.Errorf("DATA body terminator CRLF write: %w", err)
 		}
 	}
-	if _, err := s.writer.WriteString(".\r\n"); err != nil {
-		return "", fmt.Errorf("DATA terminator write: %w", err)
+	// A failed flush of the terminator may still have reached the remote.
+	_, err = body.WriteString(".\r\n")
+	if err == nil {
+		err = body.Flush()
 	}
-	if err := s.writer.Flush(); err != nil {
-		return "", fmt.Errorf("DATA flush: %w", err)
+	if err != nil {
+		s.broken = true
+		return "", fmt.Errorf("DATA flush: %w: %w", ErrDeliveryUncertain, err)
 	}
+	s.arm(s.timeouts.DataFinal)
 	r, err = s.readReply()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %w", ErrDeliveryUncertain, err)
 	}
 	if r.Code/100 == 2 {
 		return strings.TrimSpace(r.Text), nil
@@ -326,8 +415,12 @@ func (s *Session) Data(payload io.Reader) (mtaID string, err error) {
 // Quit sends QUIT and reads the 221 reply. Errors are ignored after the
 // command is sent since the caller is about to close the connection.
 func (s *Session) Quit() error {
-	_ = s.sendLine("QUIT")
-	_, _ = s.readReply()
+	if !s.broken {
+		s.arm(s.timeouts.Quit)
+		if s.writeLine("QUIT") == nil {
+			_, _ = s.readReply()
+		}
+	}
 	return s.conn.Close()
 }
 
@@ -340,7 +433,11 @@ func (s *Session) ReadReply() (Reply, error) {
 
 // readReply is the internal multi-line reply parser.
 func (s *Session) readReply() (Reply, error) {
-	return ParseReply(s.reader, s.enhancedCodes)
+	r, err := ParseReply(s.reader, s.enhancedCodes)
+	if err != nil {
+		s.broken = true
+	}
+	return r, err
 }
 
 // ParseReply reads one full SMTP reply from r. It is exported for use by
@@ -447,10 +544,20 @@ func (s *Session) parseExtensions(text string) {
 
 // sendLine writes one CRLF-terminated command line and flushes.
 func (s *Session) sendLine(line string) error {
-	if _, err := s.writer.WriteString(line + "\r\n"); err != nil {
-		return err
+	s.arm(s.timeouts.Command)
+	return s.writeLine(line)
+}
+
+// writeLine writes and flushes under the deadline already set.
+func (s *Session) writeLine(line string) error {
+	_, err := s.writer.WriteString(line + "\r\n")
+	if err == nil {
+		err = s.writer.Flush()
 	}
-	return s.writer.Flush()
+	if err != nil {
+		s.broken = true
+	}
+	return err
 }
 
 // writeDotStuffed copies body to w with RFC 5321 §4.5.2 transparency: a
