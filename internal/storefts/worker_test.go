@@ -147,23 +147,32 @@ func (h *workerHarness) insertMessage(t *testing.T, mb store.Mailbox, subject, b
 	return msg
 }
 
-// flushOnce advances the fake clock past the flush interval and waits
-// for the worker to drain every pending FTS change. A single Advance is
-// not enough on its own: when the worker happens to be mid-iteration as
-// the test inserts rows, the read can split the rows across multiple
-// processBatch calls and the first signalFlush fires before the later
-// rows have been indexed. Capturing one flush channel and returning on
-// its close would let the test query a partial index. Instead, this
-// method loops — capture signal, Advance, wait, then re-check the
-// change feed against the worker cursor — until ReadChangeFeedForFTS
-// returns empty. That is the deterministic "worker has caught up"
-// indicator: the cursor is atomic and updated inside processBatch
-// before signalFlush, so a feed read that sees no rows past the cursor
-// means every batch including the current one has committed.
+// waitParked returns once the worker under test sleeps on clk, which is the
+// only clock waiter in these tests. The worker registers it after reading an
+// empty change feed, so every batch it read before is complete, and the next
+// Advance past the flush interval wakes it.
+func waitParked(t *testing.T, clk *clock.FakeClock) {
+	t.Helper()
+	deadline := time.Now().Add(hangGuard)
+	for clk.NumWaiters() == 0 {
+		if !time.Now().Before(deadline) {
+			t.Fatalf("worker did not sleep on the clock within %v", hangGuard)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// flushOnce advances the fake clock until the worker has drained every
+// pending FTS change and finished the last batch, including its lag and
+// indexed-message accounting. It advances only while the worker is parked,
+// and returns when a parked worker has nothing left past its cursor. Rows
+// inserted while the worker is mid-iteration can split across several
+// batches, so it repeats until the feed is empty.
 func (h *workerHarness) flushOnce(t *testing.T) {
 	t.Helper()
 	deadline := time.Now().Add(hangGuard)
 	for time.Now().Before(deadline) {
+		waitParked(t, h.clk)
 		changes, err := h.store.FTS().ReadChangeFeedForFTS(h.ctx, h.worker.Cursor(), 1)
 		if err != nil {
 			t.Fatalf("read fts feed: %v", err)
@@ -171,14 +180,7 @@ func (h *workerHarness) flushOnce(t *testing.T) {
 		if len(changes) == 0 {
 			return
 		}
-		flushSig := h.worker.CurrentFlushSignal()
 		h.clk.Advance(storefts.DefaultFlushInterval + 10*time.Millisecond)
-		waitCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		select {
-		case <-flushSig:
-		case <-waitCtx.Done():
-		}
-		cancel()
 	}
 	t.Fatalf("flushOnce: worker did not drain within %v; cursor=%d", hangGuard, h.worker.Cursor())
 }
@@ -348,8 +350,8 @@ func TestWorker_CursorPersistsAcrossRestart(t *testing.T) {
 	w1 := storefts.NewWorker(idx, fake, stringExtractor{}, nil, clk, storefts.WorkerOptions{})
 	ctx1, cancel1 := context.WithCancel(ctx)
 	done1 := make(chan error, 1)
-	go func() { done1 <- w1.Run(ctx1) }()
 	flushSig := w1.CurrentFlushSignal()
+	go func() { done1 <- w1.Run(ctx1) }()
 	clk.Advance(storefts.DefaultFlushInterval + 10*time.Millisecond)
 	waitCtx, waitCancel := context.WithTimeout(context.Background(), hangGuard)
 	select {
@@ -500,12 +502,12 @@ func TestWorker_PersistsCursorOnShutdown(t *testing.T) {
 	w := storefts.NewWorker(idx, wrapped, stringExtractor{}, nil, clk,
 		storefts.WorkerOptions{CursorKey: cursorKey})
 	done := make(chan error, 1)
+	flushSig := w.CurrentFlushSignal()
 	go func() { done <- w.Run(runCtx) }()
 
 	// Drive the worker through one flush so its in-memory cursor
 	// advances. The wrapped SetFTSCursor will refuse the in-loop call,
 	// so the persisted cursor stays at zero.
-	flushSig := w.CurrentFlushSignal()
 	clk.Advance(storefts.DefaultFlushInterval + 10*time.Millisecond)
 	waitCtx, waitCancel := context.WithTimeout(context.Background(), hangGuard)
 	select {

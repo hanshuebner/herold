@@ -106,6 +106,7 @@ func TestWorker_BackpressureOnEmptyFeed(t *testing.T) {
 	// once, see nothing, and sleep again. We expect exactly one
 	// additional call per advance.
 	for i := 0; i < 3; i++ {
+		waitParked(t, clk)
 		clk.Advance(storefts.DefaultFlushInterval + time.Millisecond)
 		select {
 		case <-bp.fts.calls:
