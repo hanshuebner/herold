@@ -200,6 +200,10 @@ func (t *SessionTracker) Idle(w *UpdateWriter, stop <-chan struct{}) error {
 	ok := t.updates == nil
 	if ok {
 		t.updates = updates
+		if len(t.queue) > 0 {
+			// Deliver what was queued since the last command's poll.
+			updates <- struct{}{}
+		}
 	}
 	t.mutex.Unlock()
 	if !ok {

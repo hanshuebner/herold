@@ -643,3 +643,45 @@ func TestSyncConnectionOpenedOnDemandPerRound(t *testing.T) {
 			"(FETCH connection must be opened on demand per round, not reused)", got)
 	}
 }
+
+// TestIDLEDeliversUpdateQueuedBefore: a message that arrives between two
+// commands of a connection is announced when the connection enters IDLE. The
+// worker's wake-driven rounds rely on it, because mail can arrive while a round
+// runs and IDLE is not armed.
+func TestIDLEDeliversUpdateQueuedBefore(t *testing.T) {
+	ts := startTestIMAPServer(t)
+	ts.addUser("queued1", "pw")
+	ctx := context.Background()
+
+	conn, err := (&fakeDialer{ts: ts}).Dial(ctx, dialParams{
+		TLSMode: "implicit", Username: "queued1", AuthMethod: "password", CredentialPlaintext: "pw",
+	})
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.Select(ctx, "INBOX"); err != nil {
+		t.Fatalf("Select: %v", err)
+	}
+
+	d := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	appendToServer(t, ts, "queued1", "pw", "INBOX", buildRFC822("queued-1@test", "Queued", d), nil, d)
+
+	handle, err := conn.Idle(ctx)
+	if err != nil {
+		t.Fatalf("Idle: %v", err)
+	}
+	woke := make(chan error, 1)
+	go func() { woke <- handle.Wait() }()
+	select {
+	case err := <-woke:
+		if err != nil {
+			t.Fatalf("Wait: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("IDLE did not announce the message that arrived before it")
+	}
+	if err := handle.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
