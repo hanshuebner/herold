@@ -1,4 +1,5 @@
 import { mount } from 'svelte';
+import { receiveStepUpReturn } from '@herold/design-system/step-up';
 import App from './App.svelte';
 import AppHandoffView from './lib/apps/AppHandoffView.svelte';
 import { isHandoffHash } from './lib/apps/app-actions';
@@ -36,6 +37,10 @@ if (!target) {
   });
   throw new Error('#app element missing from index.html');
 }
+
+// The result of a step-up that went through the full page (REQ-AS-29),
+// read before the app is up.
+receiveStepUpReturn();
 
 // The tab an app action opens renders only the handoff placeholder
 // (REQ-APPS-10): no session bootstrap, no shell, no keyboard engine.

@@ -28,6 +28,10 @@ const { mockSubmitCode, mockCancel, mockStepUp } = vi.hoisted(() => {
     submitCode: mockSubmitCode,
     cancel: mockCancel,
     clearLockout: vi.fn(),
+    resumeReturn: vi.fn(),
+    methods: null,
+    waitingProvider: null,
+    providerReason: null,
   };
   return { mockSubmitCode, mockCancel, mockStepUp };
 });

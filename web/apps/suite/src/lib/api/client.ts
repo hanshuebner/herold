@@ -31,6 +31,7 @@
  *   Credentials and request bodies are never logged.
  */
 
+import { parseStepUpMethods, type StepUpMethods } from '@herold/design-system/step-up';
 import { appendEvent } from '../debug-ring/debug-ring';
 
 /** RFC 7807 problem detail body, as returned by herold. */
@@ -115,7 +116,8 @@ export function setOnUnauthenticated(fn: (problemType: string | null) => void): 
 
 /**
  * Optional async callback invoked whenever the REST client receives a 403
- * with step_up_required:true. The callback presents the TOTP modal and
+ * with step_up_required:true. The callback gets the response's
+ * step_up_methods, presents the step-up modal and
  * returns a Promise<void> that resolves when elevation is granted, or
  * rejects with StepUpCancelledError when the user cancels.
  *
@@ -123,9 +125,11 @@ export function setOnUnauthenticated(fn: (problemType: string | null) => void): 
  * import: step-up imports auth; auth imports client; client cannot import
  * step-up. The callback pattern breaks the cycle (REQ-AS-20..23, re #79).
  */
-let _onStepUpRequired: (() => Promise<void>) | null = null;
+let _onStepUpRequired: ((methods: StepUpMethods | null) => Promise<void>) | null = null;
 
-export function setOnStepUpRequired(fn: () => Promise<void>): void {
+export function setOnStepUpRequired(
+  fn: (methods: StepUpMethods | null) => Promise<void>,
+): void {
   _onStepUpRequired = fn;
 }
 
@@ -221,7 +225,7 @@ async function request<T>(method: string, path: string, body?: unknown, _retry =
     // Step-up required: present modal and retry once (REQ-AS-20..23, re #79).
     if (detail?.step_up_required && !_retry && _onStepUpRequired) {
       try {
-        await _onStepUpRequired();
+        await _onStepUpRequired(parseStepUpMethods(detail['step_up_methods']));
       } catch {
         // User cancelled the modal.
         void appendEvent('page', 'error', 'api.error', { method, path, status: 403, title: 'step-up cancelled' });

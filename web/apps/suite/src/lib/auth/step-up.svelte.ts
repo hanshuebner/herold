@@ -1,5 +1,6 @@
 /**
- * TOTP step-up store for the Suite SPA (REQ-AS-20..25, re #79).
+ * Step-up store for the Suite SPA: TOTP code or confirmation at an OIDC
+ * provider (REQ-AS-20..29, re #79, re #628).
  *
  * Any REST client request that receives a 403 with step_up_required:true
  * calls stepUp.request() (registered via setOnStepUpRequired in client.ts).
@@ -16,7 +17,19 @@
  * will never itself trigger a step_up_required 403).
  */
 
+import {
+  confirmAtProvider,
+  parseStepUpMethods,
+  takeStepUpReturn,
+  restoreFields,
+  type ProviderAttempt,
+  type StepUpMethods,
+  type StepUpOutcome,
+  type StepUpReason,
+} from '@herold/design-system/step-up';
 import { auth } from './auth.svelte';
+import { toast } from '../toast/toast.svelte';
+import { t } from '../i18n/i18n.svelte';
 import { readCsrfToken, setOnStepUpRequired } from '../api/client';
 
 export interface StepUpState {
@@ -47,8 +60,15 @@ class StepUpStore implements StepUpState {
   error = $state<string | null>(null);
   submitting = $state(false);
   lockoutUntil = $state<Date | null>(null);
+  /** How the account can confirm; null until the server has said. */
+  methods = $state<StepUpMethods | null>(null);
+  /** Id of the provider a confirmation is running at. */
+  waitingProvider = $state<string | null>(null);
+  /** Why the last confirmation at a provider did not succeed. */
+  providerReason = $state<StepUpReason | null>(null);
 
   #pending: PendingElevation | null = null;
+  #attempt: ProviderAttempt | null = null;
 
   /**
    * Show the step-up modal and return a Promise<void> that resolves when
@@ -57,7 +77,8 @@ class StepUpStore implements StepUpState {
    * If a modal is already visible (concurrent callers), the new caller
    * joins the same session: both resolve or reject together.
    */
-  request(): Promise<void> {
+  request(methods: StepUpMethods | null = null): Promise<void> {
+    if (methods) this.methods = methods;
     if (this.visible) {
       // Coalesce: return a promise that tracks the existing session.
       return new Promise<void>((resolve, reject) => {
@@ -76,7 +97,10 @@ class StepUpStore implements StepUpState {
     }
 
     this.visible = true;
-    this.enrollRequired = false;
+    this.methods = methods;
+    this.#stopProvider();
+    this.providerReason = null;
+    this.enrollRequired = methods !== null && !methods.totp && methods.providers.length === 0;
     this.error = null;
     this.submitting = false;
     this.lockoutUntil = null;
@@ -84,6 +108,59 @@ class StepUpStore implements StepUpState {
     return new Promise<void>((resolve, reject) => {
       this.#pending = { resolve, reject };
     });
+  }
+
+  /**
+   * Confirm at a provider (REQ-AS-29). Call from the click handler itself:
+   * the popup is opened synchronously.
+   */
+  confirmProvider(providerId: string): void {
+    if (this.waitingProvider === providerId && this.#attempt?.focus()) return;
+    this.#stopProvider();
+    this.providerReason = null;
+    this.error = null;
+    this.waitingProvider = providerId;
+    this.#attempt = confirmAtProvider({
+      providerId,
+      csrfToken: readCsrfToken,
+      onOutcome: (o) => this.#providerOutcome(o),
+    });
+  }
+
+  #providerOutcome(outcome: StepUpOutcome): void {
+    this.waitingProvider = null;
+    if (!outcome.ok) {
+      this.providerReason = outcome.reason;
+      return;
+    }
+    this.#attempt = null;
+    auth.updateElevation(outcome.elevationExpiresAt);
+    this.#grant();
+  }
+
+  #stopProvider(): void {
+    this.#attempt?.cancel();
+    this.#attempt = null;
+    this.waitingProvider = null;
+  }
+
+  /**
+   * Take up the result of a confirmation that went through the full page:
+   * the kept input comes back, and a refusal reopens the modal.
+   */
+  async resumeReturn(): Promise<void> {
+    const back = takeStepUpReturn();
+    if (!back) return;
+    restoreFields(back.fields);
+    if (back.outcome.ok) {
+      auth.updateElevation(back.outcome.elevationExpiresAt);
+      toast.show({ message: t('stepup.provider.returned'), timeoutMs: 8000 });
+      return;
+    }
+    const reason = back.outcome.reason;
+    const done = this.request(await fetchMethods());
+    this.providerReason = reason;
+    await done.catch(() => {});
   }
 
   /**
@@ -137,7 +214,7 @@ class StepUpStore implements StepUpState {
       }
 
       if (response.status === 401) {
-        this.error = 'Incorrect code — try again.';
+        this.error = t('stepup.error.incorrect');
         return;
       }
 
@@ -160,6 +237,7 @@ class StepUpStore implements StepUpState {
 
   /** Cancel the step-up modal. Rejects the pending promise. */
   cancel(): void {
+    this.#stopProvider();
     const pending = this.#pending;
     this.#pending = null;
     this.visible = false;
@@ -176,6 +254,7 @@ class StepUpStore implements StepUpState {
   }
 
   #grant(): void {
+    this.#stopProvider();
     const pending = this.#pending;
     this.#pending = null;
     this.visible = false;
@@ -183,6 +262,19 @@ class StepUpStore implements StepUpState {
     this.error = null;
     this.lockoutUntil = null;
     pending?.resolve();
+  }
+}
+
+async function fetchMethods(): Promise<StepUpMethods | null> {
+  try {
+    const res = await fetch('/api/v1/auth/me', {
+      credentials: 'include',
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    return parseStepUpMethods(((await res.json()) as { step_up_methods?: unknown }).step_up_methods);
+  } catch {
+    return null;
   }
 }
 
@@ -194,4 +286,4 @@ export const stepUp = new StepUpStore();
 // when the user completes elevation and rejects when they cancel.
 // Registered here (not in auth.svelte.ts) to avoid a circular import:
 // step-up imports auth; auth imports client; client imports nothing from auth.
-setOnStepUpRequired(() => stepUp.request());
+setOnStepUpRequired((methods) => stepUp.request(methods));

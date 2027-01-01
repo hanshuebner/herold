@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * TOTP step-up modal (REQ-AS-20..25, re #79).
+   * Step-up modal (REQ-AS-20..29, re #79, re #628).
    *
    * Mounted once in Shell.svelte. Visible when stepUp.visible is true.
    * The component drives the modal lifecycle; actual state lives in
@@ -11,11 +11,20 @@
    *  - Enrollment required: "Set up TOTP now?" prompt (REQ-AS-25).
    *  - Lockout: countdown chip + disabled input (REQ-AS-23).
    */
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { stepUp } from './step-up.svelte';
   import { t } from '../i18n/i18n.svelte';
   import Button from '@herold/design-system/Button.svelte';
   import CodeInput from '@herold/design-system/CodeInput.svelte';
+  import ProviderStepUp from '@herold/design-system/ProviderStepUp.svelte';
+
+  let providers = $derived(stepUp.methods?.providers ?? []);
+  // Without step_up_methods the code field is the one way to confirm.
+  let showTotp = $derived(stepUp.methods?.totp ?? true);
+
+  onMount(() => {
+    void stepUp.resumeReturn();
+  });
 
   let code = $state('');
   let lockoutSeconds = $state(0);
@@ -119,6 +128,7 @@
   <div class="modal-wrapper">
     <div
       class="modal"
+      data-stepup-dialog
       role="dialog"
       aria-modal="true"
       aria-labelledby="stepup-title"
@@ -143,32 +153,53 @@
           </Button>
         </div>
       {:else}
-        <!-- Code-entry variant (REQ-AS-20) -->
+        <!-- Confirmation at a provider and / or code entry (REQ-AS-20, -28) -->
         <h2 id="stepup-title" class="title">{t('stepup.title')}</h2>
-        <p id="stepup-desc" class="body">{t('stepup.prompt')}</p>
+        <p id="stepup-desc" class="body">
+          {providers.length > 0 ? t('stepup.provider.body') : t('stepup.prompt')}
+        </p>
+
+        {#if providers.length > 0}
+          <ProviderStepUp
+            {providers}
+            waiting={stepUp.waitingProvider}
+            error={stepUp.providerReason === null
+              ? null
+              : t(`stepup.provider.reason.${stepUp.providerReason}`)}
+            label={(name) => t('stepup.provider.confirm', { name })}
+            waitingText={t('stepup.provider.waiting')}
+            onconfirm={(id) => stepUp.confirmProvider(id)}
+          />
+        {/if}
 
         <form onsubmit={handleSubmit} class="form" novalidate>
-          <div class="field">
-            <span class="label">{t('stepup.code.label')}</span>
-            <CodeInput
-              bind:value={code}
-              disabled={stepUp.submitting || lockoutSeconds > 0}
-              invalid={stepUp.error !== null}
-              ariaLabel={t('stepup.code.label')}
-              testid="stepup-code"
-              autofocus
-            />
-            {#if stepUp.error}
-              <p id="stepup-error" class="error-text" role="alert" aria-live="polite">
-                {stepUp.error}
-              </p>
-            {/if}
-            {#if lockoutSeconds > 0}
-              <p class="lockout-text" role="status" aria-live="polite">
-                {t('stepup.error.lockout', { remaining: formatCountdown(lockoutSeconds) })}
-              </p>
-            {/if}
-          </div>
+          {#if showTotp}
+            <div class="field">
+              {#if providers.length > 0}
+                <span class="label">{t('stepup.provider.orCode')}</span>
+              {:else}
+                <span class="label">{t('stepup.code.label')}</span>
+              {/if}
+              <CodeInput
+                bind:value={code}
+                disabled={stepUp.submitting || lockoutSeconds > 0}
+                invalid={stepUp.error !== null}
+                ariaLabel={t('stepup.code.label')}
+                testid="stepup-code"
+                autofocus={providers.length === 0}
+              />
+              {#if stepUp.error}
+                <p id="stepup-error" class="error-text" role="alert" aria-live="polite">
+                  {stepUp.error}
+                </p>
+              {/if}
+              {#if lockoutSeconds > 0}
+                <p class="lockout-text" role="status" aria-live="polite">
+                  {t('stepup.error.lockout', { remaining: formatCountdown(lockoutSeconds) })}
+                </p>
+              {/if}
+            </div>
+          {/if}
 
           <div class="actions">
             <Button
