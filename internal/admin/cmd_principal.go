@@ -217,14 +217,16 @@ func newPrincipalCmd() *cobra.Command {
 
 	// grant-admin / revoke-admin: read-modify-write on the principal's
 	// flags array. Server gates via PrincipalFlagAdmin.
-	c.AddCommand(&cobra.Command{
+	grantAdmin := &cobra.Command{
 		Use:   "grant-admin <email-or-id>",
 		Short: "add the admin flag to a principal",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return setPrincipalAdmin(cmd, args[0], true)
 		},
-	})
+	}
+	addNewPasswordFlag(grantAdmin)
+	c.AddCommand(grantAdmin)
 	c.AddCommand(&cobra.Command{
 		Use:   "revoke-admin <email-or-id>",
 		Short: "remove the admin flag from a principal",
@@ -234,14 +236,16 @@ func newPrincipalCmd() *cobra.Command {
 		},
 	})
 
-	c.AddCommand(&cobra.Command{
+	grantSuper := &cobra.Command{
 		Use:   "grant-super-admin <email-or-id>",
 		Short: "make a principal a super-admin (needs a second factor)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return setPrincipalSuperAdmin(cmd, args[0], true)
 		},
-	})
+	}
+	addNewPasswordFlag(grantSuper)
+	c.AddCommand(grantSuper)
 	c.AddCommand(&cobra.Command{
 		Use:   "revoke-super-admin <email-or-id>",
 		Short: "remove the super-admin right from a principal",
@@ -409,7 +413,7 @@ func setPrincipalAdmin(cmd *cobra.Command, ref string, on bool) error {
 		return err
 	}
 	flags = setStringFlag(flags, "admin", on)
-	body := map[string]any{"flags": flags}
+	body := withResetAccess(cmd, map[string]any{"flags": flags})
 	err = client.do(cmd.Context(), "PATCH", "/api/v1/principals/"+pid, body, nil)
 	if err != nil {
 		return wrapPendingRESTError(err)
@@ -433,7 +437,7 @@ func setPrincipalSuperAdmin(cmd *cobra.Command, ref string, on bool) error {
 		return err
 	}
 	err = client.do(cmd.Context(), "PATCH", "/api/v1/principals/"+pid,
-		map[string]any{"super_admin": on}, nil)
+		withResetAccess(cmd, map[string]any{"super_admin": on}), nil)
 	if err != nil {
 		return wrapPendingRESTError(err)
 	}
@@ -443,6 +447,23 @@ func setPrincipalSuperAdmin(cmd *cobra.Command, ref string, on bool) error {
 	}
 	writeLine(cmd.OutOrStdout(), g, fmt.Sprintf("super-admin right %s for %s", verb, ref))
 	return nil
+}
+
+const newPasswordFlag = "new-password"
+
+// addNewPasswordFlag adds the confirmation of an access reset to a command
+// that raises an account's rights.
+func addNewPasswordFlag(c *cobra.Command) {
+	c.Flags().String(newPasswordFlag, "",
+		"for an account a domain operator had access to: remove what the operator may have set up and set this password")
+}
+
+// withResetAccess adds the --new-password confirmation to a request body.
+func withResetAccess(cmd *cobra.Command, body map[string]any) map[string]any {
+	if pw, err := cmd.Flags().GetString(newPasswordFlag); err == nil && pw != "" {
+		body["reset_access"] = map[string]any{"new_password": pw}
+	}
+	return body
 }
 
 // fetchFlags reads the flags array from GET /api/v1/principals/{pid}.

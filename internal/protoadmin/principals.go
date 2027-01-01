@@ -12,7 +12,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/hanshuebner/herold/internal/adminreach"
-	"github.com/hanshuebner/herold/internal/auth/apikey"
 	"github.com/hanshuebner/herold/internal/directory"
 	"github.com/hanshuebner/herold/internal/observe"
 	"github.com/hanshuebner/herold/internal/store"
@@ -251,6 +250,8 @@ func (s *Server) handleCreatePrincipal(w http.ResponseWriter, r *http.Request) {
 	// principal-creation entry point (admin REST, bootstrap CLI, future
 	// OIDC autoprovision) gets the same default set without duplicating
 	// the logic. REQ-ADM-MAILBOX-INIT.
+	// An operator that creates an account chooses how it signs in.
+	s.noteOperatorAccess(r, caller, p.ID)
 	s.appendAudit(r.Context(), "principal.create",
 		fmt.Sprintf("principal:%d", p.ID),
 		store.OutcomeSuccess, "", map[string]string{"email": p.CanonicalEmail})
@@ -297,6 +298,9 @@ type patchPrincipalRequest struct {
 	// SuperAdmin grants or removes the super-admin right; only a
 	// super-admin sends it. The flags list leaves the right as it is.
 	SuperAdmin *bool `json:"super_admin,omitempty"`
+	// ResetAccess confirms the access reset that a gain in rights of an
+	// account with operator access takes (rights_gain.go).
+	ResetAccess *resetAccessRequest `json:"reset_access,omitempty"`
 }
 
 func (s *Server) handlePatchPrincipal(w http.ResponseWriter, r *http.Request) {
@@ -407,7 +411,7 @@ func (s *Server) writePrincipalPatch(ctx context.Context, caller store.Principal
 		// ordinary flags PATCH that only toggles e.g.
 		// ignore_download_limits would silently strip SuperAdmin from an
 		// existing super-admin (re #218).
-		preserved := p.Flags & (store.PrincipalFlagTOTPEnabled | store.PrincipalFlagSuperAdmin)
+		preserved := p.Flags & (store.PrincipalFlagTOTPEnabled | store.PrincipalFlagSuperAdmin | store.PrincipalFlagOperatorAccess)
 		p.Flags = flags | preserved
 	}
 	if req.SuperAdmin != nil {
@@ -449,13 +453,23 @@ func (s *Server) writePrincipalPatch(ctx context.Context, caller store.Principal
 			purgeSeenAddresses = true
 		}
 	}
-	if err := s.store.Meta().UpdatePrincipal(ctx, p); err != nil {
-		return p, false, nil, err
-	}
 	if p.ID != caller.ID && p.Flags&^before&store.SuperAdminFlags != 0 {
-		if err := apikey.EndSignIns(ctx, s.store.Meta(), s.clk.Now(), p.ID); err != nil {
+		// The account gains a right from somebody else: its sign-ins end,
+		// with an account an operator had access to also what the operator
+		// may have set up, all in one transaction (re #634).
+		reset := before.Has(store.PrincipalFlagOperatorAccess)
+		if reset {
+			if problem, err := s.prepareAccessReset(ctx, &p, req.ResetAccess); problem != nil || err != nil {
+				return p, false, problem, err
+			}
+		}
+		if err := s.store.Meta().GainRights(ctx, store.RightsGain{Principal: p, ResetAccess: reset, Now: s.clk.Now()}); err != nil {
 			return p, false, nil, err
 		}
+		return p, purgeSeenAddresses, nil, nil
+	}
+	if err := s.store.Meta().UpdatePrincipal(ctx, p); err != nil {
+		return p, false, nil, err
 	}
 	return p, purgeSeenAddresses, nil, nil
 }

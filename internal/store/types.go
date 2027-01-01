@@ -124,6 +124,10 @@ const (
 	// re #237). Existing PrincipalFlagAdmin principals are auto-promoted to
 	// super-admin by migration 0072 so no operator is locked out on upgrade.
 	PrincipalFlagSuperAdmin
+	// PrincipalFlagOperatorAccess records that a domain operator changed
+	// something on the account, and so may hold a way into it. A gain in
+	// rights of such an account resets its access (Metadata.GainRights).
+	PrincipalFlagOperatorAccess
 )
 
 // Has reports whether f includes mask (every bit in mask is set in f).
@@ -1239,6 +1243,12 @@ type APIKey struct {
 	// verification path in protojmap/protoadmin rejects a key whose
 	// ExpiresAt is non-zero and in the past.
 	ExpiresAt time.Time
+	// IssuedByKey and IssuedBySession name the credential that asks for a
+	// new key of its own account. InsertAPIKey returns ErrConflict when it
+	// no longer exists, so a gain in rights leaves no key behind. Neither
+	// is stored.
+	IssuedByKey     APIKeyID
+	IssuedBySession string
 }
 
 // OAuthClient is a DB-backed registry entry for the OAuth2

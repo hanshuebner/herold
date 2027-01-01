@@ -1069,7 +1069,11 @@ const CurrentBackupVersion = 1
 //
 //	api_keys, filled from the audit log for the keys a domain operator
 //	made for another account.
-const CurrentSchemaVersion = 137
+//
+// 138 — 0138_operator_access.sql (issue #634). Data only: principal flag 64
+// marks the accounts a domain operator may have set up; the flags column
+// carries it.
+const CurrentSchemaVersion = 138
 
 // Manifest is the metadata block written to <bundle>/manifest.json. It
 // summarises the backup so operators (and the verify subcommand) can

@@ -31,6 +31,13 @@ export interface PrincipalDetail {
   created_at: string;
 }
 
+/** One kind of thing an access reset removes from an account. */
+export interface RemovedAccess {
+  kind: string;
+  count: number;
+  names?: string[];
+}
+
 export interface APIKey {
   id: string;
   principal_id: string;
@@ -118,9 +125,20 @@ class PrincipalDetailState {
     this.status = 'ready';
   }
 
-  async updateProfile(id: string, patch: { display_name?: string; quota_bytes?: number; flags?: string[] }): Promise<OpResult> {
+  async updateProfile(
+    id: string,
+    patch: { display_name?: string; quota_bytes?: number; flags?: string[] },
+  ): Promise<OpResult & { removes?: RemovedAccess[] }> {
     const result = await apiPatch<PrincipalDetail>(`/api/v1/principals/${id}`, patch);
     if (!result.ok) {
+      const type = result.problem?.type;
+      if (typeof type === 'string' && type.endsWith('/access_reset_required')) {
+        return {
+          ok: false,
+          errorMessage: t('principalDetail.reset.required'),
+          removes: (result.problem?.removes ?? []) as RemovedAccess[],
+        };
+      }
       return { ok: false, errorMessage: result.errorMessage ?? t('principalDetail.error.updateFailed') };
     }
     if (result.data) {

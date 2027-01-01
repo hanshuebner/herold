@@ -52,6 +52,17 @@ func (m *hookMeta) UpdatePrincipal(ctx context.Context, p store.Principal) error
 	return m.Metadata.UpdatePrincipal(ctx, p)
 }
 
+// GainRights writes the principal too, so the hook sees it.
+func (m *hookMeta) GainRights(ctx context.Context, g store.RightsGain) error {
+	m.mu.Lock()
+	fn := m.onUpdate
+	m.mu.Unlock()
+	if fn != nil {
+		fn(g.Principal)
+	}
+	return m.Metadata.GainRights(ctx, g)
+}
+
 // stuckWriter is the response of a client that does not read: the first
 // Write blocks until release is closed.
 type stuckWriter struct {

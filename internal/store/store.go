@@ -1078,6 +1078,15 @@ type Metadata interface {
 	// Returns ErrNotFound if no such link exists.
 	UnlinkOIDC(ctx context.Context, pid PrincipalID, providerID OIDCProviderID) error
 
+	// GainRights applies a RightsGain in one transaction. It returns
+	// ErrNotFound for an unknown account and ErrLastSuperAdmin where
+	// UpdatePrincipal would.
+	GainRights(ctx context.Context, g RightsGain) error
+
+	// MarkOperatorAccess sets PrincipalFlagOperatorAccess on the account,
+	// or on the parent of a sub-account.
+	MarkOperatorAccess(ctx context.Context, pid PrincipalID) error
+
 	// InsertAPIKey stores an API key row and returns it with the
 	// assigned ID and CreatedAt filled.
 	InsertAPIKey(ctx context.Context, k APIKey) (APIKey, error)

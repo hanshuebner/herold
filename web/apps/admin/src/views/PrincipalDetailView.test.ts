@@ -147,4 +147,46 @@ describe('PrincipalDetailView (re #218)', () => {
     await waitFor(() => expect(patches).toHaveLength(1));
     expect(patches[0]?.super_admin).toBe(true);
   });
+
+  it('lists what an access reset removes and sends the confirmation', async () => {
+    const patches: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url.includes('/api-keys')) return Promise.resolve(jsonResponse([]));
+        if (url.includes('/oidc-links')) return Promise.resolve(jsonResponse([]));
+        if (init?.method === 'PATCH') {
+          const body = JSON.parse(init.body as string) as Record<string, unknown>;
+          patches.push(body);
+          if (!body.reset_access) {
+            return Promise.resolve(
+              jsonResponse(
+                {
+                  type: 'https://netzhansa.com/problems/access_reset_required',
+                  status: 409,
+                  removes: [{ kind: 'mailbox_shares', count: 2, names: ['INBOX', 'Sent'] }],
+                },
+                409,
+              ),
+            );
+          }
+        }
+        return Promise.resolve(jsonResponse(principalDTO({ flags: ['totp_enabled'] })));
+      }),
+    );
+
+    render(PrincipalDetailView, { props: { id: '1' } });
+
+    await fireEvent.click(await screen.findByLabelText('Admin'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    expect(await screen.findByText('Folder shares (2): INBOX, Sent')).toBeInTheDocument();
+    await fireEvent.input(screen.getByLabelText('New password'), {
+      target: { value: 'a-new-password-for-them' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove and save' }));
+
+    await waitFor(() => expect(patches).toHaveLength(2));
+    expect(patches[1]?.reset_access).toEqual({ new_password: 'a-new-password-for-them' });
+  });
 });

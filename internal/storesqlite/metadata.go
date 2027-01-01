@@ -230,6 +230,10 @@ func quotaPrincipalID(ctx context.Context, tx *sql.Tx, pid int64) (int64, error)
 
 func (m *metadata) UpdatePrincipal(ctx context.Context, p store.Principal) error {
 	defer m.s.epochs.BumpAccounts()
+	return m.runTx(ctx, func(tx *sql.Tx) error { return m.updatePrincipalTx(ctx, tx, p) })
+}
+
+func (m *metadata) updatePrincipalTx(ctx context.Context, tx *sql.Tx, p store.Principal) error {
 	if p.Kind == store.PrincipalKindSubAccount && (p.PasswordHash != "" || len(p.TOTPSecret) > 0) {
 		return fmt.Errorf(
 			"storesqlite: sub-principal cannot carry a credential: %w", store.ErrInvalidArgument)
@@ -244,38 +248,36 @@ func (m *metadata) UpdatePrincipal(ctx context.Context, p store.Principal) error
 		v := boolToInt(*p.ClientlogTelemetryEnabled)
 		telemetry = &v
 	}
-	return m.runTx(ctx, func(tx *sql.Tx) error {
-		if p.Flags&store.SuperAdminMask != store.SuperAdminFlags {
-			if err := keepASuperAdmin(ctx, tx, p.ID); err != nil {
-				return err
-			}
+	if p.Flags&store.SuperAdminMask != store.SuperAdminFlags {
+		if err := keepASuperAdmin(ctx, tx, p.ID); err != nil {
+			return err
 		}
-		res, err := tx.ExecContext(ctx, `
-			UPDATE principals
-			   SET kind = ?, canonical_email = ?, display_name = ?, password_hash = ?,
-			       totp_secret = ?, quota_bytes = ?, flags = ?,
-			       seen_addresses_enabled = ?,
-			       avatar_blob_hash = ?, avatar_blob_size = ?, xface_enabled = ?,
-			       clientlog_telemetry_enabled = ?,
-			       updated_at_us = ?
-			 WHERE id = ?`,
-			int64(p.Kind), strings.ToLower(p.CanonicalEmail), p.DisplayName, p.PasswordHash,
-			p.TOTPSecret, p.QuotaBytes, int64(p.Flags), boolToInt(p.SeenAddressesEnabled),
-			avatarHash, p.AvatarBlobSize, boolToInt(p.XFaceEnabled),
-			nullable(telemetry),
-			usMicros(now), int64(p.ID))
-		if err != nil {
-			return mapErr(err)
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("storesqlite: rows affected: %w", err)
-		}
-		if n == 0 {
-			return store.ErrNotFound
-		}
-		return nil
-	})
+	}
+	res, err := tx.ExecContext(ctx, `
+		UPDATE principals
+		   SET kind = ?, canonical_email = ?, display_name = ?, password_hash = ?,
+		       totp_secret = ?, quota_bytes = ?, flags = ?,
+		       seen_addresses_enabled = ?,
+		       avatar_blob_hash = ?, avatar_blob_size = ?, xface_enabled = ?,
+		       clientlog_telemetry_enabled = ?,
+		       updated_at_us = ?
+		 WHERE id = ?`,
+		int64(p.Kind), strings.ToLower(p.CanonicalEmail), p.DisplayName, p.PasswordHash,
+		p.TOTPSecret, p.QuotaBytes, int64(p.Flags), boolToInt(p.SeenAddressesEnabled),
+		avatarHash, p.AvatarBlobSize, boolToInt(p.XFaceEnabled),
+		nullable(telemetry),
+		usMicros(now), int64(p.ID))
+	if err != nil {
+		return mapErr(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("storesqlite: rows affected: %w", err)
+	}
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
 }
 
 // -- sub-principals (REQ-SUBACCT-01..06) -------------------------------
@@ -837,6 +839,9 @@ func (m *metadata) InsertAPIKey(ctx context.Context, k store.APIKey) (store.APIK
 		expiresUs = usMicros(k.ExpiresAt)
 	}
 	err := m.runTx(ctx, func(tx *sql.Tx) error {
+		if err := issuerExists(ctx, tx, k); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `
 			INSERT INTO api_keys (principal_id, hash, name, created_at_us, last_used_at_us,
 			                      scope_json, allowed_from_addresses_json, allowed_from_domains_json,

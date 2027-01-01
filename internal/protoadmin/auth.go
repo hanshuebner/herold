@@ -113,6 +113,15 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		if !s.gateOtherAccount(w, r, principal) {
 			return
 		}
+		raw := r.PathValue("pid")
+		if pid, err := strconv.ParseUint(raw, 10, 64); err == nil && isMutatingMethod(r.Method) &&
+			principal.Flags.Has(store.PrincipalFlagAdmin) {
+			marking := &markingWriter{ResponseWriter: w, mark: func() {
+				s.noteOperatorAccess(r, principal, store.PrincipalID(pid))
+			}}
+			defer marking.settle(http.StatusOK)
+			w = marking
+		}
 		next(w, r)
 	}
 }

@@ -16,6 +16,7 @@ package protoadmin
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/hanshuebner/herold/internal/adminreach"
@@ -79,3 +80,59 @@ func (s *Server) requireServerAdmin(next http.HandlerFunc) http.HandlerFunc {
 		next(w, r)
 	}
 }
+
+// noteOperatorAccess records that caller, who is no super-admin, changes
+// something on the account pid. A later gain in rights of that account then
+// resets its access (rights_gain.go). The caller's own account and its
+// sub-accounts are left as they are. A failure is logged and left to the
+// request that caused it.
+func (s *Server) noteOperatorAccess(r *http.Request, caller store.Principal, pid store.PrincipalID) {
+	if isSuperAdmin(caller) || pid == caller.ID {
+		return
+	}
+	// The change is made when this runs, so a client that leaves does not
+	// cancel the record of it.
+	ctx := context.WithoutCancel(r.Context())
+	target, err := s.store.Meta().GetPrincipalByID(ctx, pid)
+	if errors.Is(err, store.ErrNotFound) {
+		return
+	}
+	if err == nil && target.ParentPrincipalID != caller.ID {
+		err = s.store.Meta().MarkOperatorAccess(ctx, pid)
+	}
+	if err != nil {
+		s.loggerFrom(ctx).ErrorContext(ctx, "protoadmin.mark_operator_access",
+			"activity", observe.ActivityInternal, "principal_id", pid, "err", err)
+	}
+}
+
+// markingWriter runs mark once, before the response of a request that was
+// not refused (a 4xx status changes nothing).
+type markingWriter struct {
+	http.ResponseWriter
+	mark    func()
+	settled bool
+}
+
+func (w *markingWriter) settle(status int) {
+	if w.settled {
+		return
+	}
+	w.settled = true
+	if status < http.StatusBadRequest || status >= http.StatusInternalServerError {
+		w.mark()
+	}
+}
+
+func (w *markingWriter) WriteHeader(status int) {
+	w.settle(status)
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *markingWriter) Write(b []byte) (int, error) {
+	w.settle(http.StatusOK)
+	return w.ResponseWriter.Write(b)
+}
+
+// Unwrap gives http.ResponseController the underlying writer.
+func (w *markingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

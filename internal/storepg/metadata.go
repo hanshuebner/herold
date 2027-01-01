@@ -195,6 +195,10 @@ func quotaPrincipalID(ctx context.Context, tx pgx.Tx, pid int64) (int64, error) 
 
 func (m *metadata) UpdatePrincipal(ctx context.Context, p store.Principal) error {
 	defer m.s.epochs.BumpAccounts()
+	return m.runTx(ctx, func(tx pgx.Tx) error { return m.updatePrincipalTx(ctx, tx, p) })
+}
+
+func (m *metadata) updatePrincipalTx(ctx context.Context, tx pgx.Tx, p store.Principal) error {
 	if p.Kind == store.PrincipalKindSubAccount && (p.PasswordHash != "" || len(p.TOTPSecret) > 0) {
 		return fmt.Errorf(
 			"storepg: sub-principal cannot carry a credential: %w", store.ErrInvalidArgument)
@@ -204,34 +208,32 @@ func (m *metadata) UpdatePrincipal(ctx context.Context, p store.Principal) error
 	if p.AvatarBlobHash != "" {
 		avatarHash = p.AvatarBlobHash
 	}
-	return m.runTx(ctx, func(tx pgx.Tx) error {
-		if p.Flags&store.SuperAdminMask != store.SuperAdminFlags {
-			if err := keepASuperAdmin(ctx, tx, p.ID); err != nil {
-				return err
-			}
+	if p.Flags&store.SuperAdminMask != store.SuperAdminFlags {
+		if err := keepASuperAdmin(ctx, tx, p.ID); err != nil {
+			return err
 		}
-		res, err := tx.Exec(ctx, `
-			UPDATE principals
-			   SET kind = $1, canonical_email = $2, display_name = $3, password_hash = $4,
-			       totp_secret = $5, quota_bytes = $6, flags = $7,
-			       seen_addresses_enabled = $8,
-			       avatar_blob_hash = $9, avatar_blob_size = $10, xface_enabled = $11,
-			       clientlog_telemetry_enabled = $12,
-			       updated_at_us = $13
-			 WHERE id = $14`,
-			int32(p.Kind), strings.ToLower(p.CanonicalEmail), p.DisplayName, p.PasswordHash,
-			p.TOTPSecret, p.QuotaBytes, int64(p.Flags), p.SeenAddressesEnabled,
-			avatarHash, p.AvatarBlobSize, p.XFaceEnabled,
-			p.ClientlogTelemetryEnabled,
-			usMicros(now), int64(p.ID))
-		if err != nil {
-			return mapErr(err)
-		}
-		if res.RowsAffected() == 0 {
-			return store.ErrNotFound
-		}
-		return nil
-	})
+	}
+	res, err := tx.Exec(ctx, `
+		UPDATE principals
+		   SET kind = $1, canonical_email = $2, display_name = $3, password_hash = $4,
+		       totp_secret = $5, quota_bytes = $6, flags = $7,
+		       seen_addresses_enabled = $8,
+		       avatar_blob_hash = $9, avatar_blob_size = $10, xface_enabled = $11,
+		       clientlog_telemetry_enabled = $12,
+		       updated_at_us = $13
+		 WHERE id = $14`,
+		int32(p.Kind), strings.ToLower(p.CanonicalEmail), p.DisplayName, p.PasswordHash,
+		p.TOTPSecret, p.QuotaBytes, int64(p.Flags), p.SeenAddressesEnabled,
+		avatarHash, p.AvatarBlobSize, p.XFaceEnabled,
+		p.ClientlogTelemetryEnabled,
+		usMicros(now), int64(p.ID))
+	if err != nil {
+		return mapErr(err)
+	}
+	if res.RowsAffected() == 0 {
+		return store.ErrNotFound
+	}
+	return nil
 }
 
 // -- sub-principals (REQ-SUBACCT-01..06) -------------------------------
@@ -742,6 +744,9 @@ func (m *metadata) InsertAPIKey(ctx context.Context, k store.APIKey) (store.APIK
 		expiresUs = usMicros(k.ExpiresAt)
 	}
 	err := m.runTx(ctx, func(tx pgx.Tx) error {
+		if err := issuerExists(ctx, tx, k); err != nil {
+			return err
+		}
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO api_keys (principal_id, hash, name, created_at_us, last_used_at_us,
 			                      scope_json, allowed_from_addresses_json, allowed_from_domains_json,

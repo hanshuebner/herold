@@ -486,6 +486,22 @@ anew: its web sessions, app sign-ins and API keys end at the grant.
 A key a domain operator creates for another account works while that
 operator reaches the account. It ends when the account gains a right or
 an address outside the operator's domains, or the operator loses theirs.
+A key made with a key has at most its scopes (the `admin` scope covers
+the others), its maker and its end.
+
+A domain operator that changes something on an account marks it. When a
+marked account gains a right, a super-admin sees what is removed and
+confirms it with a new password: folder shares, sign-in links, push
+subscriptions, external sending servers, Bcc and reply-to addresses,
+connected calendars, file links, webhooks and forwarding, on its
+sub-accounts too. Mail imports are disabled. A Sieve script that forwards is kept
+as the inactive script `removed-on-rights-change`. The TOTP enrollment
+stays; an account whose only second factor is a sign-in link enrols TOTP
+first. The admin UI asks for the password; the CLI takes
+`--new-password` on `grant-admin`, `grant-super-admin` and
+`assign-domain`, and `herold recover --grant-super-admin` prints a new
+one. On a server that had a domain operator at the upgrade to this
+version, every account but the super-admins' is marked.
 
 ### Mandatory TOTP for the admin role (REQ-AUTH-44)
 

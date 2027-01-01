@@ -54,7 +54,7 @@ func newOperatorCmd() *cobra.Command {
 		},
 	})
 
-	c.AddCommand(&cobra.Command{
+	assign := &cobra.Command{
 		Use:   "assign-domain <principal-id> <domain>",
 		Short: "add a domain to the principal's managed-domain set",
 		Args:  cobra.ExactArgs(2),
@@ -66,7 +66,7 @@ func newOperatorCmd() *cobra.Command {
 			}
 			err = client.do(cmd.Context(), "POST",
 				fmt.Sprintf("/api/v1/principals/%s/managed-domains", args[0]),
-				map[string]string{"domain": args[1]}, nil)
+				withResetAccess(cmd, map[string]any{"domain": args[1]}), nil)
 			if err != nil {
 				return wrapPendingRESTError(err)
 			}
@@ -74,7 +74,9 @@ func newOperatorCmd() *cobra.Command {
 				fmt.Sprintf("domain %s assigned to operator %s", args[1], args[0]))
 			return nil
 		},
-	})
+	}
+	addNewPasswordFlag(assign)
+	c.AddCommand(assign)
 
 	c.AddCommand(&cobra.Command{
 		Use:   "revoke-domain <principal-id> <domain>",

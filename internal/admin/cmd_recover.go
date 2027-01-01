@@ -1,14 +1,15 @@
 package admin
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/hanshuebner/herold/internal/auth/apikey"
 	"github.com/hanshuebner/herold/internal/clock"
+	"github.com/hanshuebner/herold/internal/directory"
 	"github.com/hanshuebner/herold/internal/store"
 	"github.com/hanshuebner/herold/internal/sysconfig"
 )
@@ -130,14 +131,26 @@ Audit entries are written to the store for every action performed.
 			}
 
 			if grantSuperAdmin {
+				// An account a domain operator had access to gets a new
+				// password, and loses what the operator may have set up.
+				reset := p.Flags.Has(store.PrincipalFlagOperatorAccess)
+				var password string
+				if reset {
+					if password, err = generateRandomPassword(); err != nil {
+						return fmt.Errorf("recover: %w", err)
+					}
+					if p.PasswordHash, err = directory.HashPassword(rand.Reader, password); err != nil {
+						return fmt.Errorf("recover: hash password: %w", err)
+					}
+				}
 				p.Flags |= store.SuperAdminFlags
-				p.Flags &^= store.PrincipalFlagDisabled
-				if err := st.Meta().UpdatePrincipal(ctx, p); err != nil {
+				p.Flags &^= store.PrincipalFlagDisabled | store.PrincipalFlagOperatorAccess
+				// Before the key below is minted, which stays.
+				if err := st.Meta().GainRights(ctx, store.RightsGain{Principal: p, ResetAccess: reset, Now: clk.Now()}); err != nil {
 					return fmt.Errorf("recover: grant super-admin: %w", err)
 				}
-				// Before the key below is minted, which stays.
-				if err := apikey.EndSignIns(ctx, st.Meta(), clk.Now(), p.ID); err != nil {
-					return fmt.Errorf("recover: end sign-ins: %w", err)
+				if reset {
+					fmt.Fprintf(w, "recover: a domain operator had access to %s; its sign-in links, shares and forwarding are removed.\n  new password: %s\n", adminEmail, password)
 				}
 				_ = st.Meta().AppendAuditLog(ctx, store.AuditLogEntry{
 					At:        clk.Now(),

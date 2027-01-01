@@ -334,6 +334,11 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 	if ok, err := s.reachOf(r.Context(), caller).Webhook(r.Context(), hook); !s.admit(w, r, caller, ok, err) {
 		return
 	}
+	if hook.OwnerKind == store.WebhookOwnerPrincipal {
+		if pid, err := strconv.ParseUint(hook.OwnerID, 10, 64); err == nil {
+			s.noteOperatorAccess(r, caller, store.PrincipalID(pid))
+		}
+	}
 	inserted, err := s.store.Meta().InsertWebhook(r.Context(), hook)
 	if err != nil {
 		s.writeHookError(w, r, err)

@@ -3,6 +3,7 @@ package protoadmin
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/hanshuebner/herold/internal/authz"
@@ -44,6 +45,9 @@ func (s *Server) handleListOperators(w http.ResponseWriter, r *http.Request) {
 // assignManagedDomainRequest is the body for POST .../managed-domains.
 type assignManagedDomainRequest struct {
 	Domain string `json:"domain"`
+	// ResetAccess confirms the access reset a gain in rights takes
+	// (rights_gain.go).
+	ResetAccess *resetAccessRequest `json:"reset_access,omitempty"`
 }
 
 // handleListManagedDomains returns the managed-domain set for a principal,
@@ -104,7 +108,7 @@ func (s *Server) handleAssignManagedDomain(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	granter := caller.ID
-	if _, err := s.store.Meta().InsertGrant(r.Context(), store.Grant{
+	grant := store.Grant{
 		SubjectKind:  store.GrantSubjectPrincipal,
 		SubjectID:    uint64(pid),
 		ResourceKind: store.GrantResourceDomain,
@@ -112,8 +116,8 @@ func (s *Server) handleAssignManagedDomain(w http.ResponseWriter, r *http.Reques
 		Level:        store.GrantLevelOperator,
 		Provenance:   store.GrantProvenanceLocal,
 		GrantedBy:    &granter,
-	}); err != nil {
-		s.writeStoreError(w, r, err)
+	}
+	if !s.assignGrant(w, r, caller, target, grant, req.ResetAccess) {
 		return
 	}
 	s.appendAudit(r.Context(), "operator.assign_domain",
@@ -171,4 +175,44 @@ func (s *Server) handleRevokeManagedDomain(w http.ResponseWriter, r *http.Reques
 		"target_id", pid,
 		"domain", domain)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// assignGrant writes a domain grant. For an admin account with operator
+// access that does not hold the domain yet, the grant is a gain in rights
+// that resets its access (re #634). It writes the response of a refusal.
+func (s *Server) assignGrant(w http.ResponseWriter, r *http.Request, caller, target store.Principal, grant store.Grant, confirm *resetAccessRequest) bool {
+	ctx := r.Context()
+	s.secondFactorMu.Lock()
+	defer s.secondFactorMu.Unlock()
+	target, err := s.store.Meta().GetPrincipalByID(ctx, target.ID)
+	if err == nil && target.ID != caller.ID && target.Flags.Has(store.PrincipalFlagAdmin) &&
+		target.Flags.Has(store.PrincipalFlagOperatorAccess) {
+		var domains []string
+		domains, err = authz.OperatorDomains(ctx, s.store.Meta(), target)
+		if err == nil && !slices.Contains(domains, grant.ResourceID) {
+			problem, perr := s.prepareAccessReset(ctx, &target, confirm)
+			if problem != nil {
+				problem(w, r)
+				return false
+			}
+			if err = perr; err == nil {
+				err = s.store.Meta().GainRights(ctx, store.RightsGain{
+					Principal: target, Grant: &grant, ResetAccess: true, Now: s.clk.Now(),
+				})
+			}
+			if err != nil {
+				s.writeStoreError(w, r, err)
+				return false
+			}
+			return true
+		}
+	}
+	if err == nil {
+		_, err = s.store.Meta().InsertGrant(ctx, grant)
+	}
+	if err != nil {
+		s.writeStoreError(w, r, err)
+		return false
+	}
+	return true
 }

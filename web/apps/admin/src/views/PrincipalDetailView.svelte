@@ -1,6 +1,6 @@
 <script lang="ts">
   import { hasDate } from '@herold/design-system/dates';
-  import { principalDetail } from '../lib/principals/principal-detail.svelte';
+  import { principalDetail, type RemovedAccess } from '../lib/principals/principal-detail.svelte';
   import { superAdminState } from '../lib/auth/superadmin.svelte';
   import { auth } from '../lib/auth/auth.svelte';
   import { router } from '../lib/router/router.svelte';
@@ -68,6 +68,8 @@
     profileSaving = true;
     profileError = null;
     profileSuccess = null;
+    // A submit while the reset is shown confirms it.
+    const confirming = resetRemoves !== null;
 
     // Start from the principal's full current flag set (this preserves
     // flags this form does not expose a checkbox for, e.g. totp_enabled
@@ -90,13 +92,36 @@
       patch.super_admin = profileSuperAdmin;
     }
 
+    if (confirming) {
+      patch.reset_access = { new_password: resetPassword };
+    }
+
     const result = await principalDetail.updateProfile(id, patch);
     profileSaving = false;
-    if (!result.ok) {
+    if (result.removes) {
+      resetRemoves = result.removes;
+      profileError = result.errorMessage;
+    } else if (!result.ok) {
       profileError = result.errorMessage;
     } else {
+      cancelReset();
       profileSuccess = t('principalDetail.profile.updated');
     }
+  }
+
+  // The list of what an access reset removes, while it awaits confirmation.
+  let resetRemoves = $state<RemovedAccess[] | null>(null);
+  let resetPassword = $state('');
+
+  function cancelReset(): void {
+    resetRemoves = null;
+    resetPassword = '';
+    profileError = null;
+  }
+
+  function removedLabel(item: RemovedAccess): string {
+    const names = item.names?.length ? `: ${item.names.join(', ')}` : '';
+    return `${t(`principalDetail.reset.kind.${item.kind}`)} (${item.count})${names}`;
   }
 
   function withFlag(flags: string[], name: string, on: boolean): string[] {
@@ -454,10 +479,39 @@
             <p class="form-success" role="status">{profileSuccess}</p>
           {/if}
 
+          {#if resetRemoves}
+            <ul class="reset-list">
+              {#each resetRemoves as item (item.kind)}
+                <li>{removedLabel(item)}</li>
+              {/each}
+            </ul>
+            <div class="field">
+              <label for="pd-reset-password" class="label">{t('principalDetail.reset.newPassword')}</label>
+              <input
+                id="pd-reset-password"
+                data-stepup-keep
+                type="password"
+                autocomplete="new-password"
+                class="input"
+                bind:value={resetPassword}
+                disabled={profileSaving}
+              />
+            </div>
+          {/if}
+
           <div class="form-actions">
             <button type="submit" class="btn-primary" disabled={profileSaving}>
-              {profileSaving ? t('principalDetail.profile.saving') : t('principalDetail.profile.save')}
+              {profileSaving
+                ? t('principalDetail.profile.saving')
+                : resetRemoves
+                  ? t('principalDetail.reset.confirm')
+                  : t('principalDetail.profile.save')}
             </button>
+            {#if resetRemoves}
+              <button type="button" class="btn-secondary" onclick={cancelReset} disabled={profileSaving}>
+                {t('common.cancel')}
+              </button>
+            {/if}
           </div>
         </form>
 
@@ -1411,5 +1465,10 @@
     display: flex;
     flex-direction: column;
     gap: var(--spacing-05);
+  }
+  .reset-list {
+    margin: 0;
+    padding-left: var(--spacing-05);
+    overflow-wrap: anywhere;
   }
 </style>
