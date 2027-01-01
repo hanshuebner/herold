@@ -101,3 +101,54 @@ func (m *metadata) SetExternalAccountRefused(ctx context.Context, ref store.Exte
 	}
 	return changed, nil
 }
+
+// forgetIdentityImportRefusalsTx clears the refusal of the IMAP imports that
+// query selects, ahead of a delete that removes them by foreign-key cascade.
+func forgetIdentityImportRefusalsTx(ctx context.Context, tx pgx.Tx, now time.Time, query string, arg any) error {
+	rows, err := tx.Query(ctx, query, arg)
+	if err != nil {
+		return mapErr(err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return mapErr(err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return mapErr(err)
+	}
+	for _, id := range ids {
+		if err := forgetExternalRefusedTx(ctx, tx,
+			store.ExternalAccountRef{Kind: store.ExternalAccountIMAP, ID: id}, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// announceRefusedMoveTx advances the ExternalAccount state of both principals
+// when a refused account is about to move from its owner to newPID.
+func announceRefusedMoveTx(ctx context.Context, tx pgx.Tx, ref store.ExternalAccountRef, newPID store.PrincipalID, now time.Time) error {
+	read, _, key, err := externalAccountQueries(ref)
+	if err != nil {
+		return err
+	}
+	var pid, since int64
+	if err := tx.QueryRow(ctx, read, key...).Scan(&pid, &since); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return mapErr(err)
+	}
+	if since == 0 || store.PrincipalID(pid) == newPID {
+		return nil
+	}
+	if err := bumpExternalAccountStateTx(ctx, tx, store.PrincipalID(pid), now); err != nil {
+		return err
+	}
+	return bumpExternalAccountStateTx(ctx, tx, newPID, now)
+}

@@ -3498,6 +3498,16 @@ func (m *metadata) DeletePrincipal(ctx context.Context, pid store.PrincipalID) e
 		if err := cleanupOwnedMailData(ctx, tx, int64(pid), now); err != nil {
 			return err
 		}
+		// An IMAP import of a surviving principal that is bound to one of the
+		// removed identities goes with it.
+		if err := forgetIdentityImportRefusalsTx(ctx, tx, now,
+			`SELECT a.id FROM imapimport_account a
+			   JOIN jmap_identities i ON i.id = a.identity_id
+			  WHERE i.principal_id IN (SELECT id FROM principals WHERE id = $1 OR parent_principal_id = $1)
+			    AND a.principal_id NOT IN (SELECT id FROM principals WHERE id = $1 OR parent_principal_id = $1)`,
+			int64(pid)); err != nil {
+			return err
+		}
 		res, err := tx.Exec(ctx,
 			`DELETE FROM principals WHERE id = $1`, int64(pid))
 		if err != nil {

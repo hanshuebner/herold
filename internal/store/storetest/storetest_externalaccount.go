@@ -245,3 +245,94 @@ func testExternalAccountRefusal(t *testing.T, s store.Store) {
 		set(ref, true, false)
 	}
 }
+
+// testExternalAccountCascade: a refused account that leaves its principal by a
+// cascade or a rebind advances the ExternalAccount state.
+func testExternalAccountCascade(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := ctxT(t)
+	meta := s.Meta()
+	owner := mustInsertPrincipal(t, s, "external-cascade@example.com")
+	other := mustInsertPrincipal(t, s, "external-cascade-other@example.com")
+	state := func(p store.Principal) int64 {
+		t.Helper()
+		st, err := meta.GetJMAPStates(ctx, p.ID)
+		if err != nil {
+			t.Fatalf("GetJMAPStates: %v", err)
+		}
+		return st.ExternalAccount
+	}
+	refuse := func(ref store.ExternalAccountRef) {
+		t.Helper()
+		if changed, err := meta.SetExternalAccountRefused(ctx, ref, true); err != nil || !changed {
+			t.Fatalf("refuse %s: %v, %v", ref.Kind, changed, err)
+		}
+	}
+	identity := func(id string, p store.Principal) {
+		t.Helper()
+		if err := meta.InsertJMAPIdentity(ctx, store.JMAPIdentity{
+			ID: id, PrincipalID: p.ID, Name: id, Email: p.CanonicalEmail, MayDelete: true,
+		}); err != nil {
+			t.Fatalf("InsertJMAPIdentity: %v", err)
+		}
+	}
+	submission := func(id string) {
+		t.Helper()
+		if err := meta.UpsertIdentitySubmission(ctx, store.IdentitySubmission{
+			IdentityID: id, SubmitHost: "smtp.example.com", SubmitPort: 587,
+			SubmitSecurity: "starttls", SubmitAuthMethod: "password", PasswordCT: []byte("v1:pw"),
+		}); err != nil {
+			t.Fatalf("UpsertIdentitySubmission: %v", err)
+		}
+		refuse(store.ExternalAccountRef{Kind: store.ExternalAccountSMTP, ID: id})
+	}
+	imported := func(identityID string, p store.Principal) string {
+		t.Helper()
+		acc, err := meta.CreateIMAPImportAccount(ctx, store.IMAPImportAccountCreate{
+			PrincipalID: p.ID, IdentityID: identityID, AccountName: "a " + identityID, Host: "imap.example.com", Port: 993,
+			TLSMode: store.IMAPImportTLSModeImplicit, Username: "u " + identityID,
+			AuthMethod: store.IMAPImportAuthMethodPassword, CredentialCT: []byte("v1:pw"),
+		})
+		if err != nil {
+			t.Fatalf("CreateIMAPImportAccount: %v", err)
+		}
+		refuse(store.ExternalAccountRef{Kind: store.ExternalAccountIMAP, ID: acc.ID})
+		return acc.ID
+	}
+	// step runs do and asserts how far each state moved.
+	step := func(name string, ownerMoves, otherMoves int64, do func() error) {
+		t.Helper()
+		a, b := state(owner), state(other)
+		if err := do(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if state(owner)-a != ownerMoves || state(other)-b != otherMoves {
+			t.Errorf("%s: states moved %d, %d; want %d, %d",
+				name, state(owner)-a, state(other)-b, ownerMoves, otherMoves)
+		}
+	}
+
+	identity("9001", owner)
+	submission("9001")
+	step("destroy identity with a refused submission", 1, 0, func() error { return meta.DeleteJMAPIdentity(ctx, "9001") })
+
+	identity("9002", owner)
+	imported("9002", owner)
+	step("destroy identity with a refused import", 1, 0, func() error { return meta.DeleteJMAPIdentity(ctx, "9002") })
+
+	identity("9003", owner)
+	submission("9003")
+	accountID := imported("9003", owner)
+	step("rebind identity", 1, 1, func() error { return meta.RebindJMAPIdentityPrincipal(ctx, "9003", other.ID) })
+	step("rebind import", 1, 1, func() error { return meta.RebindIMAPImportAccountPrincipal(ctx, accountID, other.ID) })
+
+	identity("9004", other)
+	imported("9004", owner)
+	before := state(owner)
+	if err := meta.DeletePrincipal(ctx, other.ID); err != nil {
+		t.Fatalf("DeletePrincipal: %v", err)
+	}
+	if got := state(owner) - before; got != 1 {
+		t.Errorf("delete the principal of the identity: state moved %d, want 1", got)
+	}
+}

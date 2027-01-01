@@ -2513,6 +2513,17 @@ func (m *metadata) UpdateJMAPIdentity(ctx context.Context, row store.JMAPIdentit
 
 func (m *metadata) DeleteJMAPIdentity(ctx context.Context, id string) error {
 	return m.runTx(ctx, func(tx pgx.Tx) error {
+		// The cascade removes the identity's external submission and the IMAP
+		// imports bound to it; a refused one advances the state (re #607).
+		now := m.s.clock.Now().UTC()
+		if err := forgetExternalRefusedTx(ctx, tx,
+			store.ExternalAccountRef{Kind: store.ExternalAccountSMTP, ID: id}, now); err != nil {
+			return err
+		}
+		if err := forgetIdentityImportRefusalsTx(ctx, tx, now,
+			`SELECT id FROM imapimport_account WHERE identity_id = $1`, id); err != nil {
+			return err
+		}
 		// jmap_identity_aliases rows are removed by the ON DELETE
 		// CASCADE foreign key (REQ-IDENT-01, re #387); no explicit
 		// DELETE is needed here.

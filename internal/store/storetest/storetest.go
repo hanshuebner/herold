@@ -398,6 +398,7 @@ func Run(t *testing.T, f Factory) {
 		// -- Wave 2.7 JMAP for Calendars (REQ-PROTO-54) -----------
 		{"DataConversion_Record", testDataConversionRecord},
 		{"ExternalAccount_Refusal", testExternalAccountRefusal},
+		{"ExternalAccount_Cascade", testExternalAccountCascade},
 		{"Calendar_InsertGet_Roundtrip", testCalendarInsertGetRoundtrip},
 		{"Calendar_List_FilterAndPagination", testCalendarListFilterAndPagination},
 		{"Calendar_Update_BumpsModSeqAndAppendsStateChange", testCalendarUpdateBumpsModSeq},

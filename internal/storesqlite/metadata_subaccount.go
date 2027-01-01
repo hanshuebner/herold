@@ -155,6 +155,10 @@ func (m *metadata) UpdateSubAccountMigrationProgress(
 
 func (m *metadata) RebindJMAPIdentityPrincipal(ctx context.Context, identityID string, newPrincipalID store.PrincipalID) error {
 	return m.runTx(ctx, func(tx *sql.Tx) error {
+		if err := announceRefusedMoveTx(ctx, tx,
+			store.ExternalAccountRef{Kind: store.ExternalAccountSMTP, ID: identityID}, newPrincipalID, m.s.clock.Now().UTC()); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
 			`UPDATE jmap_identities SET principal_id = ? WHERE id = ?`,
 			int64(newPrincipalID), identityID)
@@ -183,6 +187,10 @@ func (m *metadata) RebindJMAPIdentityPrincipal(ctx context.Context, identityID s
 func (m *metadata) RebindIMAPImportAccountPrincipal(ctx context.Context, accountID string, newPrincipalID store.PrincipalID) error {
 	now := m.s.clock.Now().UTC()
 	return m.runTx(ctx, func(tx *sql.Tx) error {
+		if err := announceRefusedMoveTx(ctx, tx,
+			store.ExternalAccountRef{Kind: store.ExternalAccountIMAP, ID: accountID}, newPrincipalID, now); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
 			`UPDATE imapimport_account SET principal_id = ?, updated_at = ? WHERE id = ?`,
 			int64(newPrincipalID), usMicros(now), accountID)
