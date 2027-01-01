@@ -15,19 +15,11 @@ import (
 
 const (
 	// writeTimeout bounds one record write.
-	writeTimeout = 2 * time.Second
-	// mergeWindow is how long the local copies of one submitted message
-	// are folded into one record, covering queue retries.
-	mergeWindow = 24 * time.Hour
-
+	writeTimeout    = 2 * time.Second
 	maxSubjectRunes = 500
 	maxReasonRunes  = 1000
 	maxFieldRunes   = 320
 )
-
-// SourceLoopback is the Source of a message delivered over the queue's
-// local loopback, which delivers each recipient separately.
-const SourceLoopback = "loopback"
 
 // Delivery describes where the copies of one classified message went.
 type Delivery struct {
@@ -115,15 +107,15 @@ func clean(s string, limit int) string {
 
 // Record writes the record of m. The write has its own deadline,
 // independent of ctx's cancellation, so a session that ends right after
-// the reply still records. A failure is logged and dropped.
+// the reply still records. A failure is logged and dropped. A message of a
+// source the log leaves out (store.SpamLogReceived) writes nothing.
 func Record(ctx context.Context, meta store.Metadata, logger *slog.Logger, at time.Time, m Message) {
+	if !store.SpamLogReceived(m.Source) {
+		return
+	}
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 	defer cancel()
-	var mergeSince time.Time
-	if m.Source == SourceLoopback {
-		mergeSince = at.Add(-mergeWindow)
-	}
-	if err := meta.InsertSpamLog(wctx, Entry(m, at), mergeSince); err != nil {
+	if err := meta.InsertSpamLog(wctx, Entry(m, at)); err != nil {
 		logger.WarnContext(ctx, "spam log: write record",
 			slog.String("activity", observe.ActivityInternal),
 			slog.String("msg_id_header", m.Parsed.Envelope.MessageID),

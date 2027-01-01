@@ -2,7 +2,6 @@ package storepg
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -12,56 +11,24 @@ import (
 	"github.com/hanshuebner/herold/internal/store/spamlogsql"
 )
 
-func (m *metadata) InsertSpamLog(ctx context.Context, e store.SpamLogEntry, mergeSince time.Time) error {
+func (m *metadata) InsertSpamLog(ctx context.Context, e store.SpamLogEntry) error {
 	return m.runTx(ctx, func(tx pgx.Tx) error {
-		id, outcome, verdict := int64(0), string(e.Outcome), e.Verdict
-		var existing string
-		if !mergeSince.IsZero() && e.MessageID != "" {
-			err := tx.QueryRow(ctx, `
-				SELECT id, outcome, verdict FROM spam_log
-				 WHERE message_id_header = $1 AND at_us >= $2 AND source = $3
-				   AND sender = $4 AND subject = $5
-				 ORDER BY at_us DESC LIMIT 1`,
-				e.MessageID, usMicros(mergeSince), e.Source, e.Sender, e.Subject).
-				Scan(&id, &existing, &verdict)
-			if errors.Is(err, pgx.ErrNoRows) {
-				id, verdict = 0, e.Verdict
-			} else if err != nil {
-				return fmt.Errorf("storepg: InsertSpamLog: lookup: %w", mapErr(err))
-			}
-		}
-		switch {
-		case id == 0:
-			if err := tx.QueryRow(ctx, `
-				INSERT INTO spam_log (at_us, source, verdict, score, outcome, reason,
-				  delivery_override, sender, sender_domain, subject, message_id_header)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
-				usMicros(e.At), e.Source, e.Verdict, e.Score, outcome, e.Reason,
-				e.DeliveryOverride, e.Sender, e.SenderDomain, e.Subject, e.MessageID).
-				Scan(&id); err != nil {
-				return fmt.Errorf("storepg: InsertSpamLog: %w", mapErr(err))
-			}
-		case e.Outcome.Rank() > store.SpamOutcome(existing).Rank():
-			verdict = e.Verdict
-			if _, err := tx.Exec(ctx, `
-				UPDATE spam_log SET verdict = $1, score = $2, outcome = $3,
-				       reason = $4, delivery_override = $5 WHERE id = $6`,
-				e.Verdict, e.Score, outcome, e.Reason, e.DeliveryOverride, id); err != nil {
-				return fmt.Errorf("storepg: InsertSpamLog: merge: %w", mapErr(err))
-			}
-			if _, err := tx.Exec(ctx,
-				`UPDATE spam_log_recipients SET is_spam = $1 WHERE log_id = $2`,
-				verdict == store.SpamVerdictSpam, id); err != nil {
-				return fmt.Errorf("storepg: InsertSpamLog: merge recipients: %w", mapErr(err))
-			}
+		var id int64
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO spam_log (at_us, source, verdict, score, outcome, reason,
+			  delivery_override, sender, sender_domain, subject, message_id_header)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+			usMicros(e.At), e.Source, e.Verdict, e.Score, string(e.Outcome), e.Reason,
+			e.DeliveryOverride, e.Sender, e.SenderDomain, e.Subject, e.MessageID).
+			Scan(&id); err != nil {
+			return fmt.Errorf("storepg: InsertSpamLog: %w", mapErr(err))
 		}
 		for _, rcpt := range e.Recipients {
-			// A merged record keeps its own time on every recipient row.
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO spam_log_recipients (log_id, address, domain, at_us, is_spam)
-				SELECT id, $1::text, $2::text, at_us, $3::boolean FROM spam_log WHERE id = $4
+				VALUES ($1, $2, $3, $4, $5)
 				ON CONFLICT (log_id, address) DO NOTHING`,
-				rcpt, spamlogsql.Domain(rcpt), verdict == store.SpamVerdictSpam, id); err != nil {
+				id, rcpt, spamlogsql.Domain(rcpt), usMicros(e.At), e.Verdict == store.SpamVerdictSpam); err != nil {
 				return fmt.Errorf("storepg: InsertSpamLog: recipient: %w", mapErr(err))
 			}
 		}

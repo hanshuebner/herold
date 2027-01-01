@@ -32,6 +32,10 @@ var (
 const Columns = `l.id, l.at_us, l.source, l.verdict, l.score, l.outcome, l.reason,
  l.delivery_override, l.sender, l.sender_domain, l.subject, l.message_id_header`
 
+// received selects the rows (alias l) of received mail
+// (store.SpamLogReceived).
+const received = "l.source NOT IN ('submission','loopback')"
+
 type query struct {
 	d     Dialect
 	conds []string
@@ -71,7 +75,7 @@ func (q *query) scope(domains []string) {
 // List returns the query for f. The caller must not run it when
 // f.Domains is non-nil and empty.
 func List(d Dialect, f store.SpamLogFilter) (string, []any) {
-	q := &query{d: d, conds: []string{"1 = 1"}}
+	q := &query{d: d, conds: []string{received}}
 	from := "spam_log l"
 	timeCol, idCol := "l.at_us", "l.id"
 	// A recipient address drives the query through the recipient index,
@@ -136,7 +140,7 @@ func Recipients(d Dialect, ids []int64, domains []string) (string, []any) {
 // Buckets returns rows (bucket number, outcome, count).
 func Buckets(d Dialect, f store.SpamStatsFilter) (string, []any) {
 	q := &query{d: d}
-	q.conds = []string{"l.at_us >= " + q.arg(f.Since.UnixMicro())}
+	q.conds = []string{received, "l.at_us >= " + q.arg(f.Since.UnixMicro())}
 	q.scope(f.Domains)
 	width := strconv.FormatInt(int64(store.SpamStatsBucket/time.Microsecond), 10)
 	return "SELECT l.at_us / " + width + ", l.outcome, COUNT(*) FROM spam_log l" +
@@ -147,6 +151,7 @@ func Buckets(d Dialect, f store.SpamStatsFilter) (string, []any) {
 func TopSenderDomains(d Dialect, f store.SpamStatsFilter) (string, []any) {
 	q := &query{d: d}
 	q.conds = []string{
+		received,
 		"l.verdict = " + q.arg(store.SpamVerdictSpam),
 		"l.at_us >= " + q.arg(f.Since.UnixMicro()),
 		"l.sender_domain <> ''",
@@ -160,20 +165,22 @@ func TopSenderDomains(d Dialect, f store.SpamStatsFilter) (string, []any) {
 func TopRecipients(d Dialect, f store.SpamStatsFilter) (string, []any) {
 	q := &query{d: d}
 	q.conds = []string{
-		"is_spam = " + d.True,
-		"at_us >= " + q.arg(f.Since.UnixMicro()),
+		"r.is_spam = " + d.True,
+		"r.at_us >= " + q.arg(f.Since.UnixMicro()),
+		received,
 	}
 	if f.Domains != nil {
-		q.conds = append(q.conds, "domain IN "+q.argList(f.Domains))
+		q.conds = append(q.conds, "r.domain IN "+q.argList(f.Domains))
 	}
-	return "SELECT address, COUNT(*) FROM spam_log_recipients" + q.where() +
-		" GROUP BY address ORDER BY 2 DESC, 1 LIMIT " + q.arg(f.Top), q.args
+	return "SELECT r.address, COUNT(*) FROM spam_log_recipients r JOIN spam_log l ON l.id = r.log_id" + q.where() +
+		" GROUP BY r.address ORDER BY 2 DESC, 1 LIMIT " + q.arg(f.Top), q.args
 }
 
 // Scores returns rows (score in hundredths, count) of spam.
 func Scores(d Dialect, f store.SpamStatsFilter) (string, []any) {
 	q := &query{d: d}
 	q.conds = []string{
+		received,
 		"l.verdict = " + q.arg(store.SpamVerdictSpam),
 		"l.at_us >= " + q.arg(f.Since.UnixMicro()),
 		"l.score IS NOT NULL",

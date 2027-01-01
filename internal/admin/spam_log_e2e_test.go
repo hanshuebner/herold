@@ -3,9 +3,11 @@ package admin
 // spam_log_e2e_test.go is the acceptance test for issue #626: the real
 // admin.StartServer with a classifierfixture child process receives ham,
 // spam for an account, spam for an alias with an external target, a
-// message whose classifier call fails, and a locally submitted message to
-// two accounts; the admin API's figures and log then show each once with
-// its outcome. Deleting a delivered message and correcting a verdict
+// message whose classifier call fails, a post to a mailing list of two
+// accounts and a message an account's Sieve script redirects to another;
+// one account also submits a message to two accounts. The admin API's
+// figures and log then show each received message once with its outcome,
+// and the submitted one not at all. Deleting a delivered message and correcting a verdict
 // leave them unchanged.
 
 import (
@@ -159,6 +161,37 @@ func runSpamLogE2E(t *testing.T, backend string) {
 	}); err != nil {
 		t.Fatalf("InsertAlias: %v", err)
 	}
+	bobPID, err := st.Meta().GetPrincipalByEmail(ctx, bob)
+	if err != nil {
+		t.Fatalf("get bob: %v", err)
+	}
+	group, err := st.Meta().InsertPrincipal(ctx, store.Principal{
+		Kind: store.PrincipalKindGroup, CanonicalEmail: "news@" + h.domain,
+	})
+	if err != nil {
+		t.Fatalf("create list principal: %v", err)
+	}
+	ml, err := st.Meta().InsertMailingList(ctx, store.MailingList{
+		PrincipalID: group.ID, PostingAddress: "news@" + h.domain, OwnerID: h.pid,
+	})
+	if err != nil {
+		t.Fatalf("InsertMailingList: %v", err)
+	}
+	for _, id := range []store.PrincipalID{h.pid, bobPID.ID} {
+		if _, err := st.Meta().AddMailingListMember(ctx, store.MailingListMember{
+			ListID: ml.ID, PrincipalID: &id,
+			State: store.MailingListMemberActive, DeliveryMode: store.MailingListDeliveryEach,
+		}); err != nil {
+			t.Fatalf("AddMailingListMember: %v", err)
+		}
+	}
+	carol, err := dir.CreatePrincipal(ctx, "carol@"+h.domain, "correct-horse-staple-battery")
+	if err != nil {
+		t.Fatalf("create carol: %v", err)
+	}
+	if err := st.Meta().SetSieveScript(ctx, store.PrincipalID(carol), `redirect "`+bob+`";`+"\r\n"); err != nil {
+		t.Fatalf("SetSieveScript: %v", err)
+	}
 	p, err := st.Meta().GetPrincipalByID(ctx, h.pid)
 	if err != nil {
 		t.Fatalf("get alice: %v", err)
@@ -178,13 +211,15 @@ func runSpamLogE2E(t *testing.T, backend string) {
 		{"[spam] account", alice, 250},
 		{"[spam] alias", sales, 550},
 		{"[fail] outage", alice, 250},
+		{"list post", "news@" + h.domain, 250},
+		{"redirected", "carol@" + h.domain, 250},
 	} {
 		if got := spamLogSend(t, h.smtpAddr, m.subject, m.rcpt); got != m.want {
 			t.Fatalf("%q to %s: DATA reply %d, want %d", m.subject, m.rcpt, got, m.want)
 		}
 	}
-	// One submission to two accounts: the loopback delivers each copy
-	// separately and the log holds one record.
+	// One submission to two accounts: mail users send stays out of the
+	// log.
 	raw := "From: " + alice + "\r\nTo: " + bob + ", " + alice + "\r\nSubject: local pair\r\n" +
 		"Message-ID: <local-pair@test.local>\r\n\r\nbody\r\n"
 	body, _ := json.Marshal(map[string]any{
@@ -202,15 +237,39 @@ func runSpamLogE2E(t *testing.T, backend string) {
 		t.Fatalf("send-raw: %d %s", resp.StatusCode, rb)
 	}
 
+	// Every copy herold makes has arrived before the log is read: the
+	// loopback delivers each to its account.
+	waitFor := func(pid store.PrincipalID, subjects ...string) {
+		t.Helper()
+		var have []string
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+			have = have[:0]
+			if inbox, err := st.Meta().GetMailboxByName(ctx, pid, "INBOX"); err == nil {
+				msgs, err := st.Meta().ListMessages(ctx, inbox.ID, store.MessageFilter{Limit: 100, WithEnvelope: true})
+				if err != nil {
+					t.Fatalf("ListMessages: %v", err)
+				}
+				for _, m := range msgs {
+					have = append(have, m.Envelope.Subject)
+				}
+			}
+			if !slices.ContainsFunc(subjects, func(want string) bool {
+				return !slices.ContainsFunc(have, func(s string) bool { return strings.HasSuffix(s, want) })
+			}) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("account %d: inbox holds %q, want %q", pid, have, subjects)
+			}
+		}
+	}
+	waitFor(h.pid, "list post", "local pair")
+	waitFor(bobPID.ID, "list post", "local pair", "redirected")
+
 	var page spamLogPageResp
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		spamLogGet(t, h, apiKey, "/api/v1/admin/spam-log", &page)
-		if len(page.Items) == 5 && len(page.Items[0].Recipients) == 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("log did not settle at five records: %+v", page.Items)
-		}
+	spamLogGet(t, h, apiKey, "/api/v1/admin/spam-log", &page)
+	if len(page.Items) != 6 {
+		t.Fatalf("log holds %d records, want 6: %+v", len(page.Items), page.Items)
 	}
 
 	type row struct{ verdict, outcome, sender, rcpts string }
@@ -237,7 +296,8 @@ func runSpamLogE2E(t *testing.T, backend string) {
 		"[spam] account": {"spam", "junk", ext, alice},
 		"[spam] alias":   {"spam", "refused", ext, sales},
 		"[fail] outage":  {"unclassified", "not_classified", ext, alice},
-		"local pair":     {"ham", "delivered", alice, alice + "," + bob},
+		"list post":      {"ham", "delivered", ext, "news@" + h.domain},
+		"redirected":     {"ham", "forwarded", ext, "carol@" + h.domain},
 	}
 	for subject, w := range want {
 		if got[subject] != w {
@@ -246,8 +306,8 @@ func runSpamLogE2E(t *testing.T, backend string) {
 	}
 
 	wantTotals := map[string]int{
-		"classified": 5, "refused": 1, "junk": 1, "delivered": 2,
-		"forwarded": 0, "discarded": 0, "not_classified": 1,
+		"classified": 6, "refused": 1, "junk": 1, "delivered": 2,
+		"forwarded": 1, "discarded": 0, "not_classified": 1,
 	}
 	checkStats := func(when string) {
 		t.Helper()
@@ -266,7 +326,7 @@ func runSpamLogE2E(t *testing.T, backend string) {
 			for _, d := range s.PerDay {
 				sum += d.Classified
 			}
-			if sum != 5 || s.RefusedShare != 0.2 {
+			if sum != 6 || s.RefusedShare != 1.0/6 {
 				t.Errorf("%s: per_day sum %d, refused_share %v", when, sum, s.RefusedShare)
 			}
 			if len(s.TopSenderDomains) != 1 || s.TopSenderDomains[0].Domain != "external.example" || s.TopSenderDomains[0].Count != 2 {

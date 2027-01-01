@@ -2,6 +2,7 @@ package spamlog_test
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +52,25 @@ func TestEntry_SanitisesAndCaps(t *testing.T) {
 	}
 }
 
+func TestRecord_SentMailWritesNothing(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	st := sqlitetest.Open(t, clock.NewFake(now))
+	var msg mailparse.Message
+	msg.Envelope.MessageID = "m1"
+	for _, source := range []string{"submission", "loopback", "smtp"} {
+		spamlog.Record(ctx, st.Meta(), slog.New(slog.DiscardHandler), now, spamlog.Message{
+			Source: source, Class: spam.Classification{Verdict: spam.Ham},
+			Delivery: spamlog.Delivery{Delivered: true}, Parsed: msg, Recipients: []string{"a@x.test"},
+		})
+	}
+	// DeleteSpamLogBefore counts rows of every source.
+	n, err := st.Meta().DeleteSpamLogBefore(ctx, now.Add(time.Hour), 10)
+	if err != nil || n != 1 {
+		t.Errorf("rows written = %d, %v; want 1", n, err)
+	}
+}
+
 func TestWorker_RemovesExpiredRecords(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
@@ -60,7 +80,7 @@ func TestWorker_RemovesExpiredRecords(t *testing.T) {
 		if err := st.Meta().InsertSpamLog(ctx, store.SpamLogEntry{
 			At: now.AddDate(0, 0, -age), Outcome: store.SpamOutcomeDelivered,
 			Verdict: "ham", Recipients: []string{"a@x.test"},
-		}, time.Time{}); err != nil {
+		}); err != nil {
 			t.Fatalf("InsertSpamLog: %v", err)
 		}
 	}

@@ -35,7 +35,7 @@ func testSpamLog_ListFilterScopePage(t *testing.T, s store.Store) {
 	}
 	for i, e := range entries {
 		e.Subject = fmt.Sprint(i)
-		if err := m.InsertSpamLog(ctx, e, time.Time{}); err != nil {
+		if err := m.InsertSpamLog(ctx, e); err != nil {
 			t.Fatalf("InsertSpamLog: %v", err)
 		}
 	}
@@ -113,7 +113,7 @@ func testSpamLog_Stats(t *testing.T, s store.Store) {
 		spamEntry(base.Add(time.Hour), "ham", store.SpamOutcomeDelivered, "good.test", "b@two.test"),
 		spamEntry(base.Add(-48*time.Hour), "spam", store.SpamOutcomeJunk, "old.test", "a@one.test"),
 	} {
-		if err := m.InsertSpamLog(ctx, e, time.Time{}); err != nil {
+		if err := m.InsertSpamLog(ctx, e); err != nil {
 			t.Fatalf("InsertSpamLog: %v", err)
 		}
 	}
@@ -151,44 +151,15 @@ func testSpamLog_Stats(t *testing.T, s store.Store) {
 	}
 }
 
-func testSpamLog_MergeAndRetention(t *testing.T, s store.Store) {
+func testSpamLog_Retention(t *testing.T, s store.Store) {
 	ctx := context.Background()
 	m := s.Meta()
 	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
-	add := func(at time.Time, verdict string, o store.SpamOutcome, msgID, rcpt string) {
-		t.Helper()
-		e := spamEntry(at, verdict, o, "a.test", rcpt)
-		e.Source, e.MessageID = "loopback", msgID
-		if err := m.InsertSpamLog(ctx, e, at.Add(-24*time.Hour)); err != nil {
+	for _, at := range []time.Time{base, base.Add(-100 * 24 * time.Hour), base.Add(-100 * 24 * time.Hour)} {
+		if err := m.InsertSpamLog(ctx, spamEntry(at, "ham", store.SpamOutcomeDelivered, "a.test", "a@one.test")); err != nil {
 			t.Fatalf("InsertSpamLog: %v", err)
 		}
 	}
-	add(base, "ham", store.SpamOutcomeDelivered, "m1", "a@one.test")
-	add(base.Add(time.Second), "spam", store.SpamOutcomeJunk, "m1", "b@one.test")
-	add(base.Add(2*time.Second), "ham", store.SpamOutcomeDelivered, "m1", "c@one.test")
-	// No Message-ID: never merged.
-	add(base.Add(-100*24*time.Hour), "ham", store.SpamOutcomeDelivered, "", "a@one.test")
-	add(base.Add(-100*24*time.Hour), "ham", store.SpamOutcomeDelivered, "", "a@one.test")
-
-	got, err := m.ListSpamLog(ctx, store.SpamLogFilter{Limit: 10})
-	if err != nil {
-		t.Fatalf("ListSpamLog: %v", err)
-	}
-	if len(got) != 3 {
-		t.Fatalf("records = %d, want 3", len(got))
-	}
-	if got[0].Outcome != store.SpamOutcomeJunk || got[0].Verdict != "spam" ||
-		!slices.Equal(got[0].Recipients, []string{"a@one.test", "b@one.test", "c@one.test"}) {
-		t.Errorf("merged record = %+v", got[0])
-	}
-	st, err := m.SpamLogStats(ctx, store.SpamStatsFilter{Since: base.Add(-time.Hour)})
-	if err != nil {
-		t.Fatalf("SpamLogStats: %v", err)
-	}
-	if len(st.TopRecipients) != 3 {
-		t.Errorf("spam recipients after merge = %v, want all three", st.TopRecipients)
-	}
-
 	cutoff := base.Add(-90 * 24 * time.Hour)
 	for _, want := range []int{1, 1, 0} {
 		n, err := m.DeleteSpamLogBefore(ctx, cutoff, 1)
@@ -196,8 +167,52 @@ func testSpamLog_MergeAndRetention(t *testing.T, s store.Store) {
 			t.Fatalf("DeleteSpamLogBefore = %d, %v; want %d", n, err, want)
 		}
 	}
-	got, err = m.ListSpamLog(ctx, store.SpamLogFilter{Recipient: "a@one.test", Limit: 10})
+	got, err := m.ListSpamLog(ctx, store.SpamLogFilter{Recipient: "a@one.test", Limit: 10})
 	if err != nil || len(got) != 1 {
 		t.Errorf("after retention: %d records for a@one.test, err %v; want 1", len(got), err)
+	}
+}
+
+// Rows of sent mail and of local copies are left out of every read.
+func testSpamLog_ReceivedOnly(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	m := s.Meta()
+	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	for i, source := range []string{"smtp", "submission", "loopback", "imap-import"} {
+		e := spamEntry(base.Add(time.Duration(i)*time.Minute), "spam", store.SpamOutcomeJunk,
+			source+".test", "a@one.test")
+		e.Source = source
+		if err := m.InsertSpamLog(ctx, e); err != nil {
+			t.Fatalf("InsertSpamLog: %v", err)
+		}
+	}
+	for _, f := range []store.SpamLogFilter{
+		{}, {Recipient: "a@one.test"}, {Recipient: "@one.test", Domains: []string{"one.test"}},
+	} {
+		f.Limit = 10
+		got, err := m.ListSpamLog(ctx, f)
+		if err != nil {
+			t.Fatalf("ListSpamLog: %v", err)
+		}
+		var sources []string
+		for _, e := range got {
+			sources = append(sources, e.Source)
+		}
+		if !slices.Equal(sources, []string{"imap-import", "smtp"}) {
+			t.Errorf("ListSpamLog(%+v) sources = %v", f, sources)
+		}
+	}
+	st, err := m.SpamLogStats(ctx, store.SpamStatsFilter{Since: base.Add(-time.Hour)})
+	if err != nil {
+		t.Fatalf("SpamLogStats: %v", err)
+	}
+	total := 0
+	for _, b := range st.Buckets {
+		total += b.Count
+	}
+	if total != 2 || len(st.TopSenderDomains) != 2 ||
+		!slices.Equal(st.TopRecipients, []store.SpamNameCount{{Name: "a@one.test", Count: 2}}) ||
+		!slices.Equal(st.Scores, []store.SpamScoreCount{{Hundredths: 29, Count: 2}}) {
+		t.Errorf("stats = %+v", st)
 	}
 }

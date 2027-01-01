@@ -3,7 +3,6 @@ package storesqlite
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"time"
 
@@ -11,56 +10,24 @@ import (
 	"github.com/hanshuebner/herold/internal/store/spamlogsql"
 )
 
-func (m *metadata) InsertSpamLog(ctx context.Context, e store.SpamLogEntry, mergeSince time.Time) error {
+func (m *metadata) InsertSpamLog(ctx context.Context, e store.SpamLogEntry) error {
 	return m.runTx(ctx, func(tx *sql.Tx) error {
-		id, outcome, verdict := int64(0), string(e.Outcome), e.Verdict
-		var existing string
-		if !mergeSince.IsZero() && e.MessageID != "" {
-			err := tx.QueryRowContext(ctx, `
-				SELECT id, outcome, verdict FROM spam_log
-				 WHERE message_id_header = ? AND at_us >= ? AND source = ?
-				   AND sender = ? AND subject = ?
-				 ORDER BY at_us DESC LIMIT 1`,
-				e.MessageID, usMicros(mergeSince), e.Source, e.Sender, e.Subject).
-				Scan(&id, &existing, &verdict)
-			if errors.Is(err, sql.ErrNoRows) {
-				id, verdict = 0, e.Verdict
-			} else if err != nil {
-				return fmt.Errorf("storesqlite: InsertSpamLog: lookup: %w", mapErr(err))
-			}
-		}
-		switch {
-		case id == 0:
-			if err := tx.QueryRowContext(ctx, `
-				INSERT INTO spam_log (at_us, source, verdict, score, outcome, reason,
-				  delivery_override, sender, sender_domain, subject, message_id_header)
-				VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
-				usMicros(e.At), e.Source, e.Verdict, e.Score, outcome, e.Reason,
-				e.DeliveryOverride, e.Sender, e.SenderDomain, e.Subject, e.MessageID).
-				Scan(&id); err != nil {
-				return fmt.Errorf("storesqlite: InsertSpamLog: %w", mapErr(err))
-			}
-		case e.Outcome.Rank() > store.SpamOutcome(existing).Rank():
-			verdict = e.Verdict
-			if _, err := tx.ExecContext(ctx, `
-				UPDATE spam_log SET verdict = ?, score = ?, outcome = ?,
-				       reason = ?, delivery_override = ? WHERE id = ?`,
-				e.Verdict, e.Score, outcome, e.Reason, e.DeliveryOverride, id); err != nil {
-				return fmt.Errorf("storesqlite: InsertSpamLog: merge: %w", mapErr(err))
-			}
-			if _, err := tx.ExecContext(ctx,
-				`UPDATE spam_log_recipients SET is_spam = ? WHERE log_id = ?`,
-				verdict == store.SpamVerdictSpam, id); err != nil {
-				return fmt.Errorf("storesqlite: InsertSpamLog: merge recipients: %w", mapErr(err))
-			}
+		var id int64
+		if err := tx.QueryRowContext(ctx, `
+			INSERT INTO spam_log (at_us, source, verdict, score, outcome, reason,
+			  delivery_override, sender, sender_domain, subject, message_id_header)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
+			usMicros(e.At), e.Source, e.Verdict, e.Score, string(e.Outcome), e.Reason,
+			e.DeliveryOverride, e.Sender, e.SenderDomain, e.Subject, e.MessageID).
+			Scan(&id); err != nil {
+			return fmt.Errorf("storesqlite: InsertSpamLog: %w", mapErr(err))
 		}
 		for _, rcpt := range e.Recipients {
-			// A merged record keeps its own time on every recipient row.
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO spam_log_recipients (log_id, address, domain, at_us, is_spam)
-				SELECT id, ?, ?, at_us, ? FROM spam_log WHERE id = ?
+				VALUES (?, ?, ?, ?, ?)
 				ON CONFLICT (log_id, address) DO NOTHING`,
-				rcpt, spamlogsql.Domain(rcpt), verdict == store.SpamVerdictSpam, id); err != nil {
+				id, rcpt, spamlogsql.Domain(rcpt), usMicros(e.At), e.Verdict == store.SpamVerdictSpam); err != nil {
 				return fmt.Errorf("storesqlite: InsertSpamLog: recipient: %w", mapErr(err))
 			}
 		}

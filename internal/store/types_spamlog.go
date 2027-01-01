@@ -34,23 +34,13 @@ var SpamOutcomes = []SpamOutcome{
 	SpamOutcomeForwarded, SpamOutcomeDiscarded, SpamOutcomeNotClassified,
 }
 
-// Rank orders outcomes when the copies of one message end differently:
-// the higher rank is the message's outcome.
-func (o SpamOutcome) Rank() int {
-	switch o {
-	case SpamOutcomeRefused:
-		return 5
-	case SpamOutcomeJunk:
-		return 4
-	case SpamOutcomeDelivered:
-		return 3
-	case SpamOutcomeForwarded:
-		return 2
-	case SpamOutcomeDiscarded:
-		return 1
-	default:
-		return 0
-	}
+// SpamLogReceived reports whether a record of source stands for received
+// mail, which is what the spam log covers (REQ-FILT-150). "submission" is
+// mail a user sends. "loopback" is the queue's local delivery: mail users
+// send each other, and the copies made of an arriving message by a mailing
+// list, a redirect or a forward, whose arrival has its own record.
+func SpamLogReceived(source string) bool {
+	return source != "submission" && source != "loopback"
 }
 
 // SpamVerdictSpam is the verdict string that counts a record as spam in
@@ -61,8 +51,9 @@ const SpamVerdictSpam = "spam"
 type SpamLogEntry struct {
 	ID int64
 	At time.Time
-	// Source is the path the message arrived on: "smtp", "submission",
-	// "loopback", "ses_inbound", "ingest", or "imap-import".
+	// Source is the path the message arrived on: "smtp", "ses_inbound",
+	// "ingest", or "imap-import". Rows of other sources (SpamLogReceived)
+	// are left out of every read.
 	Source string
 	// Verdict is the classifier's verdict: "ham", "suspect", "spam", or
 	// "unclassified".

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/hanshuebner/herold/internal/protosmtp"
 	"github.com/hanshuebner/herold/internal/store"
@@ -21,7 +20,7 @@ func (s failingSpamLogStore) Meta() store.Metadata { return failingSpamLogMeta{s
 
 type failingSpamLogMeta struct{ store.Metadata }
 
-func (failingSpamLogMeta) InsertSpamLog(context.Context, store.SpamLogEntry, time.Time) error {
+func (failingSpamLogMeta) InsertSpamLog(context.Context, store.SpamLogEntry) error {
 	return errors.New("spam log unavailable")
 }
 

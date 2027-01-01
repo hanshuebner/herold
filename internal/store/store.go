@@ -3872,13 +3872,8 @@ type Metadata interface {
 	DataConversionDone(ctx context.Context, name string) (bool, error)
 	MarkDataConversionDone(ctx context.Context, name string) error
 
-	// InsertSpamLog appends e and its recipients. With a non-zero
-	// mergeSince, a record of the same Source, MessageID, Sender and
-	// Subject no older than mergeSince absorbs e instead: it gains e's
-	// recipients, and takes e's verdict, score, reason and outcome when
-	// e.Outcome ranks higher. A record with an empty MessageID is never
-	// merged.
-	InsertSpamLog(ctx context.Context, e SpamLogEntry, mergeSince time.Time) error
+	// InsertSpamLog appends one record of the spam log (REQ-FILT-150).
+	InsertSpamLog(ctx context.Context, e SpamLogEntry) error
 	// ListSpamLog returns the records matching f, newest first.
 	ListSpamLog(ctx context.Context, f SpamLogFilter) ([]SpamLogEntry, error)
 	// SpamLogStats aggregates the records matching f.
