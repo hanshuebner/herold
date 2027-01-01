@@ -26,7 +26,7 @@
 
 import { jmap, setJmapOnSessionStateChange, setJmapOnUnauthenticated } from '../jmap/client';
 import { UnauthenticatedError } from '../jmap/errors';
-import { get, setOnUnauthenticated } from '../api/client';
+import { get, readCsrfToken, setOnUnauthenticated } from '../api/client';
 import type { SessionResource } from '../jmap/types';
 
 export type AuthStatus =
@@ -381,10 +381,12 @@ class Auth {
    */
   async logout(): Promise<void> {
     try {
+      // Cookie-authenticated writes need the CSRF token; without it the
+      // server refuses the request and the session stays valid.
       await fetch('/api/v1/auth/logout', {
         method: 'POST',
         credentials: 'include',
-        headers: { Accept: 'application/json' },
+        headers: { Accept: 'application/json', 'X-CSRF-Token': readCsrfToken() },
       });
     } catch {
       // Swallow network errors: we log out locally regardless.
