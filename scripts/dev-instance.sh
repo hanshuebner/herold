@@ -568,6 +568,43 @@ start_fake_fcm() {
     log "fake FCM running: http=$FAKEFCM_HTTP_ADDR send_url=$FAKEFCM_SEND_URL"
 }
 
+# start_fake_imap DIR — build heroldfakeimap into DIR/bin/, start it, and
+# wait for its report file (re #607). An IMAP import with host 127.0.0.1,
+# the printed port, implicit TLS and the printed user signs in to it. Sets:
+#   FAKEIMAP_PID  FAKEIMAP_PORT  FAKEIMAP_CONTROL_URL  FAKEIMAP_USER
+#   FAKEIMAP_PASSWORD
+FAKEIMAP_PID=""
+FAKEIMAP_PORT=""
+FAKEIMAP_CONTROL_URL=""
+FAKEIMAP_USER=""
+FAKEIMAP_PASSWORD=""
+
+start_fake_imap() {
+    local dir="$1"
+    local bin="$dir/bin/heroldfakeimap"
+    mkdir -p "$dir/bin"
+
+    log "building heroldfakeimap"
+    ( cd "$REPO_ROOT" && go build -o "$bin" ./cmd/heroldfakeimap ) \
+        >"$dir/logs/build-fakeimap.log" 2>&1 \
+        || { cat "$dir/logs/build-fakeimap.log" >&2; die "go build ./cmd/heroldfakeimap failed"; }
+
+    local report="$dir/fakeimap.report"
+    log "starting heroldfakeimap"
+    "$bin" --report-file "$report" >>"$dir/logs/fakeimap.log" 2>&1 &
+    FAKEIMAP_PID=$!
+
+    if ! wait_for_file "$report" 10; then
+        kill "$FAKEIMAP_PID" 2>/dev/null || true
+        die "fake IMAP did not write report within 10s; see $dir/logs/fakeimap.log"
+    fi
+    FAKEIMAP_PORT=$(read_report_key "$report" imap_port)
+    FAKEIMAP_CONTROL_URL=$(read_report_key "$report" control_url)
+    FAKEIMAP_USER=$(read_report_key "$report" user)
+    FAKEIMAP_PASSWORD=$(read_report_key "$report" password)
+    log "fake IMAP running: 127.0.0.1:$FAKEIMAP_PORT control=$FAKEIMAP_CONTROL_URL"
+}
+
 # start_fake_releases DIR — build heroldfakereleases into DIR/bin/, start it,
 # and wait for its report file (re #583). The fake serves a releases list
 # with one android-v99.0.0 release (APK + .sha256) behind a read token; the
@@ -1198,6 +1235,24 @@ EOF
         log "appended [server.oauth_providers.fakeidp,gmail,m365] to system.toml"
     fi
 
+    # Fake IMAP server for IMAP import (re #607). Its certificate is
+    # self-signed, so the dev instance skips upstream TLS verification.
+    start_fake_imap "$dir"
+    cat >> "$dir/system.toml" <<EOF
+
+[imap_import]
+insecure_skip_tls_verify = true
+EOF
+    if [ -n "${HEROLD_DEV_EXTERNAL_SUBMISSION:-}" ]; then
+        cat >> "$dir/system.toml" <<EOF
+
+[imap_import.oauth.fakeidp]
+client_id = "$FAKEIDP_CLIENT_ID"
+client_secret_ref = "file:$dir/data/fakeidp-secret.txt"
+token_endpoint = "$FAKEIDP_TOKEN_URL"
+EOF
+    fi
+
     # Bootstrap the admin BEFORE starting the server, since
     # `herold bootstrap` opens the store directly and a running
     # server would race on the SQLite write lock. bootstrap also
@@ -1348,6 +1403,8 @@ FAKEAPP_PID=${FAKEAPP_PID:-}
 FAKE_APP_ORIGIN=${FAKE_APP_ORIGIN:-}
 FAKEGCAL_PID=${FAKEGCAL_PID:-}
 FAKERELEASES_PID=${FAKERELEASES_PID:-}
+FAKEIMAP_PID=${FAKEIMAP_PID:-}
+FAKEIMAP_CONTROL_URL=${FAKEIMAP_CONTROL_URL:-}
 FAKEGCAL_URL=${FAKEGCAL_URL:-}
 FAKERELEASES_URL=${FAKERELEASES_URL:-}
 STATE_DIR=$dir
@@ -1413,6 +1470,18 @@ EOF
     # list endpoint [android_update] polls; it publishes android-v99.0.0
     # (versionCode 990000), served by herold at GET /api/v1/android/update.
     echo "FAKERELEASES_URL=$FAKERELEASES_URL"
+    # Fake IMAP server and the ways to have an external account's sign-in
+    # refused (re #607); GET /api/v1/me/external-accounts reports them.
+    echo "FAKEIMAP_ADDR=127.0.0.1:$FAKEIMAP_PORT"
+    echo "FAKEIMAP_USER=$FAKEIMAP_USER"
+    echo "FAKEIMAP_PASSWORD=$FAKEIMAP_PASSWORD"
+    echo "FAKEIMAP_CONTROL_URL=$FAKEIMAP_CONTROL_URL"
+    echo "REFUSE_IMAP=curl -X POST '$FAKEIMAP_CONTROL_URL/mode?set=refused'   (set=ok to recover)"
+    echo "REFUSE_CALENDAR=curl -X POST '$FAKEGCAL_URL/_revoke'   (reconnect to recover)"
+    if [ -n "${FAKESMTP_HTTP_ADDR:-}" ]; then
+        echo "REFUSE_SMTP_PASSWORD=curl -X POST 'http://$FAKESMTP_HTTP_ADDR/_reject?on=true'   (on=false to recover)"
+        echo "REVOKE_OAUTH=curl -X POST '${FAKEIDP_TOKEN_URL%/token}/_revoke'   (SMTP and IMAP OAuth)"
+    fi
     # issue #443: which [external_images] mode this instance is
     # actually running -- "internalize" unless --external-images-
     # passthrough was given. bob@$SEED_DOMAIN's INBOX carries one
@@ -1433,6 +1502,7 @@ EOF
         [ -n "${FAKEAPP_PID:-}" ] && disown_pids="$disown_pids $FAKEAPP_PID"
         [ -n "${FAKEGCAL_PID:-}" ] && disown_pids="$disown_pids $FAKEGCAL_PID"
         [ -n "${FAKERELEASES_PID:-}" ] && disown_pids="$disown_pids $FAKERELEASES_PID"
+        [ -n "${FAKEIMAP_PID:-}" ] && disown_pids="$disown_pids $FAKEIMAP_PID"
         # shellcheck disable=SC2086
         disown $disown_pids 2>/dev/null || true
         exit 0
@@ -1440,7 +1510,7 @@ EOF
 
     # Foreground mode: register cleanup, then block.
     # Capture fake PIDs into local vars so the cleanup closure sees them.
-    local _fakeidp_pid="${FAKEIDP_PID:-}" _fakesmtp_pid="${FAKESMTP_PID:-}" _fakefcm_pid="${FAKEFCM_PID:-}" _fakeunsubscribe_pid="${FAKEUNSUBSCRIBE_PID:-}" _fakeoidc_pid="${FAKEOIDC_PID:-}" _fakeapp_pid="${FAKEAPP_PID:-}" _fakegcal_pid="${FAKEGCAL_PID:-}" _fakereleases_pid="${FAKERELEASES_PID:-}"
+    local _fakeidp_pid="${FAKEIDP_PID:-}" _fakesmtp_pid="${FAKESMTP_PID:-}" _fakefcm_pid="${FAKEFCM_PID:-}" _fakeunsubscribe_pid="${FAKEUNSUBSCRIBE_PID:-}" _fakeoidc_pid="${FAKEOIDC_PID:-}" _fakeapp_pid="${FAKEAPP_PID:-}" _fakegcal_pid="${FAKEGCAL_PID:-}" _fakereleases_pid="${FAKERELEASES_PID:-}" _fakeimap_pid="${FAKEIMAP_PID:-}"
     cleanup() {
         log "tearing down instance $id"
         kill_tree "$vite_pid" TERM
@@ -1453,6 +1523,7 @@ EOF
         [ -n "$_fakeapp_pid" ] && kill_tree "$_fakeapp_pid" TERM
         [ -n "$_fakegcal_pid" ] && kill_tree "$_fakegcal_pid" TERM
         [ -n "$_fakereleases_pid" ] && kill_tree "$_fakereleases_pid" TERM
+        [ -n "$_fakeimap_pid" ] && kill_tree "$_fakeimap_pid" TERM
         sleep 1
         kill_tree "$vite_pid" KILL
         kill_tree "$herold_pid" KILL
@@ -1464,6 +1535,7 @@ EOF
         [ -n "$_fakeapp_pid" ] && kill_tree "$_fakeapp_pid" KILL
         [ -n "$_fakegcal_pid" ] && kill_tree "$_fakegcal_pid" KILL
         [ -n "$_fakereleases_pid" ] && kill_tree "$_fakereleases_pid" KILL
+        [ -n "$_fakeimap_pid" ] && kill_tree "$_fakeimap_pid" KILL
         rm -rf "$dir"
     }
     trap cleanup EXIT INT TERM
@@ -1480,6 +1552,7 @@ EOF
     [ -n "$_fakeapp_pid" ] && wait_pids="$wait_pids $_fakeapp_pid"
     [ -n "$_fakegcal_pid" ] && wait_pids="$wait_pids $_fakegcal_pid"
     [ -n "$_fakereleases_pid" ] && wait_pids="$wait_pids $_fakereleases_pid"
+    [ -n "$_fakeimap_pid" ] && wait_pids="$wait_pids $_fakeimap_pid"
     # shellcheck disable=SC2086
     wait $wait_pids
 }
@@ -1520,6 +1593,7 @@ cmd_stop() {
     [ -n "${FAKEAPP_PID:-}" ] && kill_tree "$FAKEAPP_PID" TERM
     [ -n "${FAKEGCAL_PID:-}" ] && kill_tree "$FAKEGCAL_PID" TERM
     [ -n "${FAKERELEASES_PID:-}" ] && kill_tree "$FAKERELEASES_PID" TERM
+    [ -n "${FAKEIMAP_PID:-}" ] && kill_tree "$FAKEIMAP_PID" TERM
     local deadline=$(( $(date +%s) + 5 ))
     while [ "$(date +%s)" -lt "$deadline" ]; do
         local all_dead=1
@@ -1533,6 +1607,7 @@ cmd_stop() {
         [ -n "${FAKEAPP_PID:-}" ] && kill -0 "$FAKEAPP_PID" 2>/dev/null && all_dead=0
         [ -n "${FAKEGCAL_PID:-}" ] && kill -0 "$FAKEGCAL_PID" 2>/dev/null && all_dead=0
         [ -n "${FAKERELEASES_PID:-}" ] && kill -0 "$FAKERELEASES_PID" 2>/dev/null && all_dead=0
+        [ -n "${FAKEIMAP_PID:-}" ] && kill -0 "$FAKEIMAP_PID" 2>/dev/null && all_dead=0
         [ "$all_dead" = "1" ] && break
         sleep 0.2
     done
@@ -1546,6 +1621,7 @@ cmd_stop() {
     [ -n "${FAKEAPP_PID:-}" ] && kill_tree "$FAKEAPP_PID" KILL
     [ -n "${FAKEGCAL_PID:-}" ] && kill_tree "$FAKEGCAL_PID" KILL
     [ -n "${FAKERELEASES_PID:-}" ] && kill_tree "$FAKERELEASES_PID" KILL
+    [ -n "${FAKEIMAP_PID:-}" ] && kill_tree "$FAKEIMAP_PID" KILL
     rm -rf "$dir"
 }
 

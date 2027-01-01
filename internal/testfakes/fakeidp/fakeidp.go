@@ -113,6 +113,10 @@ func NewServer(opts Options) *Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/authorize", s.handleAuthorize)
 	mux.HandleFunc("/token", s.handleToken)
+	mux.HandleFunc("POST /_revoke", func(w http.ResponseWriter, _ *http.Request) {
+		s.RevokeAll()
+		w.WriteHeader(http.StatusNoContent)
+	})
 	s.ts = httptest.NewServer(mux)
 	return s
 }
@@ -399,6 +403,15 @@ func (s *Server) RevokeRefreshToken(refreshToken string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.refresh, refreshToken)
+}
+
+// RevokeAll invalidates every issued refresh token, as a user removing the
+// application's access does. A later authorization issues working tokens.
+// POST /_revoke does the same over HTTP.
+func (s *Server) RevokeAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clear(s.refresh)
 }
 
 // Refresh exchanges a refresh token for a fresh access token, exercising

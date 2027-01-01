@@ -10,6 +10,7 @@
 //	POST /token              authorization_code (PKCE S256 checked) and
 //	                         refresh_token grants
 //	POST /revoke             revokes a refresh or access token
+//	POST /_revoke            revokes every token (test control)
 //	GET    /calendar/v3/users/me/calendarList
 //	GET    /calendar/v3/calendars/{cal}/events
 //	POST   /calendar/v3/calendars/{cal}/events/import
@@ -184,6 +185,10 @@ func NewServer(opts Options) (*Server, error) {
 	mux.HandleFunc("/o/oauth2/v2/auth", s.handleAuthorize)
 	mux.HandleFunc("/token", s.handleToken)
 	mux.HandleFunc("/revoke", s.handleRevoke)
+	mux.HandleFunc("POST /_revoke", func(w http.ResponseWriter, _ *http.Request) {
+		s.RevokeAll()
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("/calendar/v3/calendars/", s.handleCalendar)
 	mux.HandleFunc("/_events", s.handleEvents)
 	mux.HandleFunc("/_inject", s.handleInject)

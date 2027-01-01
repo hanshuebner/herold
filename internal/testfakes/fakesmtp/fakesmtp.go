@@ -177,6 +177,10 @@ func (s *Server) HTTPHandler() http.Handler {
 		Raw           string   `json:"raw,omitempty"`
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /_reject", func(w http.ResponseWriter, r *http.Request) {
+		s.SetRejectAuth(r.URL.Query().Get("on") != "false")
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("/messages", func(w http.ResponseWriter, r *http.Request) {
 		includeRaw := r.URL.Query().Get("raw") == "1"
 		msgs := s.Messages()
