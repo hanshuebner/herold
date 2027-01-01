@@ -150,6 +150,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// Aliases.
 	mux.HandleFunc("GET /api/v1/aliases", authAdmin(s.handleListAliases))
 	mux.HandleFunc("POST /api/v1/aliases", authAdmin(s.handleCreateAlias))
+	mux.HandleFunc("PATCH /api/v1/aliases/{id}", authAdmin(s.handleUpdateAlias))
 	mux.HandleFunc("DELETE /api/v1/aliases/{id}", authAdmin(s.handleDeleteAlias))
 
 	// API keys (flat surface). Self-service: a non-admin principal

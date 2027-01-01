@@ -113,13 +113,16 @@ type operatorDTO struct {
 // TargetAddress for an alias that forwards to an address outside this
 // deployment.
 type aliasDTO struct {
-	ID                uint64     `json:"id"`
-	LocalPart         string     `json:"local"`
-	Domain            string     `json:"domain"`
-	TargetPrincipalID uint64     `json:"target_principal_id,omitempty"`
-	TargetAddress     string     `json:"target_address,omitempty"`
-	ExpiresAt         *time.Time `json:"expires_at,omitempty"`
-	CreatedAt         time.Time  `json:"created_at"`
+	ID                uint64 `json:"id"`
+	LocalPart         string `json:"local"`
+	Domain            string `json:"domain"`
+	TargetPrincipalID uint64 `json:"target_principal_id,omitempty"`
+	TargetAddress     string `json:"target_address,omitempty"`
+	// TargetEmail is the target account's address; empty when the
+	// target is an external address.
+	TargetEmail string     `json:"target_email,omitempty"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
 }
 
 func toAliasDTO(a store.Alias) aliasDTO {

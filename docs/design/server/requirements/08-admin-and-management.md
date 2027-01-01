@@ -18,6 +18,7 @@ How an operator creates accounts, inspects the queue, rotates keys, reads logs, 
 Grouped by resource. Every resource supports `GET list`, `GET /<id>`, `POST create`, `PUT /<id>`, `DELETE /<id>` unless noted.
 
 - **REQ-ADM-10** `/api/v1/principals` — CRUD for principals (individuals, groups). Subresources: `/passwords`, `/app-passwords`, `/2fa`, `/aliases`, `/quota`.
+- **REQ-ADM-10a** `/api/v1/aliases` — list, create, delete, and `PATCH /api/v1/aliases/{id}` to change an alias's target (account or external address) and expiry in place. The alias keeps its id and address; input is checked as on create; `expires_at: null` clears the expiry. Alias objects carry `target_email` when the target is an account. A change is audit-logged as `alias.update` with target and expiry before and after.
 - **REQ-ADM-11** `/api/v1/domains` — CRUD for hosted domains. Subresources: `/dkim`, `/mta-sts`, `/tls-rpt`, `/dmarc-records`.
 - **REQ-ADM-12** `/api/v1/queue/messages` — queue inspection. Endpoints: list (with filters), get one, retry, hold, release, delete, bounce-now.
 - **REQ-ADM-13** `/api/v1/mail/{principal}/messages/{id}` — inspect a specific mailbox message (admin read; rarely needed). Body not exposed by default.

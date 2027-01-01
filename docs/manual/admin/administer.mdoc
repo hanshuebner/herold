@@ -583,6 +583,47 @@ An alias has exactly one target: a local account (id or canonical
 email) or an external address. Each `<addr>` can be defined once; adding
 it a second time is refused as a conflict.
 
+### REST surface
+
+| Method | Path | Effect |
+|---|---|---|
+| `GET` | `/api/v1/aliases[?domain=example.com]` | list aliases |
+| `POST` | `/api/v1/aliases` | create an alias |
+| `PATCH` | `/api/v1/aliases/{id}` | change target or expiry |
+| `DELETE` | `/api/v1/aliases/{id}` | delete an alias |
+
+All four need an admin credential. `PATCH` takes any of
+`target_principal_id` (the id of an account), `target_address` (an
+external address) and `expires_at` (RFC 3339 time, or `null` for no
+expiry). A field that is absent stays as it is, and setting one target
+replaces the other. The address and the id of an alias are fixed.
+
+```http
+PATCH /api/v1/aliases/7
+Content-Type: application/json
+
+{"target_address": "team@external.example", "expires_at": null}
+```
+
+```json
+{
+  "id": 7,
+  "local": "team",
+  "domain": "example.com",
+  "target_address": "team@external.example",
+  "created_at": "2026-01-01T00:00:00Z"
+}
+```
+
+An alias whose target is an account carries `target_principal_id` and
+`target_email`, the address of that account. The next message is routed
+to the new target. Each change is recorded in the audit log as
+`alias.update` with the target and expiry before and after.
+
+`400 validation_failed` answers an empty body, two targets, `local` or
+`domain` in the body, an unknown account, a malformed external address
+and an external address in a hosted domain; `404` answers an unknown id.
+
 ### Forwarding to an external address
 
 Mail for an alias with an external target is forwarded through the

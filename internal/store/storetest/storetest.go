@@ -155,6 +155,7 @@ func Run(t *testing.T, f Factory) {
 		{"NamedSieve_PutOverwritesActive_SyncsLegacy", testNamedSievePutActiveSyncs},
 		{"ListAliases_ByDomain", testListAliasesByDomain},
 		{"DeleteAlias_NotFoundWhenAbsent", testDeleteAliasNotFound},
+		{"UpdateAlias", testUpdateAlias},
 		{"DeleteDomain_NotFoundWhenAbsent", testDeleteDomainNotFound},
 		{"ListAPIKeysByPrincipal", testListAPIKeysByPrincipal},
 		{"DeleteAPIKey_NotFoundWhenAbsent", testDeleteAPIKeyNotFound},
@@ -14620,5 +14621,67 @@ func testPushSubscription_UnifiedPushTransport_CRUD(t *testing.T, s store.Store)
 	}
 	if _, err := s.Meta().GetPushSubscription(ctx, id); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("GetPushSubscription after delete: got err=%v, want ErrNotFound", err)
+	}
+}
+
+func testUpdateAlias(t *testing.T, s store.Store) {
+	ctx := ctxT(t)
+	p := mustInsertPrincipal(t, s, "carol@example.com")
+	a, err := s.Meta().InsertAlias(ctx, store.Alias{LocalPart: "team", Domain: "example.com", TargetPrincipal: p.ID})
+	if err != nil {
+		t.Fatalf("InsertAlias: %v", err)
+	}
+
+	expires := time.Date(2100, 1, 2, 3, 4, 5, 0, time.UTC)
+	got, err := s.Meta().UpdateAlias(ctx, store.Alias{ID: a.ID, TargetAddress: "Team@External.Example", ExpiresAt: &expires})
+	if err != nil {
+		t.Fatalf("UpdateAlias(external): %v", err)
+	}
+	if got.ID != a.ID || got.LocalPart != "team" || got.Domain != "example.com" || !got.CreatedAt.Equal(a.CreatedAt.Truncate(time.Microsecond)) {
+		t.Fatalf("UpdateAlias identity = %+v, inserted %+v", got, a)
+	}
+	if addr, err := s.Meta().ResolveAliasExternalTarget(ctx, "team", "example.com"); err != nil || addr != "team@external.example" {
+		t.Fatalf("ResolveAliasExternalTarget = (%q, %v)", addr, err)
+	}
+	if _, err := s.Meta().ResolveAlias(ctx, "team", "example.com"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("ResolveAlias after retarget to external = %v, want ErrNotFound", err)
+	}
+	rows, err := s.Meta().ListAliases(ctx, "example.com")
+	if err != nil || len(rows) != 1 || rows[0].ExpiresAt == nil || !rows[0].ExpiresAt.Equal(expires) {
+		t.Fatalf("ListAliases = (%+v, %v), want one row expiring %v", rows, err, expires)
+	}
+
+	if _, err := s.Meta().UpdateAlias(ctx, store.Alias{ID: a.ID, TargetPrincipal: p.ID}); err != nil {
+		t.Fatalf("UpdateAlias(account): %v", err)
+	}
+	if pid, err := s.Meta().ResolveAlias(ctx, "team", "example.com"); err != nil || pid != p.ID {
+		t.Fatalf("ResolveAlias = (%d, %v), want %d", pid, err, p.ID)
+	}
+	if _, err := s.Meta().ResolveAliasExternalTarget(ctx, "team", "example.com"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("ResolveAliasExternalTarget after retarget to account = %v", err)
+	}
+	rows, err = s.Meta().ListAliases(ctx, "example.com")
+	if err != nil || len(rows) != 1 || rows[0].ExpiresAt != nil {
+		t.Fatalf("ListAliases = (%+v, %v), want no expiry", rows, err)
+	}
+
+	emails, err := s.Meta().GetCanonicalEmails(ctx, []store.PrincipalID{p.ID, p.ID, p.ID + 1000})
+	if err != nil || len(emails) != 1 || emails[p.ID] != "carol@example.com" {
+		t.Fatalf("GetCanonicalEmails = (%v, %v)", emails, err)
+	}
+	if emails, err = s.Meta().GetCanonicalEmails(ctx, nil); err != nil || len(emails) != 0 {
+		t.Fatalf("GetCanonicalEmails(nil) = (%v, %v)", emails, err)
+	}
+
+	if _, err := s.Meta().UpdateAlias(ctx, store.Alias{ID: a.ID + 1000, TargetPrincipal: p.ID}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("UpdateAlias(absent) = %v, want ErrNotFound", err)
+	}
+	for _, bad := range []store.Alias{
+		{ID: a.ID},
+		{ID: a.ID, TargetPrincipal: p.ID, TargetAddress: "x@external.example"},
+	} {
+		if _, err := s.Meta().UpdateAlias(ctx, bad); !errors.Is(err, store.ErrInvalidArgument) {
+			t.Fatalf("UpdateAlias(%+v) = %v, want ErrInvalidArgument", bad, err)
+		}
 	}
 }

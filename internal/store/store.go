@@ -655,6 +655,14 @@ type Metadata interface {
 	// them; callers filter by ExpiresAt where required.
 	ListAliases(ctx context.Context, domain string) ([]Alias, error)
 
+	// UpdateAlias replaces the target and expiry of the row a.ID with
+	// a.TargetPrincipal / a.TargetAddress and a.ExpiresAt (nil clears
+	// the expiry) and returns the stored row. LocalPart, Domain and
+	// CreatedAt of the argument are ignored. Returns ErrNotFound if no
+	// such row exists and ErrInvalidArgument unless exactly one target
+	// is set.
+	UpdateAlias(ctx context.Context, a Alias) (Alias, error)
+
 	// DeleteAlias removes the alias with the given ID. Returns
 	// ErrNotFound if no such row exists.
 	DeleteAlias(ctx context.Context, id AliasID) error
@@ -1202,6 +1210,11 @@ type Metadata interface {
 	// sub-principals (REQ-SUBACCT-06: not users, do not appear in admin
 	// principal lists or user counts).
 	ListPrincipals(ctx context.Context, after PrincipalID, limit int) ([]Principal, error)
+
+	// GetCanonicalEmails returns the canonical address of each listed
+	// principal, looked up in bulk. IDs without a principal are absent
+	// from the result.
+	GetCanonicalEmails(ctx context.Context, ids []PrincipalID) (map[PrincipalID]string, error)
 
 	// SearchPrincipalsByText returns principals whose DisplayName contains
 	// prefix (case-insensitive, anywhere) or whose CanonicalEmail local-part

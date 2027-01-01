@@ -451,6 +451,42 @@ func (m *metadata) DeleteDomain(ctx context.Context, name string) error {
 	})
 }
 
+// GetCanonicalEmails implements store.Metadata.
+func (m *metadata) GetCanonicalEmails(ctx context.Context, ids []store.PrincipalID) (map[store.PrincipalID]string, error) {
+	out := make(map[store.PrincipalID]string, len(ids))
+	// Batched to stay below SQLite's bound-parameter limit.
+	const batch = 500
+	for start := 0; start < len(ids); start += batch {
+		chunk := ids[start:min(start+batch, len(ids))]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = int64(id)
+		}
+		rows, err := m.s.db.QueryContext(ctx, `SELECT id, canonical_email FROM principals WHERE id IN (?`+
+			strings.Repeat(",?", len(chunk)-1)+`)`, args...)
+		if err != nil {
+			return nil, mapErr(err)
+		}
+		for rows.Next() {
+			var id int64
+			var email string
+			if err := rows.Scan(&id, &email); err != nil {
+				_ = rows.Close()
+				return nil, mapErr(err)
+			}
+			out[store.PrincipalID(id)] = email
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, mapErr(err)
+		}
+		if err := rows.Close(); err != nil {
+			return nil, mapErr(err)
+		}
+	}
+	return out, nil
+}
+
 // -- aliases ----------------------------------------------------------
 
 func (m *metadata) InsertAlias(ctx context.Context, a store.Alias) (store.Alias, error) {
@@ -600,6 +636,39 @@ func (m *metadata) ListAliases(ctx context.Context, domain string) ([]store.Alia
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+func (m *metadata) UpdateAlias(ctx context.Context, a store.Alias) (store.Alias, error) {
+	hasPrincipal := a.TargetPrincipal != 0
+	address := strings.ToLower(strings.TrimSpace(a.TargetAddress))
+	if hasPrincipal == (address != "") {
+		return store.Alias{}, fmt.Errorf("%w: alias must set exactly one of target_principal / target_address", store.ErrInvalidArgument)
+	}
+	var targetPrincipal, expiresUs *int64
+	var targetAddress *string
+	if hasPrincipal {
+		v := int64(a.TargetPrincipal)
+		targetPrincipal = &v
+	} else {
+		targetAddress = &address
+	}
+	if a.ExpiresAt != nil {
+		x := usMicros(*a.ExpiresAt)
+		expiresUs = &x
+	}
+	var createdUs int64
+	err := m.runTx(ctx, func(tx *sql.Tx) error {
+		return mapErr(tx.QueryRowContext(ctx, `
+			UPDATE aliases SET target_principal = ?, target_address = ?, expires_at_us = ?
+			 WHERE id = ? RETURNING local_part, domain, created_at_us`,
+			nullable(targetPrincipal), nullStringPtr(targetAddress), nullable(expiresUs), int64(a.ID)).Scan(&a.LocalPart, &a.Domain, &createdUs))
+	})
+	if err != nil {
+		return store.Alias{}, fmt.Errorf("alias %d: %w", a.ID, err)
+	}
+	a.TargetAddress = address
+	a.CreatedAt = fromMicros(createdUs)
+	return a, nil
 }
 
 func (m *metadata) DeleteAlias(ctx context.Context, id store.AliasID) error {
