@@ -97,6 +97,11 @@ type externalEntry struct {
 	Provider string     `json:"provider"`
 	State    string     `json:"state"`
 	Since    *time.Time `json:"since"`
+	// SubAccount is set for the entry of a sub-account.
+	SubAccount *struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	} `json:"sub_account"`
 }
 
 // eachExternalBackend runs fn on every available backend with a store whose
