@@ -556,8 +556,8 @@ func (c *prodConn) EnableNotify(_ context.Context) error {
 
 // prodIdleHandle wraps imapclient.IdleCommand and satisfies idleHandle.
 // The Wait method blocks until:
-//   - an unsolicited update arrives via the notify channel (returns nil), or
-//   - Close is called (returns nil), or
+//   - an unsolicited update arrives via the notify channel (event true), or
+//   - Close is called (event false), or
 //   - the connection drops / IDLE ends unexpectedly (returns an error).
 type prodIdleHandle struct {
 	cmd    *imapclient.IdleCommand
@@ -582,15 +582,16 @@ func (c *prodConn) Idle(_ context.Context) (idleHandle, error) {
 }
 
 // Wait blocks until an unsolicited update arrives or IDLE ends unexpectedly.
-// Returns nil on a clean wake (update received or Close already called).
-func (h *prodIdleHandle) Wait() error {
+// event reports that an update was received, which consumes it; the error is
+// nil on a clean wake (update received or Close already called).
+func (h *prodIdleHandle) Wait() (event bool, err error) {
 	select {
 	case <-h.notify:
-		return nil
+		return true, nil
 	case err := <-h.done:
 		// Re-queue so a subsequent Wait (if any) also sees the terminal state.
 		h.done <- err
-		return err
+		return false, err
 	}
 }
 

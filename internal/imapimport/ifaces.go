@@ -74,10 +74,11 @@ type uidFlags struct {
 // Wait to block until an unsolicited update arrives, and Close to stop
 // IDLE and return to the command-capable state.
 type idleHandle interface {
-	// Wait blocks until the IDLE command ends — either because Close
-	// was called (nil return) or because the server sent a BYE / the
-	// connection dropped (non-nil return).
-	Wait() error
+	// Wait blocks until an unsolicited update arrives or the IDLE command
+	// ends. event reports an update; Wait consumes it, so the caller syncs
+	// for it even when it is closing IDLE already. err is non-nil when the
+	// server sent a BYE or the connection dropped.
+	Wait() (event bool, err error)
 
 	// Close stops the IDLE command. Blocks until DONE has been written.
 	// Returns nil on a clean stop. After Close returns, the connection is

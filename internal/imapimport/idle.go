@@ -162,20 +162,27 @@ func (w *accountWorker) notifyIdleLoop(ctx context.Context, primary Conn) error 
 // idleLoop and notifyIdleLoop. For NOTIFY mode, NOTIFY SET has already been
 // issued.
 //
-// INBOX is selected on the primary before each IDLE (REQ-IMAP-IMP-20). Mail
+// INBOX is selected on the primary before IDLE (REQ-IMAP-IMP-20). Mail
 // that is part of the mailbox a SELECT reports raises no event, so selectInbox
 // checks for mail ahead of the last sync, which starts a round. One such round
 // runs between two IDLEs; if mail still shows as ahead after it, the worker enters
 // IDLE and the next round starts at the latest after stateRecheckInterval, so a
-// server that always reports something new is synced at a bounded rate.
+// server that always reports something new is synced at a bounded rate. A
+// check that failed is repeated before the next IDLE, which is entered in the
+// meantime, so it runs again within stateRecheckInterval.
 func (w *accountWorker) idleLoopCore(ctx context.Context, primary Conn) error {
 	account := w.account()
 	log := w.opts.log
 
-	// inboxSelected is false while the primary may have another folder (or
-	// none) selected; caughtUp records that a round for mail found by SELECT
-	// has run since the last IDLE.
-	inboxSelected, caughtUp := false, false
+	// checked is true while INBOX is selected on the primary and the check
+	// for mail ahead of the last sync has succeeded; caughtUp records that a
+	// round for mail found by that check has run since the last IDLE.
+	checked, caughtUp := false, false
+
+	type wake struct {
+		event bool
+		err   error
+	}
 
 	for {
 		if ctx.Err() != nil {
@@ -185,13 +192,13 @@ func (w *accountWorker) idleLoopCore(ctx context.Context, primary Conn) error {
 		// roundDue marks mail as ahead of its last sync while this
 		// iteration goes to IDLE.
 		roundDue := false
-		if !inboxSelected {
+		if !checked {
 			behind, err := w.selectInbox(ctx, primary)
-			// A failed SELECT (INBOX missing upstream) is non-fatal: IDLE
-			// runs without INBOX events and the SELECT is tried again.
-			inboxSelected = err == nil
+			// A failed check is non-fatal: after a failed SELECT (INBOX
+			// missing upstream) IDLE runs without INBOX events.
+			checked = err == nil
 			if err != nil {
-				log.Debug("imapimport: INBOX SELECT before IDLE failed (non-fatal)",
+				log.Debug("imapimport: check before IDLE failed (non-fatal)",
 					slog.String("account_id", account.ID),
 					slog.String("error", err.Error()),
 				)
@@ -199,7 +206,7 @@ func (w *accountWorker) idleLoopCore(ctx context.Context, primary Conn) error {
 			if behind && !caughtUp {
 				caughtUp = true
 				if w.runWakeRound(ctx, primary) {
-					inboxSelected = false
+					checked = false
 				}
 				if w.stateChangedFromEnabled(ctx) {
 					return errStateChanged
@@ -222,8 +229,11 @@ func (w *accountWorker) idleLoopCore(ctx context.Context, primary Conn) error {
 
 		// Block until: (a) update arrives, (b) ctx cancelled, (c) conn drop,
 		// (d) the periodic state-recheck timer fires (REQ-IMAP-IMP-90).
-		waitDone := make(chan error, 1)
-		go func() { waitDone <- handle.Wait() }()
+		waitDone := make(chan wake, 1)
+		go func() {
+			event, err := handle.Wait()
+			waitDone <- wake{event, err}
+		}()
 
 		select {
 		case <-ctx.Done():
@@ -239,22 +249,23 @@ func (w *accountWorker) idleLoopCore(ctx context.Context, primary Conn) error {
 			// transition (e.g. enabled -> migrating). Close IDLE, then either
 			// re-dispatch (state changed) or re-arm IDLE.
 			_ = handle.Close()
-			<-waitDone
+			woke := <-waitDone
 			w.recordIdleSeconds(idleStart)
 			if w.stateChangedFromEnabled(ctx) {
 				return errStateChanged
 			}
-			if !roundDue {
+			// An update that arrived while IDLE was closing was consumed by
+			// Wait and gets its round now.
+			if !woke.event && !roundDue {
 				continue
 			}
 
-		case waitErr := <-waitDone:
-			// Either an unsolicited update (waitErr == nil from our
-			// prodIdleHandle.Wait which returns nil on notify-channel wake),
-			// or a connection error.
-			if waitErr != nil {
+		case woke := <-waitDone:
+			// Either an unsolicited update or the end of IDLE, with an error
+			// when the connection failed.
+			if woke.err != nil {
 				w.recordIdleSeconds(idleStart)
-				return waitErr
+				return woke.err
 			}
 			// Got an update: close IDLE (stop further updates being batched)
 			// then run a sync round.
@@ -264,7 +275,7 @@ func (w *accountWorker) idleLoopCore(ctx context.Context, primary Conn) error {
 		}
 
 		if w.runWakeRound(ctx, primary) {
-			inboxSelected = false
+			checked = false
 		}
 
 		// A runtime transition observed after the sync round re-dispatches
@@ -277,7 +288,9 @@ func (w *accountWorker) idleLoopCore(ctx context.Context, primary Conn) error {
 
 // selectInbox selects INBOX on the primary and reports whether the upstream
 // holds mail the last sync did not see: UIDNEXT has grown, or UIDVALIDITY has
-// changed, compared with the folder cursor.
+// changed, compared with the folder cursor. An error means that the SELECT or
+// the STATUS of All Mail failed and the caller has to check again; behind is
+// then what the INBOX cursor says.
 //
 // The folder compared is the one the sync reads new mail from. That is INBOX,
 // or All Mail for a Gmail account synced by labels, which is asked for with
@@ -298,15 +311,19 @@ func (w *accountWorker) selectInbox(ctx context.Context, primary Conn) (bool, er
 			if err == nil {
 				return aheadOfCursor(st, cursor), nil
 			}
-			// All Mail is gone from IMAP: the sync places by folder, and the
-			// INBOX cursor below is the current one.
-			w.opts.log.Debug("imapimport: All Mail STATUS before IDLE failed (non-fatal)",
-				slog.String("account_id", w.opts.account.ID),
-				slog.String("error", err.Error()))
+			// The failure may pass, or All Mail may be hidden from IMAP, in
+			// which case the sync places by folder and the INBOX cursor is the
+			// current one. Compare that cursor and report the error.
+			return w.inboxAhead(ctx, si), err
 		}
 	}
+	return w.inboxAhead(ctx, si), nil
+}
+
+// inboxAhead compares the SELECT result of INBOX with its folder cursor.
+func (w *accountWorker) inboxAhead(ctx context.Context, si selectInfo) bool {
 	cursor, found := w.folderCursor(ctx, "INBOX")
-	return found && aheadOfCursor(si, cursor), nil
+	return found && aheadOfCursor(si, cursor)
 }
 
 // folderCursor reads the sync cursor of an upstream folder for the check before

@@ -675,7 +675,10 @@ func TestIDLEDeliversUpdateQueuedBefore(t *testing.T) {
 		t.Fatalf("Idle: %v", err)
 	}
 	woke := make(chan error, 1)
-	go func() { woke <- handle.Wait() }()
+	go func() {
+		_, err := handle.Wait()
+		woke <- err
+	}()
 	select {
 	case err := <-woke:
 		if err != nil {

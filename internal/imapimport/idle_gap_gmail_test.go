@@ -53,15 +53,6 @@ func (c *gmailConn) Select(ctx context.Context, name string) (selectInfo, error)
 	return c.Conn.Select(ctx, name)
 }
 
-func (c *gmailConn) Idle(ctx context.Context) (idleHandle, error) {
-	h, err := c.Conn.Idle(ctx)
-	select {
-	case c.g.idling <- struct{}{}:
-	default:
-	}
-	return h, err
-}
-
 type gmailGap struct {
 	inner Dialer
 	// beforeInboxSelect runs once, between the first sync of All Mail and the
@@ -71,7 +62,6 @@ type gmailGap struct {
 	// wrap adds to the connections of one test.
 	wrap           func(Conn) Conn
 	allMailSelects atomic.Int32
-	idling         chan struct{}
 }
 
 func (g *gmailGap) Dial(ctx context.Context, p dialParams) (Conn, error) {
@@ -93,6 +83,7 @@ type gmailRig struct {
 	acc    store.IMAPImportAccount
 	worker *accountWorker
 	user   *imapmemserver.User
+	clk    *idleClock
 }
 
 // newGmailRig prepares a Gmail account on a server with INBOX and All Mail; the
@@ -105,9 +96,10 @@ func newGmailRig(t *testing.T, user string) *gmailRig {
 	}
 	ha, _ := testharness.Start(t, testharness.Options{})
 	acc := makeAccountWithFloor(t, ha.Store, ts, accountCfg{email: user + "@example.test", username: user, credentialPlaintext: "pw"}, nil)
-	gap := &gmailGap{inner: &failSecondDialer{inner: &fakeDialer{ts: ts}}, beforeInboxSelect: func() {}, idling: make(chan struct{}, 1)}
-	w := newAccountWorker(accountWorkerOpts{account: acc, store: ha.Store, dataKey: testDataKey(t), cfg: sysconfig.IMAPImportConfig{}, log: newTestLogger(t), clk: ha.Clock, dialer: gap, categoriser: noopCategoriser{}})
-	return &gmailRig{ts: ts, gap: gap, st: ha.Store, acc: acc, worker: w, user: u}
+	gap := &gmailGap{inner: &failSecondDialer{inner: &fakeDialer{ts: ts}}, beforeInboxSelect: func() {}}
+	clk := newIdleClock(ha.Clock)
+	w := newAccountWorker(accountWorkerOpts{account: acc, store: ha.Store, dataKey: testDataKey(t), cfg: sysconfig.IMAPImportConfig{}, log: newTestLogger(t), clk: clk, dialer: gap, categoriser: noopCategoriser{}})
+	return &gmailRig{ts: ts, gap: gap, st: ha.Store, acc: acc, worker: w, user: u, clk: clk}
 }
 
 func (r *gmailRig) start(t *testing.T) {
@@ -137,11 +129,7 @@ func (r *gmailRig) waitInbox(t *testing.T, want int) {
 
 func (r *gmailRig) waitIdle(t *testing.T) {
 	t.Helper()
-	select {
-	case <-r.gap.idling:
-	case <-time.After(hangGuard):
-		t.Fatal("worker did not reach IDLE")
-	}
+	r.clk.waitIdle(t)
 }
 
 func TestGapGmailBetweenSyncAndIdle(t *testing.T) {
@@ -214,5 +202,79 @@ func TestGapGmailAlwaysNewAllMailStillIdles(t *testing.T) {
 	// One check that starts the extra round and one after it.
 	if got := statuses.Load(); got != 2 {
 		t.Errorf("All Mail STATUS before IDLE = %d, want 2", got)
+	}
+}
+
+// TestGapGmailFollowUpRound: mail that still shows as ahead after the extra
+// round gets its round when the recheck timer expires.
+func TestGapGmailFollowUpRound(t *testing.T) {
+	r := newGmailRig(t, "gmaile")
+	var statuses atomic.Int32
+	r.gap.wrap = func(c Conn) Conn { return &aheadStatusConn{Conn: c, statuses: &statuses} }
+	r.start(t)
+	r.waitIdle(t)
+	r.clk.fire()
+	r.waitIdle(t)
+	// The follow-up round and the one its check starts.
+	if got := r.gap.allMailSelects.Load(); got != 4 {
+		t.Errorf("All Mail syncs after the recheck interval = %d, want 4", got)
+	}
+}
+
+// statusConn counts the STATUS commands and fails the first fail of them.
+type statusConn struct {
+	Conn
+	statuses *atomic.Int32
+	fail     int32
+}
+
+func (c *statusConn) Status(ctx context.Context, name string) (selectInfo, error) {
+	if c.statuses.Add(1) <= c.fail {
+		return selectInfo{}, &imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeUnavailable, Text: "try later"}
+	}
+	return c.Conn.Status(ctx, name)
+}
+
+// TestGapGmailStatusFailureIsAskedAgain: a STATUS that failed once is sent
+// again after the recheck interval and finds the mail that arrived before IDLE.
+func TestGapGmailStatusFailureIsAskedAgain(t *testing.T) {
+	r := newGmailRig(t, "gmailf")
+	var statuses atomic.Int32
+	r.gap.wrap = func(c Conn) Conn { return &statusConn{Conn: c, statuses: &statuses, fail: 1} }
+	r.gap.beforeInboxSelect = func() { r.arrive(t, "gmailf", "early") }
+	r.start(t)
+	r.waitIdle(t)
+	if got := statuses.Load(); got != 1 {
+		t.Fatalf("All Mail STATUS before IDLE = %d, want 1", got)
+	}
+	r.clk.fire()
+	r.waitInbox(t, 1)
+}
+
+// TestGapGmailHiddenAllMail: All Mail disappears from IMAP after it was
+// synced, so the server refuses every STATUS. The worker asks once per
+// recheck interval, stays in IDLE in between and starts no round.
+func TestGapGmailHiddenAllMail(t *testing.T) {
+	r := newGmailRig(t, "gmailg")
+	var statuses atomic.Int32
+	r.gap.wrap = func(c Conn) Conn { return &statusConn{Conn: c, statuses: &statuses} }
+	u := r.user
+	r.gap.beforeInboxSelect = func() {
+		if err := u.Delete(gmailAllMail); err != nil {
+			t.Error(err)
+		}
+	}
+	r.start(t)
+	for i := int32(1); i <= 4; i++ {
+		r.waitIdle(t)
+		if got := statuses.Load(); got != i {
+			t.Fatalf("All Mail STATUS before IDLE %d = %d, want %d", i, got, i)
+		}
+		if i < 4 {
+			r.clk.fire()
+		}
+	}
+	if got := r.gap.allMailSelects.Load(); got != 1 {
+		t.Errorf("All Mail syncs = %d, want 1", got)
 	}
 }
