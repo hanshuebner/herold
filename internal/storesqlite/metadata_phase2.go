@@ -130,7 +130,7 @@ func (m *metadata) EnqueueMessage(ctx context.Context, item store.QueueItem) (st
 			  next_attempt_at_us, last_error, dsn_notify_flags, dsn_ret, dsn_envid,
 			  dsn_orcpt, idempotency_key, created_at_us, header_overlay, message_id, authenticated_local, interactive_submission)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			pid, strings.ToLower(item.MailFrom), strings.ToLower(item.RcptTo),
+			pid, store.NormalizeEnvelopeAddress(item.MailFrom), store.NormalizeEnvelopeAddress(item.RcptTo),
 			string(item.EnvelopeID), item.BodyBlobHash, item.HeadersBlobHash,
 			int64(item.State), int64(item.Attempts), usMicros(item.LastAttemptAt),
 			usMicros(item.NextAttemptAt), item.LastError,

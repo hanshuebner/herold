@@ -19,10 +19,15 @@
 // here so wire-compatibility with a third-party SRS implementation is
 // not required):
 //
-//	SRS0=HHHH=TT=origdomain=origlocal@srs-domain
-//	SRS1=HHHH=prevdomain==prevlocal@srs-domain
+//	SRS0=HHHHHHHH=TT=origdomain=origlocal@srs-domain
+//	SRS1=HHHHHHHH=prevdomain==prevlocal@srs-domain
 //
-// SRS0 wraps a plain (non-SRS) return-path: HHHH is a truncated keyed
+// MTAs may change the letter case of a return-path. The tags, the hash and
+// the day counter are therefore read in any case, and the MAC covers a
+// case-folded form of the address. The recovered local-part keeps the case
+// it arrives in; the recovered domain is returned in lower case.
+//
+// SRS0 wraps a plain (non-SRS) return-path: HHHHHHHH is a truncated keyed
 // MAC over (TT, origdomain, origlocal); TT is a 2-character base32 day
 // counter used for freshness checking on decode. SRS1 wraps a
 // return-path that is ALREADY an SRS0 or SRS1 address (a message being
@@ -38,7 +43,8 @@ package srs
 
 import (
 	"crypto/hmac"
-	"crypto/sha1" //nolint:gosec // SRS truncates to 4 chars regardless; matches the libsrs2/postsrsd convention. Not a cryptographic-strength requirement -- see doc comment on hash4.
+	"crypto/sha1" //nolint:gosec // HMAC-SHA1 truncated to a short hash, the libsrs2/postsrsd convention; see hashAddr.
+	"encoding/base32"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -51,8 +57,24 @@ import (
 // rejected on decode as stale, regardless of hash validity.
 const MaxAgeDefault = 21 * 24 * time.Hour
 
+// LegacyHashUntil ends the acceptance of addresses carrying a
+// four-character hash. It lies more than MaxAgeDefault after the release
+// that issues eight-character hashes, so SRS0 addresses already sent out
+// stay decodable for their full lifetime.
+var LegacyHashUntil = time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)
+
+const (
+	// hashLen is the length of the hash in issued addresses: 8 base32
+	// characters, 40 bits, independent of letter case.
+	hashLen = 8
+	// legacyHashLen is the length of the base64 hash accepted until
+	// LegacyHashUntil. Compared without regard to case it resists a
+	// single guess with probability 2^-20 at best.
+	legacyHashLen = 4
+)
+
 // tsBase is the modulus of the 2-character base32 day counter (32^2).
-// Timestamps wrap every tsBase days (~34 years), far beyond MaxAgeDefault,
+// Timestamps wrap every tsBase days (~2.8 years), far beyond MaxAgeDefault,
 // so the wraparound arithmetic in freshness checking never ambiguates a
 // real address (see decodeTimestamp / isFresh).
 const tsBase = 1024
@@ -117,38 +139,82 @@ func isFresh(dayThen, dayNow int, maxAge time.Duration) bool {
 	return elapsedDays <= maxAgeDays
 }
 
-// hash4 computes a truncated keyed MAC over parts (joined with "=") and
-// returns it as 4 URL-safe base64 characters (24 bits). This matches the
-// short-hash convention of libsrs2/postsrsd: SRS's threat model is
-// forgery of a bounce-routing address, not confidentiality or
-// high-assurance authentication, so a compact hash keeps addresses
-// short at an accepted, deliberate reduction in collision resistance
-// (roughly 1-in-16-million per guess). SHA-1 is used, matching the same
-// upstream convention, not for its collision resistance (irrelevant at
-// this truncation) but for parity with the widely deployed reference
-// implementations.
-func hash4(secret []byte, parts ...string) string {
-	mac := hmac.New(sha1.New, secret)
-	mac.Write([]byte(strings.Join(parts, "=")))
-	sum := mac.Sum(nil)
-	return base64.RawURLEncoding.EncodeToString(sum)[:4]
+// foldCase maps s to the form the MAC covers.
+func foldCase(s string) string {
+	return strings.ToLower(strings.ToUpper(s))
 }
 
-// verifyHash4 reports whether want matches the hash computed with any
-// of secrets over parts. Used on decode so a secret rotation does not
-// invalidate addresses signed with an older (but still-known) secret.
-func verifyHash4(secrets [][]byte, want string, parts ...string) bool {
+// mac is HMAC-SHA1 over data.
+func mac(secret []byte, data string) []byte {
+	m := hmac.New(sha1.New, secret)
+	m.Write([]byte(data))
+	return m.Sum(nil)
+}
+
+// hashAddr computes the hash of an issued address: a keyed MAC over the
+// form tag and the case-folded parts, truncated to hashLen base32
+// characters. SRS's threat model is forgery of a bounce-routing address,
+// which an attacker can only test by offering it to this server, one
+// RCPT TO per guess.
+func hashAddr(secret []byte, prefix string, parts ...string) string {
+	sum := mac(secret, foldCase(prefix+strings.Join(parts, "=")))
+	return base32.StdEncoding.EncodeToString(sum)[:hashLen]
+}
+
+// verifyHash reports whether want is the hash of the address made of
+// prefix and parts under any of secrets, so a secret rotation keeps
+// addresses signed with an older secret valid. parts are joined with "="
+// as in hashAddr. A four-character hash is checked until LegacyHashUntil
+// over the parts as they arrive and lower-cased, which covers every
+// address whose signed parts were lower case when it was issued.
+func verifyHash(secrets [][]byte, now time.Time, want, prefix string, parts ...string) bool {
 	for _, secret := range secrets {
-		if hmac.Equal([]byte(hash4(secret, parts...)), []byte(want)) {
-			return true
+		switch len(want) {
+		case hashLen:
+			got := hashAddr(secret, prefix, parts...)
+			if hmac.Equal([]byte(got), []byte(strings.ToUpper(want))) {
+				return true
+			}
+		case legacyHashLen:
+			if !now.Before(LegacyHashUntil) {
+				return false
+			}
+			joined := strings.Join(parts, "=")
+			inputs := []string{joined, strings.ToLower(joined)}
+			if prefix == srs0Prefix {
+				// The day counter is signed in upper case.
+				ts, rest, _ := strings.Cut(joined, "=")
+				inputs = []string{
+					strings.ToUpper(ts) + "=" + rest,
+					strings.ToUpper(ts) + "=" + strings.ToLower(rest),
+				}
+			}
+			for _, in := range inputs {
+				got := base64.RawURLEncoding.EncodeToString(mac(secret, in))[:legacyHashLen]
+				if strings.EqualFold(got, want) {
+					return true
+				}
+			}
 		}
 	}
 	return false
 }
 
+// cutTag splits localPart into its SRS tag (srs0Prefix or srs1Prefix,
+// matched in any letter case) and the remainder.
+func cutTag(localPart string) (prefix, rest string, ok bool) {
+	for _, p := range []string{srs0Prefix, srs1Prefix} {
+		if len(localPart) >= len(p) && strings.EqualFold(localPart[:len(p)], p) {
+			return p, localPart[len(p):], true
+		}
+	}
+	return "", "", false
+}
+
 // IsSRSAddress reports whether localPart carries the SRS0= or SRS1= tag.
 func IsSRSAddress(localPart string) bool {
-	return strings.HasPrefix(localPart, srs0Prefix) || strings.HasPrefix(localPart, srs1Prefix)
+	_, _, ok := cutTag(localPart)
+	return ok
 }
 
 // EncodeSRS0 wraps a plain (non-SRS) return-path (origLocal, origDomain)
@@ -157,7 +223,7 @@ func IsSRSAddress(localPart string) bool {
 // own local domains).
 func EncodeSRS0(signSecret []byte, now time.Time, origLocal, origDomain string) string {
 	ts := encodeTimestamp(now)
-	h := hash4(signSecret, ts, origDomain, origLocal)
+	h := hashAddr(signSecret, srs0Prefix, ts, origDomain, origLocal)
 	return fmt.Sprintf("%s%s=%s=%s=%s", srs0Prefix, h, ts, origDomain, origLocal)
 }
 
@@ -168,7 +234,7 @@ func EncodeSRS0(signSecret []byte, now time.Time, origLocal, origDomain string) 
 // EncodeSRS0, so the address does not grow an extra SRS0 layer on every
 // hop (re #204 "double-forward" requirement).
 func EncodeSRS1(signSecret []byte, prevLocal, prevDomain string) string {
-	h := hash4(signSecret, prevDomain+"=="+prevLocal)
+	h := hashAddr(signSecret, srs1Prefix, prevDomain+"=="+prevLocal)
 	return fmt.Sprintf("%s%s=%s==%s", srs1Prefix, h, prevDomain, prevLocal)
 }
 
@@ -194,18 +260,18 @@ func Wrap(signSecret []byte, now time.Time, curLocal, curDomain string) string {
 // domain, or a foreign one) -- the caller decides whether to decode
 // again, deliver locally, or relay onward.
 func Decode(secrets [][]byte, now time.Time, maxAge time.Duration, localPart string) (local, domain string, err error) {
+	prefix, rest, ok := cutTag(localPart)
 	switch {
-	case strings.HasPrefix(localPart, srs0Prefix):
-		return decodeSRS0(secrets, now, maxAge, localPart)
-	case strings.HasPrefix(localPart, srs1Prefix):
-		return decodeSRS1(secrets, localPart)
-	default:
+	case !ok:
 		return "", "", ErrNotSRS
+	case prefix == srs0Prefix:
+		return decodeSRS0(secrets, now, maxAge, rest)
+	default:
+		return decodeSRS1(secrets, now, rest)
 	}
 }
 
-func decodeSRS0(secrets [][]byte, now time.Time, maxAge time.Duration, localPart string) (local, domain string, err error) {
-	rest := strings.TrimPrefix(localPart, srs0Prefix)
+func decodeSRS0(secrets [][]byte, now time.Time, maxAge time.Duration, rest string) (local, domain string, err error) {
 	// hash=ts=domain=local -- SplitN(4) so a "=" inside the original
 	// local-part (rare but legal) stays attached to the local field.
 	parts := strings.SplitN(rest, "=", 4)
@@ -216,10 +282,10 @@ func decodeSRS0(secrets [][]byte, now time.Time, maxAge time.Duration, localPart
 	if origDomain == "" || origLocal == "" {
 		return "", "", ErrMalformed
 	}
-	if !verifyHash4(secrets, hash, ts, origDomain, origLocal) {
+	if !verifyHash(secrets, now, hash, srs0Prefix, ts, origDomain, origLocal) {
 		return "", "", ErrTamper
 	}
-	dayThen, terr := decodeTimestamp(ts)
+	dayThen, terr := decodeTimestamp(strings.ToUpper(ts))
 	if terr != nil {
 		return "", "", ErrMalformed
 	}
@@ -227,27 +293,21 @@ func decodeSRS0(secrets [][]byte, now time.Time, maxAge time.Duration, localPart
 	if !isFresh(dayThen, dayNow, maxAge) {
 		return "", "", ErrStale
 	}
-	return origLocal, origDomain, nil
+	return origLocal, strings.ToLower(origDomain), nil
 }
 
-func decodeSRS1(secrets [][]byte, localPart string) (local, domain string, err error) {
-	rest := strings.TrimPrefix(localPart, srs1Prefix)
+func decodeSRS1(secrets [][]byte, now time.Time, rest string) (local, domain string, err error) {
 	// hash=prevdomain==prevlocal
-	eq := strings.IndexByte(rest, '=')
-	if eq < 0 {
+	hash, rest2, ok := strings.Cut(rest, "=")
+	if !ok {
 		return "", "", ErrMalformed
 	}
-	hash, rest2 := rest[:eq], rest[eq+1:]
-	sep := strings.Index(rest2, "==")
-	if sep < 0 {
+	prevDomain, prevLocal, ok := strings.Cut(rest2, "==")
+	if !ok || prevDomain == "" || prevLocal == "" {
 		return "", "", ErrMalformed
 	}
-	prevDomain, prevLocal := rest2[:sep], rest2[sep+2:]
-	if prevDomain == "" || prevLocal == "" {
-		return "", "", ErrMalformed
-	}
-	if !verifyHash4(secrets, hash, prevDomain+"=="+prevLocal) {
+	if !verifyHash(secrets, now, hash, srs1Prefix, prevDomain+"=="+prevLocal) {
 		return "", "", ErrTamper
 	}
-	return prevLocal, prevDomain, nil
+	return prevLocal, strings.ToLower(prevDomain), nil
 }

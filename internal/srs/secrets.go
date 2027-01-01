@@ -8,9 +8,9 @@ import (
 )
 
 // secretLenBytes is the size of an auto-generated SRS secret. 32 bytes
-// gives HMAC-SHA1 a full-strength key; hash4's 4-character truncation
-// (not the key) is what bounds the address's forgery resistance (see
-// hash4's doc comment).
+// gives HMAC-SHA1 a full-strength key; the truncation of the hash (not
+// the key) is what bounds the address's forgery resistance (see
+// hashAddr's doc comment).
 const secretLenBytes = 32
 
 // Secrets loads every SRS signing/verification secret from the store, in

@@ -111,7 +111,7 @@ func newAliasFixture(t *testing.T, st store.Store, wrap func(addressResolver) ad
 			inner: f.out, smtp: f.ing, meta: st.Meta(), dir: res, clk: clk, log: discardLog(),
 		},
 		Signer:                prefixSigner{},
-		LocalRecipientChecker: localityChecker{meta: st.Meta(), dir: res},
+		LocalRecipientChecker: localityChecker{meta: st.Meta(), dir: res, clk: clk},
 		Logger:                discardLog(),
 		Clock:                 clk,
 		Concurrency:           4,
@@ -369,6 +369,43 @@ func runAliasTransient(t *testing.T, st store.Store) {
 	}
 }
 
+// A queued message for an SRS return-path in a hosted domain, such as the
+// failure notice for a forwarded message, goes to the sender it encodes.
+func runAliasSRSRecipient(t *testing.T, st store.Store) {
+	f := newAliasFixture(t, st, nil)
+	secret, _, err := srs.Secrets(f.ctx, st.Meta(), strings.NewReader(strings.Repeat("s", 64)))
+	if err != nil {
+		t.Fatalf("Secrets: %v", err)
+	}
+	now := f.clk.Now()
+	notice := func(rcpt string) store.QueueItem {
+		return f.send(queue.Submission{Recipients: []string{rcpt}, DSNNotify: store.DSNNotifyNever})
+	}
+
+	external := srs.EncodeSRS0(secret, now, "Jane", "example.org") + "@example.local"
+	f.requireOutbound(notice(external), "Jane@example.org")
+
+	// Two layers on hosted domains unwind to a local principal.
+	inner := srs.EncodeSRS0(secret, now, "alice", "example.local")
+	nested := srs.EncodeSRS1(secret, inner, "example.local") + "@example.local"
+	if row := notice(strings.ToLower(nested)); row.State != store.QueueStateDone {
+		t.Fatalf("nested: row state = %s (%q)", row.State, row.LastError)
+	}
+	ing := f.ing.ingested()
+	if len(ing) != 1 || ing[0].Recipients[0].PrincipalID != f.apid {
+		t.Fatalf("nested: ingest = %+v, want alice", ing)
+	}
+
+	tampered := strings.Replace(external, "=Jane@", "=Mallory@", 1)
+	row := notice(tampered)
+	if row.State != store.QueueStateFailed || !strings.Contains(row.LastError, "no such recipient") {
+		t.Fatalf("tampered: row state = %s (%q)", row.State, row.LastError)
+	}
+	if reqs, _ := f.out.sent(); len(reqs) != 1 {
+		t.Fatalf("tampered: outbound = %+v", reqs)
+	}
+}
+
 func TestQueueAlias(t *testing.T) {
 	for name, run := range map[string]func(*testing.T, store.Store){
 		"local_user":           runAliasLocalUser,
@@ -380,6 +417,7 @@ func TestQueueAlias(t *testing.T) {
 		"bounded":              runAliasBounded,
 		"unknown":              runAliasUnknown,
 		"transient":            runAliasTransient,
+		"srs_recipient":        runAliasSRSRecipient,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Run("sqlite", func(t *testing.T) { run(t, openSQLiteStore(t)) })

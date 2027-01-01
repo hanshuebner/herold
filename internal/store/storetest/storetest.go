@@ -178,6 +178,7 @@ func Run(t *testing.T, f Factory) {
 		{"QueueHeaderOverlay_Roundtrip", testQueueHeaderOverlayRoundtrip},
 		{"QueueAuthenticatedLocal_Roundtrip", testQueueAuthenticatedLocalRoundtrip},
 		{"QueueInteractiveSubmission_Roundtrip", testQueueInteractiveSubmissionRoundtrip},
+		{"QueueEnvelopeLocalPartCase", testQueueEnvelopeLocalPartCase},
 		{"QueueIdempotency", testQueueIdempotency},
 		{"QueueClaimDueTransitionsState", testQueueClaimDueTransitionsState},
 		{"QueueCompleteSuccessVsFailure", testQueueCompleteSuccessVsFailure},
@@ -6041,6 +6042,23 @@ func mustEnqueue(t *testing.T, s store.Store, item store.QueueItem) store.QueueI
 		t.Fatalf("EnqueueMessage(%s): %v", item.RcptTo, err)
 	}
 	return id
+}
+
+// Envelope local-parts are case sensitive (RFC 5321 section 2.4) and are
+// stored as given; domains are stored in lower case.
+func testQueueEnvelopeLocalPartCase(t *testing.T, s store.Store) {
+	id := mustEnqueue(t, s, store.QueueItem{
+		MailFrom:   "SRS0=AbCd=EF=sender.example=Jane@Example.COM",
+		RcptTo:     "Bob.Smith@Dest.TEST",
+		EnvelopeID: "env-case",
+	})
+	got, err := s.Meta().GetQueueItem(ctxT(t), id)
+	if err != nil {
+		t.Fatalf("GetQueueItem: %v", err)
+	}
+	if got.MailFrom != "SRS0=AbCd=EF=sender.example=Jane@example.com" || got.RcptTo != "Bob.Smith@dest.test" {
+		t.Errorf("MailFrom = %q, RcptTo = %q", got.MailFrom, got.RcptTo)
+	}
 }
 
 func testQueueEnqueueAndList(t *testing.T, s store.Store) {

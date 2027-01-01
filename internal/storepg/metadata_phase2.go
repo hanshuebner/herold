@@ -131,7 +131,7 @@ func (m *metadata) EnqueueMessage(ctx context.Context, item store.QueueItem) (st
 			  dsn_orcpt, idempotency_key, created_at_us, header_overlay, message_id, authenticated_local, interactive_submission)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
 			RETURNING id`,
-			pid, strings.ToLower(item.MailFrom), strings.ToLower(item.RcptTo),
+			pid, store.NormalizeEnvelopeAddress(item.MailFrom), store.NormalizeEnvelopeAddress(item.RcptTo),
 			string(item.EnvelopeID), item.BodyBlobHash, item.HeadersBlobHash,
 			int32(item.State), int32(item.Attempts), usMicros(item.LastAttemptAt),
 			usMicros(item.NextAttemptAt), item.LastError,

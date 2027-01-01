@@ -131,7 +131,7 @@ func (d loopbackDeliverer) Deliver(ctx context.Context, req queue.DeliveryReques
 	if d.smtp == nil || d.meta == nil || d.dir == nil {
 		return d.inner.Deliver(ctx, req)
 	}
-	res, rerr := resolveQueuedRecipient(ctx, d.meta, d.dir, req.Recipient)
+	res, rerr := resolveQueuedRecipient(ctx, d.meta, d.dir, d.clk, req.Recipient)
 	if rerr != nil {
 		// A transient store error reschedules.
 		return queue.DeliveryOutcome{
@@ -144,6 +144,9 @@ func (d loopbackDeliverer) Deliver(ctx context.Context, req queue.DeliveryReques
 		if res.viaAlias {
 			return d.forwardAlias(ctx, req, res.addr)
 		}
+		// res.addr differs from the recipient when an SRS return-path
+		// was decoded.
+		req.Recipient = res.addr
 		return d.inner.Deliver(ctx, req)
 	case recipientUndeliverable:
 		// A permanent failure lets the queue emit a bounce DSN.
@@ -233,6 +236,7 @@ func (d loopbackDeliverer) forwardAlias(ctx context.Context, req queue.DeliveryR
 type localityChecker struct {
 	meta store.Metadata
 	dir  addressResolver
+	clk  clock.Clock
 }
 
 // IsLocalRecipient implements queue.LocalRecipientChecker.
@@ -240,7 +244,7 @@ func (lc localityChecker) IsLocalRecipient(ctx context.Context, rcpt string) boo
 	if lc.meta == nil || lc.dir == nil {
 		return false
 	}
-	res, err := resolveQueuedRecipient(ctx, lc.meta, lc.dir, rcpt)
+	res, err := resolveQueuedRecipient(ctx, lc.meta, lc.dir, lc.clk, rcpt)
 	return err == nil && res.kind == recipientPrincipal
 }
 
@@ -307,6 +311,7 @@ func buildOutboundQueue(
 		localChecker = localityChecker{
 			meta: st.Meta(),
 			dir:  dir,
+			clk:  clk,
 		}
 	}
 	dsnFrom := "postmaster@" + cfg.Server.Hostname

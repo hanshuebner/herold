@@ -13,8 +13,8 @@ import (
 	"github.com/hanshuebner/herold/internal/store"
 )
 
-// maxAliasHops bounds how many external-target aliases one queued
-// recipient is followed through (REQ-FLOW-100).
+// maxAliasHops bounds how many external-target aliases and SRS layers one
+// queued recipient is followed through (REQ-FLOW-100).
 const maxAliasHops = 10
 
 // recipientKind says where a queued recipient is delivered.
@@ -32,8 +32,9 @@ const (
 // queuedRecipient is the resolution of one queued forward-path.
 type queuedRecipient struct {
 	kind recipientKind
-	// addr is the address delivery goes to: the recipient itself, or the
-	// last external-alias target followed.
+	// addr is the address delivery goes to: the recipient itself, the
+	// last external-alias target followed, or the sender an SRS
+	// return-path encodes.
 	addr string
 	// pid is set for recipientPrincipal.
 	pid directory.PrincipalID
@@ -44,15 +45,17 @@ type queuedRecipient struct {
 }
 
 // resolveQueuedRecipient resolves rcpt the way inbound RCPT TO does: a
-// principal or internal alias first, then an external-target alias. A
-// target in a hosted domain is resolved again, up to maxAliasHops. A
-// non-nil error is a transient lookup failure.
-func resolveQueuedRecipient(ctx context.Context, meta store.Metadata, dir addressResolver, rcpt string) (queuedRecipient, error) {
+// principal or internal alias first, then an SRS return-path (the failure
+// notice for a forwarded message is addressed to one), then an
+// external-target alias. A target or decoded sender in a hosted domain is
+// resolved again, up to maxAliasHops. A non-nil error is a transient
+// lookup failure.
+func resolveQueuedRecipient(ctx context.Context, meta store.Metadata, dir addressResolver, clk clock.Clock, rcpt string) (queuedRecipient, error) {
 	res := queuedRecipient{addr: rcpt}
 	seen := make(map[string]bool)
 	for hops := 0; ; hops++ {
-		local, dom := splitEmailAddr(res.addr)
-		local, dom = strings.ToLower(local), strings.ToLower(dom)
+		rawLocal, dom := splitEmailAddr(res.addr)
+		local, dom := strings.ToLower(rawLocal), strings.ToLower(dom)
 		if dom == "" {
 			res.kind = recipientExternal
 			return res, nil
@@ -72,6 +75,19 @@ func resolveQueuedRecipient(ctx context.Context, meta store.Metadata, dir addres
 		}
 		if !errors.Is(err, directory.ErrNotFound) {
 			return res, fmt.Errorf("directory lookup: %w", err)
+		}
+		if srs.IsSRSAddress(rawLocal) {
+			_, secrets, err := srs.Secrets(ctx, meta, rand.Reader)
+			if err != nil {
+				return res, fmt.Errorf("srs secrets: %w", err)
+			}
+			decLocal, decDomain, err := srs.Decode(secrets, clk.Now(), srs.MaxAgeDefault, rawLocal)
+			if err != nil || hops >= maxAliasHops {
+				res.kind, res.detail = recipientUndeliverable, "no such recipient on this server"
+				return res, nil
+			}
+			res.addr = decLocal + "@" + decDomain
+			continue
 		}
 		target, err := dir.ResolveExternalAlias(ctx, local, dom)
 		if errors.Is(err, directory.ErrNotFound) {

@@ -86,6 +86,7 @@ func newLoopbackQueueFixture(t *testing.T, st store.Store) *loopbackQueueFixture
 	lc := localityChecker{
 		meta: st.Meta(),
 		dir:  dir,
+		clk:  clock.NewReal(),
 	}
 
 	signer := &loopbackQueueFailingSigner{err: errors.New("no active DKIM key for domain: example.local")}

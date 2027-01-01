@@ -26,6 +26,8 @@ func FuzzDecode(f *testing.F) {
 		"SRS0====",
 		"SRS1====",
 		"srs0=hash=ts=domain=local",
+		"srs1=hash=domain==local",
+		"sRs0=ABCDEFGH=aa=sender.example=j\u00fcrgen",
 	}
 	for _, s := range seeds {
 		f.Add(s)

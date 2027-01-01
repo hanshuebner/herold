@@ -252,7 +252,7 @@ metrics_bind = ""
 	if publicAddr == "" {
 		t.Fatalf("public listener not bound; addrs=%+v", addrs)
 	}
-	if pluginTOML != "" {
+	if strings.Contains(pluginTOML, "[[plugin]]") {
 		// The classifier subprocess spawns and configures on its own
 		// goroutine (internal/plugin.Manager.Start does not block Ready
 		// on it); wait for it to report healthy before any scenario

@@ -386,8 +386,8 @@ func (q *Queue) Submit(ctx context.Context, msg Submission) (EnvelopeID, error) 
 		}
 		item := store.QueueItem{
 			PrincipalID:     pid,
-			MailFrom:        strings.ToLower(strings.TrimSpace(msg.MailFrom)),
-			RcptTo:          strings.ToLower(strings.TrimSpace(rcpt)),
+			MailFrom:        store.NormalizeEnvelopeAddress(msg.MailFrom),
+			RcptTo:          store.NormalizeEnvelopeAddress(rcpt),
 			EnvelopeID:      envID,
 			BodyBlobHash:    bodyRef.Hash,
 			HeadersBlobHash: headersHash,

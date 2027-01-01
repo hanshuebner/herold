@@ -2,6 +2,7 @@ package protosmtp_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/hanshuebner/herold/internal/protosmtp"
@@ -123,4 +124,36 @@ func TestSRSBounce_InvalidAddress_Rejected(t *testing.T) {
 	if calls := q.Calls(); len(calls) != 0 {
 		t.Errorf("invalid SRS address must not queue anything, got %d calls", len(calls))
 	}
+}
+
+// An MTA may change the case of the whole return-path: an upper-cased
+// address naming a hosted sender delivers to that principal.
+func TestSRSBounce_UpperCasedAddress_DeliversToLocalOriginalSender(t *testing.T) {
+	f := newFixture(t, fixtureOpts{mode: protosmtp.RelayIn})
+	q := &fakeSubmissionQueue{}
+	f.srv.SetSubmissionQueue(q)
+
+	secretRow, err := f.ha.Store.Meta().InsertSRSSecret(context.Background(), []byte("srs-bounce-upper-secret-material"))
+	if err != nil {
+		t.Fatalf("InsertSRSSecret: %v", err)
+	}
+	rcpt := strings.ToUpper(srs.EncodeSRS0(secretRow.Secret, f.ha.Clock.Now(), "alice", "example.test") + "@example.test")
+
+	cli, closeFn := f.dial(t)
+	defer closeFn()
+	mustOK(t, cli, 220)
+	cli.send(t, "EHLO relay.example.com")
+	mustOK(t, cli, 250)
+	cli.send(t, "MAIL FROM:<>")
+	mustOK(t, cli, 250)
+	cli.send(t, "RCPT TO:<"+rcpt+">")
+	mustOK(t, cli, 250)
+	cli.send(t, "DATA")
+	mustOK(t, cli, 354)
+	cli.sendRaw(t, []byte("From: mailer-daemon@relay.example.com\r\nSubject: Returned\r\n\r\nUpper bounce.\r\n.\r\n"))
+	mustOK(t, cli, 250)
+	cli.send(t, "QUIT")
+	mustOK(t, cli, 221)
+
+	assertMessageInMailbox(t, f, f.principal, "INBOX", "Returned", "Upper bounce.")
 }
