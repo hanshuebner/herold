@@ -28,6 +28,22 @@ type fixture struct {
 	intake *imip.Intake
 	clock  clock.Clock
 	fake   *clock.FakeClock
+	idle   *idleClock
+}
+
+// idleClock reports the worker's requests to wait for the next poll. The
+// worker makes one only after an iteration that found nothing left to do.
+type idleClock struct {
+	*clock.FakeClock
+	onWait func()
+}
+
+func (c *idleClock) After(d time.Duration) <-chan time.Time {
+	ch := c.FakeClock.After(d)
+	if c.onWait != nil {
+		c.onWait()
+	}
+	return ch
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -63,10 +79,11 @@ func newFixtureOn(t *testing.T, fs store.Store, clk *clock.FakeClock, tune func(
 	if err != nil {
 		t.Fatalf("insert mailbox: %v", err)
 	}
+	idle := &idleClock{FakeClock: clk}
 	opts := imip.Options{
 		Store:        fs,
 		Logger:       logger,
-		Clock:        clk,
+		Clock:        idle,
 		PollInterval: 5 * time.Millisecond,
 		CursorKey:    "calendars-imip-test-" + t.Name(),
 	}
@@ -75,20 +92,24 @@ func newFixtureOn(t *testing.T, fs store.Store, clk *clock.FakeClock, tune func(
 	}
 	in := imip.New(opts)
 	return &fixture{
-		store: fs, pid: p.ID, mailbx: mb.ID, intake: in, clock: clk, fake: clk,
+		store: fs, pid: p.ID, mailbx: mb.ID, intake: in, clock: clk, fake: clk, idle: idle,
 	}
 }
 
-// runIntakeOnce runs the worker until ctx times out. The worker's
-// poll loop sees the seeded change-feed entries on the first
-// iteration; the timeout is generous enough for one full pass with
-// margin.
+// runIntakeOnce runs the worker until it has processed the whole change
+// feed and waits for the next poll. The timeout only bounds a hang.
 func runIntakeOnce(t *testing.T, f *fixture) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if err := f.intake.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+	f.idle.onWait = cancel
+	err := f.intake.Run(ctx)
+	f.idle.onWait = nil
+	if err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("intake.Run: %v", err)
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		t.Fatal("intake.Run: the change feed was not processed within a minute")
 	}
 }
 

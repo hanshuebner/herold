@@ -217,7 +217,8 @@ func newSMTPClient(c net.Conn) *smtpClient {
 
 func (c *smtpClient) readReply(t *testing.T) (int, string) {
 	t.Helper()
-	_ = c.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	// Bounds a hang only: the reply to DATA follows the whole delivery.
+	_ = c.conn.SetReadDeadline(time.Now().Add(time.Minute))
 	defer c.conn.SetReadDeadline(time.Time{})
 	var lines []string
 	for {
