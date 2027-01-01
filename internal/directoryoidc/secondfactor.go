@@ -37,6 +37,10 @@ const (
 	// callback recognises it even after the pending entry has expired.
 	// Random tokens are base64url and contain no '.'.
 	stepUpStatePrefix = "su."
+	// The second part of the prefix records the hand-back mode, which the
+	// callback page needs even when the flow can no longer be looked up.
+	stepUpPopupPrefix    = stepUpStatePrefix + "p."
+	stepUpRedirectPrefix = stepUpStatePrefix + "r."
 
 	maxSecondFactorAMRValues = 16
 	maxSecondFactorAMRLen    = 64
@@ -222,8 +226,8 @@ type StepUpStart struct {
 	ProviderID  ProviderID
 	// RedirectURL is the redirect_uri of this flow.
 	RedirectURL string
-	// Popup and ReturnPath are handed back by CompleteStepUp; the caller
-	// validates ReturnPath.
+	// Popup selects the hand-back mode recorded in the state. ReturnPath is
+	// handed back by CompleteStepUp; the caller validates it.
 	Popup      bool
 	ReturnPath string
 }
@@ -232,7 +236,6 @@ type StepUpStart struct {
 // It is filled only when the entry belongs to the calling session.
 type StepUpFlow struct {
 	ProviderID ProviderID
-	Popup      bool
 	ReturnPath string
 }
 
@@ -269,7 +272,11 @@ func (r *RP) BeginStepUp(ctx context.Context, s StepUpStart) (authURL, state str
 	if err != nil {
 		return "", "", err
 	}
-	st = stepUpStatePrefix + st
+	if s.Popup {
+		st = stepUpPopupPrefix + st
+	} else {
+		st = stepUpRedirectPrefix + st
+	}
 	verifier := oauth2.GenerateVerifier()
 	r.mu.Lock()
 	r.gcExpiredLocked()
@@ -278,7 +285,6 @@ func (r *RP) BeginStepUp(ctx context.Context, s StepUpStart) (authURL, state str
 		providerID:       s.ProviderID,
 		principalID:      s.PrincipalID,
 		sessionID:        s.SessionID,
-		popup:            s.Popup,
 		returnPath:       s.ReturnPath,
 		nonce:            nonce,
 		createdAt:        r.clk.Now(),
@@ -328,7 +334,7 @@ func (r *RP) CompleteStepUp(ctx context.Context, state, code string, pid Princip
 	if pid == 0 || sessionID == "" || pending.principalID != pid || pending.sessionID != sessionID {
 		return StepUpFlow{ProviderID: pending.providerID}, refuse(StepUpSessionMismatch, nil)
 	}
-	flow := StepUpFlow{ProviderID: pending.providerID, Popup: pending.popup, ReturnPath: pending.returnPath}
+	flow := StepUpFlow{ProviderID: pending.providerID, ReturnPath: pending.returnPath}
 	if code == "" {
 		return flow, refuse(StepUpCancelled, nil)
 	}

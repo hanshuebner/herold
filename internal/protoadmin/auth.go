@@ -505,7 +505,8 @@ func requireSuperAdmin(w http.ResponseWriter, r *http.Request, caller store.Prin
 }
 
 // requireSelfServiceElevation gates a sensitive self-service operation behind
-// TOTP step-up when the caller has TOTP enrolled (REQ-AUTH-78, issue #79).
+// a step-up when the caller has a second factor: TOTP enrolled, or a link to
+// an OIDC provider that counts as one (REQ-AUTH-78).
 //
 // Bearer API-key callers (device token or OAuth2 access token) are gated
 // exactly like cookie sessions (issue #357): the credential that
@@ -515,11 +516,11 @@ func requireSuperAdmin(w http.ResponseWriter, r *http.Request, caller store.Prin
 // (REQ-AND-AUTH-20) answer the same step_up_required response a cookie
 // session gets, for the same elevation window.
 //
-// When TOTP is not enrolled the gate returns true unconditionally,
+// Without a second factor the gate returns true unconditionally,
 // regardless of credential kind. There is no enroll_required path on the
 // self-service gate; that requirement is admin-only.
 //
-// When TOTP is enrolled and no active elevation record exists for the
+// With a second factor and no active elevation record for the
 // current credential, the method writes 403 with {"step_up_required":true,
 // "elevation_scope":"self-service"} and returns false. The handler must
 // return immediately in that case.
@@ -529,9 +530,14 @@ func requireSuperAdmin(w http.ResponseWriter, r *http.Request, caller store.Prin
 // for a Bearer caller) satisfies both the admin gate (requireElevation) and
 // this self-service gate.
 func (s *Server) requireSelfServiceElevation(w http.ResponseWriter, r *http.Request, caller store.Principal) bool {
-	// If TOTP is not enrolled, no elevation is needed for self-service ops,
+	// Without a second factor no elevation is needed for self-service ops,
 	// for either credential kind (REQ-AUTH-78).
-	if !caller.Flags.Has(store.PrincipalFlagTOTPEnabled) {
+	second, err := s.hasSecondFactor(r.Context(), caller)
+	if err != nil {
+		s.writeStoreError(w, r, err)
+		return false
+	}
+	if !second {
 		return true
 	}
 	if apiKeyID, ok := authAPIKeyIDFrom(r.Context()); ok {
@@ -545,7 +551,7 @@ func (s *Server) requireSelfServiceElevation(w http.ResponseWriter, r *http.Requ
 				"actor_id", caller.ID,
 				"method", r.Method,
 				"path", r.URL.Path)
-			writeStepUpRequired(w, r, "self-service")
+			s.writeStepUpRequired(w, r, caller, "self-service")
 			return false
 		}
 		// Best-effort -- a failure here must not fail the in-flight request.
@@ -562,14 +568,14 @@ func (s *Server) requireSelfServiceElevation(w http.ResponseWriter, r *http.Requ
 			"unauthorized", "authentication required", "")
 		return false
 	}
-	_, err := s.store.Meta().GetActiveElevation(r.Context(), sessID, s.clk.Now().UnixMicro())
+	_, err = s.store.Meta().GetActiveElevation(r.Context(), sessID, s.clk.Now().UnixMicro())
 	if err != nil {
 		s.loggerFrom(r.Context()).WarnContext(r.Context(), "protoadmin.self_service_elevation_required",
 			"activity", observe.ActivityAudit,
 			"actor_id", caller.ID,
 			"method", r.Method,
 			"path", r.URL.Path)
-		writeStepUpRequired(w, r, "self-service")
+		s.writeStepUpRequired(w, r, caller, "self-service")
 		return false
 	}
 	// The request passed the active-elevation check: slide the idle
@@ -583,17 +589,19 @@ func (s *Server) requireSelfServiceElevation(w http.ResponseWriter, r *http.Requ
 // writeStepUpRequired writes the 403 step_up_required RFC 7807 body shared
 // by requireSelfServiceElevation and requireElevation's cookie-session
 // path. scope is "self-service" or "admin" (REQ-AUTH-74, REQ-AUTH-78).
-func writeStepUpRequired(w http.ResponseWriter, r *http.Request, scope string) {
+// step_up_methods tells the client how caller can confirm.
+func (s *Server) writeStepUpRequired(w http.ResponseWriter, r *http.Request, caller store.Principal, scope string) {
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(http.StatusForbidden)
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"type":             "about:blank",
 		"title":            "Step-up elevation required",
 		"status":           http.StatusForbidden,
-		"detail":           "This operation requires a current TOTP step-up. POST /api/v1/auth/step-up with your TOTP code.",
+		"detail":           "This operation requires a current step-up: a TOTP code at POST /api/v1/auth/step-up, or a confirmation at a provider listed in step_up_methods.",
 		"step_up_required": true,
 		"elevation_scope":  scope,
 		"step_up_url":      "/api/v1/auth/step-up",
+		"step_up_methods":  s.stepUpMethods(r, caller),
 	})
 }
 
@@ -677,17 +685,7 @@ func (s *Server) requireElevation(next http.HandlerFunc) http.HandlerFunc {
 				"actor_id", caller.ID,
 				"method", r.Method,
 				"path", r.URL.Path)
-			w.Header().Set("Content-Type", "application/problem+json")
-			w.WriteHeader(http.StatusForbidden)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"type":             "about:blank",
-				"title":            "Step-up elevation required",
-				"status":           http.StatusForbidden,
-				"detail":           "Admin operations require a current TOTP step-up. POST /api/v1/auth/step-up with your TOTP code.",
-				"step_up_required": true,
-				"elevation_scope":  "admin",
-				"step_up_url":      "/api/v1/auth/step-up",
-			})
+			s.writeStepUpRequired(w, r, caller, "admin")
 			return
 		}
 

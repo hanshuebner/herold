@@ -164,8 +164,12 @@ type oidcProviderDTO struct {
 	// REQ-AC-66): whether this provider's claims may be consulted by
 	// claim-mapping rules. Settable only via PUT
 	// /api/v1/oidc/providers/{id}/authz-trusted by a server:superadmin.
-	AuthzTrusted bool      `json:"authz_trusted"`
-	CreatedAt    time.Time `json:"created_at"`
+	AuthzTrusted bool `json:"authz_trusted"`
+	// SecondFactor / SecondFactorAMR are the "counts as second factor"
+	// setting and its accepted amr values (REQ-AUTH-44).
+	SecondFactor    bool      `json:"second_factor"`
+	SecondFactorAMR []string  `json:"second_factor_amr"`
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 func toOIDCProviderDTO(p store.OIDCProvider) oidcProviderDTO {
@@ -178,6 +182,8 @@ func toOIDCProviderDTO(p store.OIDCProvider) oidcProviderDTO {
 		AutoProvision:       p.AutoProvision,
 		AutoProvisionDomain: p.AutoProvisionDomain,
 		AuthzTrusted:        p.AuthzTrusted,
+		SecondFactor:        p.SecondFactor,
+		SecondFactorAMR:     append([]string{}, p.SecondFactorAMR...),
 		CreatedAt:           p.CreatedAt,
 	}
 }

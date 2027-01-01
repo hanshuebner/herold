@@ -74,6 +74,11 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// the elevation record is keyed on whichever credential authenticated
 	// the request.
 	mux.HandleFunc("POST /api/v1/auth/step-up", auth1(s.handleStepUp))
+	// Step-up at an external OIDC provider that counts as a second factor
+	// (step_up_oidc.go, REQ-AUTH-83). Web sessions only.
+	mux.HandleFunc("POST /api/v1/auth/step-up/oidc/begin", auth1(s.handleBeginStepUpOIDC))
+	mux.HandleFunc("POST /api/v1/auth/step-up/oidc/complete", auth1(s.handleCompleteStepUpOIDC))
+	mux.HandleFunc("GET /api/v1/oidc/step-up.js", s.handleStepUpScript)
 	mux.HandleFunc("POST /api/v1/auth/logout", auth1(s.handleLogout))
 	mux.HandleFunc("GET /api/v1/auth/whoami", auth1(s.handleWhoAmI))
 	mux.HandleFunc("GET /api/v1/auth/me", auth1(s.handleAuthMe))

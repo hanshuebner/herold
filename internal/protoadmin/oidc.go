@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/hanshuebner/herold/internal/directoryoidc"
 	"github.com/hanshuebner/herold/internal/store"
@@ -33,6 +35,11 @@ type createOIDCProviderRequest struct {
 	// mapping gate's superadmin-only posture).
 	AutoProvision       bool   `json:"auto_provision,omitempty"`
 	AutoProvisionDomain string `json:"auto_provision_domain,omitempty"`
+	// SecondFactor makes sign-ins and step-ups at this provider count as a
+	// second factor (REQ-AUTH-44); SecondFactorAMR lists the accepted amr
+	// values, ["phr"] when empty.
+	SecondFactor    bool     `json:"second_factor,omitempty"`
+	SecondFactorAMR []string `json:"second_factor_amr,omitempty"`
 }
 
 func (s *Server) handleListOIDCProviders(w http.ResponseWriter, r *http.Request) {
@@ -92,6 +99,8 @@ func (s *Server) handleCreateOIDCProvider(w http.ResponseWriter, r *http.Request
 		Scopes:              req.Scopes,
 		AutoProvision:       req.AutoProvision,
 		AutoProvisionDomain: req.AutoProvisionDomain,
+		SecondFactor:        req.SecondFactor,
+		SecondFactorAMR:     req.SecondFactorAMR,
 	})
 	if err != nil {
 		s.writeOIDCError(w, r, err)
@@ -104,7 +113,10 @@ func (s *Server) handleCreateOIDCProvider(w http.ResponseWriter, r *http.Request
 	}
 	s.appendAudit(r.Context(), "oidc.provider.create",
 		fmt.Sprintf("oidc_provider:%s", id),
-		store.OutcomeSuccess, "", nil)
+		store.OutcomeSuccess, "", map[string]string{
+			"second_factor":     strconv.FormatBool(got.SecondFactor),
+			"second_factor_amr": strings.Join(got.SecondFactorAMR, ","),
+		})
 	w.Header().Set("Location", fmt.Sprintf("/api/v1/oidc/providers/%s", id))
 	writeJSON(w, http.StatusCreated, toOIDCProviderDTO(got))
 }
@@ -153,9 +165,9 @@ func (s *Server) handleGetOIDCProvider(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toOIDCProviderDTO(got))
 }
 
-// patchOIDCProviderRequest is the only mutable slice of an OIDC
-// provider's config exposed today: the REQ-AUTH-56 auto-provisioning
-// opt-in and its target domain. Pointer fields distinguish "absent"
+// patchOIDCProviderRequest is the mutable slice of an OIDC provider's
+// config: the REQ-AUTH-56 auto-provisioning opt-in with its target domain,
+// and the REQ-AUTH-44 second-factor setting. Pointer fields distinguish "absent"
 // (leave unchanged) from an explicit false/"" value.
 type patchOIDCProviderRequest struct {
 	AutoProvision       *bool   `json:"auto_provision,omitempty"`
@@ -167,19 +179,18 @@ type patchOIDCProviderRequest struct {
 	// A body naming only this field falls through to the 501 branch
 	// below exactly as it did before auto_provision/auto_provision_domain
 	// became patchable.
-	ClientSecretEnv *string `json:"client_secret_env,omitempty"`
+	ClientSecretEnv *string   `json:"client_secret_env,omitempty"`
+	SecondFactor    *bool     `json:"second_factor,omitempty"`
+	SecondFactorAMR *[]string `json:"second_factor_amr,omitempty"`
 }
 
-// handlePatchOIDCProvider accepts a partial-update body. The Phase 2
-// store does not expose a general UpdateOIDCProvider -- issuer/client_id/
-// secret rotation without dropping links still isn't possible here, and
-// a body naming any field other than auto_provision /
-// auto_provision_domain is rejected as an unknown field (400) by the
-// strict decoder rather than silently accepted. The only field this
-// endpoint can mutate is the REQ-AUTH-56 auto-provisioning opt-in
-// (issue #230), via RP.SetAutoProvision; enabling it requires a
-// server:superadmin caller for the same reason handleCreateOIDCProvider
-// does; every patch of a provider does.
+// handlePatchOIDCProvider accepts a partial-update body. The store does
+// not expose a general UpdateOIDCProvider, so issuer, client_id and secret
+// rotation without dropping links is not possible here, and an unknown
+// field is rejected (400) by the strict decoder. The endpoint mutates the
+// REQ-AUTH-56 auto-provisioning opt-in (issue #230) and the REQ-AUTH-44
+// second-factor setting. Both widen what a sign-in at the provider can do,
+// so every patch requires a server:superadmin caller.
 func (s *Server) handlePatchOIDCProvider(w http.ResponseWriter, r *http.Request) {
 	caller, _ := principalFrom(r.Context())
 	if !requireSuperAdmin(w, r, caller) {
@@ -200,12 +211,55 @@ func (s *Server) handlePatchOIDCProvider(w http.ResponseWriter, r *http.Request)
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
-	if req.AutoProvision == nil && req.AutoProvisionDomain == nil {
+	patchAuto := req.AutoProvision != nil || req.AutoProvisionDomain != nil
+	patchSecond := req.SecondFactor != nil || req.SecondFactorAMR != nil
+	if !patchAuto && !patchSecond {
 		writeProblem(w, r, http.StatusNotImplemented, "oidc/update_not_implemented",
-			"only auto_provision / auto_provision_domain can be patched today; provider rotation requires Metadata.UpdateOIDCProvider (Phase 3 schema extension) -- use 'remove' + 're-add' as a workaround if cascade-loss of links is acceptable",
+			"only auto_provision / auto_provision_domain / second_factor / second_factor_amr can be patched today; provider rotation requires Metadata.UpdateOIDCProvider (Phase 3 schema extension) -- use 'remove' + 're-add' as a workaround if cascade-loss of links is acceptable",
 			"")
 		return
 	}
+	secondFactor, amr := existing.SecondFactor, existing.SecondFactorAMR
+	if req.SecondFactor != nil {
+		secondFactor = *req.SecondFactor
+	}
+	if req.SecondFactorAMR != nil {
+		amr = *req.SecondFactorAMR
+	}
+	// Validate before anything is written, so a refused request changes
+	// nothing.
+	amr, err = directoryoidc.NormalizeSecondFactorAMR(amr)
+	if err != nil {
+		s.writeOIDCError(w, r, err)
+		return
+	}
+	if patchAuto && !s.patchAutoProvision(w, r, caller, existing, req) {
+		return
+	}
+	if patchSecond {
+		if _, err := s.rp.SetSecondFactor(r.Context(), directoryoidc.ProviderID(id), secondFactor, amr); err != nil {
+			s.writeOIDCError(w, r, err)
+			return
+		}
+		s.appendAudit(r.Context(), "oidc.provider.set_second_factor",
+			fmt.Sprintf("oidc_provider:%s", id),
+			store.OutcomeSuccess, "", map[string]string{
+				"second_factor":     strconv.FormatBool(secondFactor),
+				"second_factor_amr": strings.Join(amr, ","),
+			})
+	}
+	got, err := s.store.Meta().GetOIDCProvider(r.Context(), id)
+	if err != nil {
+		s.writeStoreError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toOIDCProviderDTO(got))
+}
+
+// patchAutoProvision applies the auto-provisioning part of a provider
+// patch. It returns false after writing the error response.
+func (s *Server) patchAutoProvision(w http.ResponseWriter, r *http.Request, caller store.Principal, existing store.OIDCProvider, req patchOIDCProviderRequest) bool {
+	id := existing.Name
 	enabled := existing.AutoProvision
 	if req.AutoProvision != nil {
 		enabled = *req.AutoProvision
@@ -216,22 +270,17 @@ func (s *Server) handlePatchOIDCProvider(w http.ResponseWriter, r *http.Request)
 	}
 	if enabled {
 		if !requireSuperAdmin(w, r, caller) {
-			return
+			return false
 		}
 		if domain == "" {
 			writeProblem(w, r, http.StatusBadRequest, "validation_failed",
 				"auto_provision_domain is required when auto_provision is true", "")
-			return
+			return false
 		}
 	}
 	if err := s.rp.SetAutoProvision(r.Context(), directoryoidc.ProviderID(id), enabled, domain); err != nil {
 		s.writeOIDCError(w, r, err)
-		return
-	}
-	got, err := s.store.Meta().GetOIDCProvider(r.Context(), id)
-	if err != nil {
-		s.writeStoreError(w, r, err)
-		return
+		return false
 	}
 	s.appendAudit(r.Context(), "oidc.provider.set_auto_provision",
 		fmt.Sprintf("oidc_provider:%s", id),
@@ -239,7 +288,7 @@ func (s *Server) handlePatchOIDCProvider(w http.ResponseWriter, r *http.Request)
 			"auto_provision":        fmt.Sprintf("%v", enabled),
 			"auto_provision_domain": domain,
 		})
-	writeJSON(w, http.StatusOK, toOIDCProviderDTO(got))
+	return true
 }
 
 func (s *Server) handleListOIDCLinks(w http.ResponseWriter, r *http.Request) {
@@ -288,6 +337,12 @@ func (s *Server) handleBeginOIDCLink(w http.ResponseWriter, r *http.Request) {
 	if !s.requireNotSubPrincipal(w, r, pid) {
 		return
 	}
+	// A link is a further way to sign in and, at a provider that counts as
+	// a second factor, to step up, so an account that has a second factor
+	// adds one only while elevated (REQ-AUTH-78).
+	if !s.requireSelfServiceElevation(w, r, caller) {
+		return
+	}
 	var req beginOIDCLinkRequest
 	if !decodeJSONBody(w, r, &req) {
 		return
@@ -308,8 +363,8 @@ func (s *Server) handleBeginOIDCLink(w http.ResponseWriter, r *http.Request) {
 
 // handleUnlinkOIDC removes a link. The principal may remove its own; an
 // admin may too (support case: a lost or compromised provider account).
-// Removing a link only narrows how the principal can sign in, so it needs
-// no further gate, and every removal is audited.
+// A link can be the account's second factor, so removing one's own needs
+// the self-service step-up (REQ-AUTH-78). Every removal is audited.
 func (s *Server) handleUnlinkOIDC(w http.ResponseWriter, r *http.Request) {
 	pid, ok := parsePID(w, r)
 	if !ok {
@@ -317,6 +372,9 @@ func (s *Server) handleUnlinkOIDC(w http.ResponseWriter, r *http.Request) {
 	}
 	caller, _ := principalFrom(r.Context())
 	if !requireSelfOrAdmin(w, r, caller, pid) {
+		return
+	}
+	if caller.ID == pid && !s.requireSelfServiceElevation(w, r, caller) {
 		return
 	}
 	providerID := r.PathValue("provider_id")
@@ -342,6 +400,8 @@ func (s *Server) writeOIDCError(w http.ResponseWriter, r *http.Request, err erro
 		writeProblem(w, r, http.StatusNotFound, "not_found", err.Error(), "")
 	case errors.Is(err, directoryoidc.ErrAutoProvisionRefused):
 		writeProblem(w, r, http.StatusForbidden, "auto_provision_refused", err.Error(), "")
+	case errors.Is(err, directoryoidc.ErrInvalidAMR):
+		writeProblem(w, r, http.StatusBadRequest, "validation_failed", err.Error(), "")
 	case errors.Is(err, directoryoidc.ErrConflict):
 		writeProblem(w, r, http.StatusConflict, "conflict", err.Error(), "")
 	case errors.Is(err, directoryoidc.ErrInvalidState):

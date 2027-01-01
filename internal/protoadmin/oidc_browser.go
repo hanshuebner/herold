@@ -14,7 +14,8 @@ package protoadmin
 // Both flows use one redirect_uri, <public origin>/api/v1/oidc/callback,
 // derived from s.ownOrigin (the operator-configured public base URL), so
 // the operator registers exactly one URL per deployment at the provider.
-// The callback tells the flows apart by the pending state's kind.
+// The callback tells the flows apart by the pending state's kind. A step-up
+// of an existing session shares the redirect_uri (step_up_oidc.go).
 //
 // Every flow start sets a short-lived cookie carrying the OIDC state, and
 // the callback only proceeds when the cookie matches the state in the
@@ -202,6 +203,10 @@ func (s *Server) handleOIDCBrowserCallback(w http.ResponseWriter, r *http.Reques
 	q := r.URL.Query()
 	state := q.Get("state")
 	code := q.Get("code")
+	if directoryoidc.IsStepUpState(state) {
+		s.serveStepUpPage(w, r)
+		return
+	}
 	kind := s.rp.PeekPendingFlow(state)
 
 	// returnFragment is read once the flow cookie has matched, so only
@@ -259,7 +264,7 @@ func (s *Server) handleOIDCBrowserCallback(w http.ResponseWriter, r *http.Reques
 			store.OutcomeSuccess, "", map[string]string{"remote": remoteHost(r.RemoteAddr)})
 		linkResult("linked")
 	case directoryoidc.FlowKindSignIn:
-		pid, err := s.rp.CompleteSignIn(r.Context(), state, code)
+		res, err := s.rp.CompleteSignInResult(r.Context(), state, code)
 		if err != nil {
 			s.auditAuthFailure(r, "auth.login", "", 0, "oidc: "+humanOIDCError(err))
 			switch {
@@ -272,6 +277,7 @@ func (s *Server) handleOIDCBrowserCallback(w http.ResponseWriter, r *http.Reques
 			}
 			return
 		}
+		pid := res.PrincipalID
 		p, err := s.store.Meta().GetPrincipalByID(r.Context(), pid)
 		if err != nil {
 			s.loggerFrom(r.Context()).Error("protoadmin.oidc.signin_principal_lookup_failed",
@@ -284,7 +290,11 @@ func (s *Server) handleOIDCBrowserCallback(w http.ResponseWriter, r *http.Reques
 			signInFail("not_linked")
 			return
 		}
-		s.startSession(r.Context(), w, r, p, false)
+		_, _, elevationExpiresAt := s.startSession(r.Context(), w, r, p, res.SecondFactor)
+		if elevationExpiresAt != nil {
+			s.auditStepUp(r, p, string(res.ProviderID), store.OutcomeSuccess, "",
+				map[string]string{"at": "sign-in", "expires_at": *elevationExpiresAt})
+		}
 		auditCtx := context.WithValue(r.Context(), ctxKeyPrincipal, p)
 		s.loggerFrom(r.Context()).InfoContext(r.Context(), "protoadmin.auth.login_success",
 			"activity", observe.ActivityAudit,

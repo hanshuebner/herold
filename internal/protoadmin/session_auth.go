@@ -143,6 +143,8 @@ type whoamiResponse struct {
 	// active elevation exists. The admin SPA uses this to show whether
 	// TOTP step-up is currently active and when it expires.
 	ElevationExpiresAt *string `json:"elevation_expires_at"`
+	// StepUpMethods tells a dialog how the caller can confirm.
+	StepUpMethods stepUpMethodsDTO `json:"step_up_methods"`
 	// Clientlog carries the per-session clientlog descriptor. Present
 	// on every authenticated response so the admin SPA can observe
 	// livetail_until and telemetry_enabled without a separate round-trip
@@ -321,7 +323,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 // startSession issues an end-user session for p: it writes the session
 // and CSRF cookies, persists the session row, and, when elevated is true
-// (the caller verified a TOTP code), records an initial admin elevation.
+// (the caller verified a second factor: a TOTP code, or a sign-in at a
+// provider that counts as one), records an initial admin elevation.
 // Shared by the password+TOTP login (handleLogin) and the external-OIDC
 // browser sign-in (handleOIDCBrowserCallback) so both credential kinds
 // produce an identical session. Returns the session, its scopes, and the
@@ -380,29 +383,17 @@ func (s *Server) startSession(ctx context.Context, w http.ResponseWriter, r *htt
 			"err", err)
 	}
 
-	// A TOTP-gated login creates an initial elevation record so the fresh
-	// session starts elevated (REQ-AUTH-74(a)) -- the principal just
-	// proved possession of both factors, so a second immediate step-up
-	// prompt for the same window would be redundant. Depends on the
+	// A sign-in with a second factor creates an initial elevation record so
+	// the fresh session starts elevated (REQ-AUTH-74(a)). It depends on the
 	// session row above via the elevations table's session_id FK, so it
-	// must run after UpsertSession succeeds. Non-enrolled logins never
-	// reach here with elevated=true, so elevationExpiresAt stays nil.
+	// must run after UpsertSession succeeds.
 	var elevationExpiresAt *string
 	if elevated {
-		now := s.clk.Now()
-		idleTTL, absoluteTTL := s.elevationTTLs()
-		expiresAt := now.Add(idleTTL)
-		elev := store.ElevationRow{
-			SessionID:        sess.CSRFToken,
-			PrincipalID:      p.ID,
-			ElevatedAt:       now,
-			IdleDeadline:     expiresAt,
-			AbsoluteDeadline: now.Add(absoluteTTL),
-		}
-		if err := s.store.Meta().UpsertElevation(ctx, elev); err != nil {
+		elev, err := s.grantSessionElevation(ctx, sess.CSRFToken, p.ID)
+		if err != nil {
 			// Non-fatal: log at warn and continue. The session is valid;
-			// the principal falls back to an explicit POST /auth/step-up
-			// for admin-gated endpoints, matching the non-elevated path.
+			// the principal falls back to an explicit step-up for
+			// admin-gated endpoints, matching the non-elevated path.
 			s.loggerFrom(ctx).Warn("protoadmin.login.elevation_upsert_failed",
 				"activity", observe.ActivityInternal,
 				"principal_id", uint64(p.ID),
@@ -444,6 +435,8 @@ type authMeResponse struct {
 	// elevation record (REQ-AUTH-74, issue #79). Null/omitted when no
 	// active elevation exists.
 	ElevationExpiresAt *string `json:"elevation_expires_at"`
+	// StepUpMethods tells a dialog how the caller can confirm.
+	StepUpMethods stepUpMethodsDTO `json:"step_up_methods"`
 }
 
 // handleAuthMe handles GET /api/v1/auth/me.
@@ -487,6 +480,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		SessionExpiresAt:    sessionExpiresAt,
 		SessionIdleDeadline: s.sessionIdleDeadlineStr(),
 		ElevationExpiresAt:  s.activeElevationExpiry(r),
+		StepUpMethods:       s.stepUpMethods(r, p),
 	})
 }
 
@@ -522,6 +516,7 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 		Scopes:              scopes,
 		SessionIdleDeadline: s.sessionIdleDeadlineStr(),
 		ElevationExpiresAt:  s.activeElevationExpiry(r),
+		StepUpMethods:       s.stepUpMethods(r, p),
 		Clientlog:           s.buildClientlogMeta(r),
 	})
 }
@@ -604,6 +599,7 @@ func (s *Server) handleStepUp(w http.ResponseWriter, r *http.Request) {
 			"detail":          "TOTP must be enrolled before step-up elevation can be granted.",
 			"enroll_required": true,
 			"enroll_url":      "/api/v1/principals/" + strconv.FormatUint(uint64(p.ID), 10) + "/totp/enroll",
+			"step_up_methods": s.stepUpMethods(r, p),
 		})
 		return
 	}
@@ -641,7 +637,7 @@ func (s *Server) handleStepUp(w http.ResponseWriter, r *http.Request) {
 				"principal_id", uint64(p.ID))
 			s.appendAudit(ctx, "auth.step_up", "principal:"+p.CanonicalEmail,
 				store.OutcomeFailure, "totp rate-limited",
-				map[string]string{"remote": remoteHost(r.RemoteAddr)})
+				map[string]string{"remote": remoteHost(r.RemoteAddr), "method": "totp"})
 			writeProblem(w, r, http.StatusTooManyRequests,
 				"rate_limited", "too many TOTP attempts; please wait", "")
 			return
@@ -651,7 +647,7 @@ func (s *Server) handleStepUp(w http.ResponseWriter, r *http.Request) {
 			"principal_id", uint64(p.ID))
 		s.appendAudit(ctx, "auth.step_up", "principal:"+p.CanonicalEmail,
 			store.OutcomeFailure, "totp code invalid",
-			map[string]string{"remote": remoteHost(r.RemoteAddr)})
+			map[string]string{"remote": remoteHost(r.RemoteAddr), "method": "totp"})
 		writeProblem(w, r, http.StatusUnauthorized,
 			"unauthorized", "TOTP code is invalid or expired", "")
 		return
@@ -707,6 +703,7 @@ func (s *Server) handleStepUp(w http.ResponseWriter, r *http.Request) {
 		store.OutcomeSuccess, "",
 		map[string]string{
 			"remote":     remoteHost(r.RemoteAddr),
+			"method":     "totp",
 			"expires_at": effective,
 		})
 

@@ -27,6 +27,14 @@ func (s *Server) handleTOTPEnroll(w http.ResponseWriter, r *http.Request) {
 	if !s.requireNotSubPrincipal(w, r, pid) {
 		return
 	}
+	// An account whose second factor is a provider link adds TOTP only
+	// while elevated: enrolling it creates a further way to step up
+	// (REQ-AUTH-78).
+	if caller.ID == pid && !caller.Flags.Has(store.PrincipalFlagTOTPEnabled) {
+		if !s.requireSelfServiceElevation(w, r, caller) {
+			return
+		}
+	}
 	secret, uri, err := s.dir.EnrollTOTP(r.Context(), pid)
 	if err != nil {
 		s.writeDirectoryError(w, r, err)
@@ -47,6 +55,11 @@ func (s *Server) handleTOTPConfirm(w http.ResponseWriter, r *http.Request) {
 	caller, _ := principalFrom(r.Context())
 	if !requireSelfOrAdmin(w, r, caller, pid) {
 		return
+	}
+	if caller.ID == pid && !caller.Flags.Has(store.PrincipalFlagTOTPEnabled) {
+		if !s.requireSelfServiceElevation(w, r, caller) {
+			return
+		}
 	}
 	var req totpConfirmRequest
 	if !decodeJSONBody(w, r, &req) {

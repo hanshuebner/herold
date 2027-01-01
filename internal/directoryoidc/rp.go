@@ -163,10 +163,9 @@ type pendingAuth struct {
 	// principalID is 0 for sign-in flows; non-zero for link and step-up
 	// flows.
 	principalID PrincipalID
-	// sessionID, popup and returnPath belong to step-up flows: the session
-	// that asked, and how the callback page hands control back to it.
+	// sessionID and returnPath belong to step-up flows: the session that
+	// asked, and where the callback page navigates back to.
 	sessionID  string
-	popup      bool
 	returnPath string
 	nonce      string
 	createdAt  time.Time
