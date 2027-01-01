@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   /**
    * Chip-based recipient input field (REQ-MAIL-11a..d).
    *
@@ -139,7 +139,8 @@
   // while still giving programmatic focus on mount.
   $effect(() => {
     if (autofocus && inputEl) {
-      requestAnimationFrame(() => inputEl?.focus());
+      const el = inputEl;
+      untrack(() => el.focus());
     }
   });
 

@@ -454,6 +454,7 @@
     class="inline-composer"
     bind:this={containerEl}
     data-testid="inline-composer"
+    data-keyboard-local
     ondragenter={onContainerDragEnter}
     ondragover={onContainerDragOver}
     ondragleave={onContainerDragLeave}

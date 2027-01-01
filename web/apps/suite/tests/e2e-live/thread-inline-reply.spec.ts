@@ -6,6 +6,10 @@
  * Archive archives the thread replied to. Reply in a second thread keeps the
  * first draft in the minimized tray.
  *
+ * Keys typed behind a composer (re #638): the letters typed right after Reply
+ * reach the editor, and the floating composer keeps the thread's single-key
+ * shortcuts from running.
+ *
  * Requires a live herold instance (scripts/dev-instance.sh):
  *   SUITE_URL, SMTP_ADDR
  *
@@ -66,7 +70,13 @@ async function sendSmtp(addr: string, subject: string): Promise<void> {
   });
 }
 
-type Row = { id: string; threadId: string; subject: string; mailboxIds: Record<string, true> };
+type Row = {
+  id: string;
+  threadId: string;
+  subject: string;
+  mailboxIds: Record<string, true>;
+  keywords: Record<string, true>;
+};
 
 async function emails(page: Page, request: APIRequestContext): Promise<Row[]> {
   const { cookieHeader, mailAccountId, apiUrl } = await jmapSession(page, request);
@@ -77,7 +87,7 @@ async function emails(page: Page, request: APIRequestContext): Promise<Row[]> {
       {
         accountId: mailAccountId,
         '#ids': { resultOf: 'q', name: 'Email/query', path: '/ids' },
-        properties: ['id', 'threadId', 'subject', 'mailboxIds'],
+        properties: ['id', 'threadId', 'subject', 'mailboxIds', 'keywords'],
       },
       'g',
     ],
@@ -241,5 +251,179 @@ test.describe('inline reply and its thread (issue #618)', () => {
     await replyBar(page).getByRole('button', { name: 'Reply', exact: true }).click();
     await expect(editor(page)).toContainText(`Body of ${older.subject}.`);
     await expect(page.getByRole('button', { name: 'Restore compose' })).toHaveCount(0);
+  });
+});
+
+/** Mailboxes and keywords of every message, in a stable order. */
+async function messageState(page: Page, request: APIRequestContext) {
+  const rows = await emails(page, request);
+  return rows
+    .map((r) => ({
+      id: r.id,
+      mailboxes: Object.keys(r.mailboxIds).sort(),
+      keywords: Object.keys(r.keywords).sort(),
+    }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/** Wait until the open thread has been marked read. */
+async function waitSeen(page: Page, request: APIRequestContext, row: Row): Promise<void> {
+  await expect
+    .poll(async () => (await emails(page, request)).find((r) => r.id === row.id)!.keywords.$seen)
+    .toBe(true);
+}
+
+/** Hold back animation frames until `releaseFrames` runs. */
+async function holdFrames(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const real = window.requestAnimationFrame.bind(window);
+    const held: FrameRequestCallback[] = [];
+    window.requestAnimationFrame = (cb) => held.push(cb);
+    (window as unknown as { releaseFrames: () => void }).releaseFrames = () => {
+      window.requestAnimationFrame = real;
+      held.forEach(real);
+    };
+  });
+}
+
+const releaseFrames = (page: Page) =>
+  page.evaluate(() => (window as unknown as { releaseFrames: () => void }).releaseFrames());
+
+// Every single-key shortcut of the thread view, and the global ones that open
+// something.
+const THREAD_KEYS = ['r', 'R', 'f', 'u', 'v', 'l', 'I', 'U', '!', 'h', 'm', 'c', '?'];
+
+test.describe('keys typed behind a composer (issue #638)', () => {
+  test.skip(!SMTP_ADDR, 'SMTP_ADDR not set -- run against scripts/dev-instance.sh');
+
+  for (const frames of ['running', 'held'] as const) {
+    test(`typing right after an inline Reply, animation frames ${frames}`, async ({
+      page,
+      request,
+    }) => {
+      const { newer } = await seed(page, request);
+      await openThread(page, newer);
+      await waitSeen(page, request, newer);
+      const before = await messageState(page, request);
+
+      if (frames === 'held') await holdFrames(page);
+      await replyBar(page).getByRole('button', { name: 'Reply', exact: true }).click();
+      await page.keyboard.type('reply to newer');
+
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      await expect(editor(page)).toContainText('reply to newer');
+      if (frames === 'held') await releaseFrames(page);
+      expect(await messageState(page, request)).toEqual(before);
+
+      // With the focus gone from the composer the thread has its shortcuts.
+      await editor(page).evaluate((el: HTMLElement) => el.blur());
+      await page.keyboard.press('l');
+      await expect(page.getByRole('dialog')).toHaveCount(1);
+    });
+  }
+
+  test('Reply by keyboard puts the first keys into an otherwise untouched body', async ({
+    page,
+    request,
+  }) => {
+    const { newer } = await seed(page, request);
+    await openThread(page, newer);
+    await waitSeen(page, request, newer);
+
+    // Enter on the inline Reply button.
+    await replyBar(page).getByRole('button', { name: 'Reply', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('abc');
+    await expect(editor(page).locator('p').first()).toHaveText('abc');
+
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Discard', exact: true }).last().click();
+    await expect(composer(page)).toHaveCount(0);
+
+    // The 'r' shortcut, which opens the floating composer.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.keyboard.press('r');
+    await page.keyboard.type('xyz');
+    await expect(page.locator('.modal .ProseMirror p').first()).toHaveText('xyz');
+  });
+
+  test('typing right after an inline Forward lands in the recipient field', async ({
+    page,
+    request,
+  }) => {
+    const { newer } = await seed(page, request);
+    await openThread(page, newer);
+    await waitSeen(page, request, newer);
+    const before = await messageState(page, request);
+
+    await holdFrames(page);
+    await replyBar(page).getByRole('button', { name: 'Forward', exact: true }).click();
+    await page.keyboard.type('lv');
+    await releaseFrames(page);
+
+    await expect(toInput(page)).toHaveValue('lv');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(await messageState(page, request)).toEqual(before);
+  });
+
+  test('an inline composer button keeps the thread shortcuts off', async ({ page, request }) => {
+    const { newer } = await seed(page, request);
+    await openThread(page, newer);
+    await waitSeen(page, request, newer);
+    const before = await messageState(page, request);
+    await startReply(page, 'draft');
+
+    await composer(page).getByRole('button', { name: /pop out/i }).focus();
+    for (const key of THREAD_KEYS) await page.keyboard.press(key);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(composer(page)).toBeVisible();
+    expect(await messageState(page, request)).toEqual(before);
+  });
+
+  test('the floating composer keeps the thread behind it untouched', async ({ page, request }) => {
+    const { older, newer } = await seed(page, request);
+    await openThread(page, newer);
+    await startReply(page, 'first draft');
+    await openThread(page, older);
+    await waitSeen(page, request, older);
+    await waitSeen(page, request, newer);
+    const before = await messageState(page, request);
+    const url = page.url();
+
+    // Typed before the editor has the focus: the frame that would focus
+    // anything is still pending.
+    await holdFrames(page);
+    await replyBar(page).getByRole('button', { name: 'Reply', exact: true }).click();
+    await page.keyboard.type('reply to older');
+    await releaseFrames(page);
+
+    const composers = page.getByRole('dialog');
+    const floating = page.locator('.modal .ProseMirror');
+    await expect(floating).toContainText('reply to older');
+    await expect(composers).toHaveCount(1);
+
+    const untouched = async () => {
+      await expect(composers).toHaveCount(1);
+      await expect(floating).toContainText('reply to older');
+      expect(page.url()).toBe(url);
+      expect(await messageState(page, request)).toEqual(before);
+    };
+
+    // Focus on nothing.
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    for (const key of THREAD_KEYS) await page.keyboard.press(key);
+    await untouched();
+    // Focus on a button of the composer.
+    await page.getByRole('button', { name: /minimi[sz]e/i }).first().focus();
+    for (const key of THREAD_KEYS) await page.keyboard.press(key);
+    await untouched();
+
+    if (SCREENSHOT_DIR) await page.screenshot({ path: `${SCREENSHOT_DIR}/638-floating.png` });
+
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Keep editing' }).click();
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.keyboard.press('Control+Enter');
+    await expect(composers).toHaveCount(0);
   });
 });

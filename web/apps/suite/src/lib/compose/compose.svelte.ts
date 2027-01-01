@@ -24,6 +24,7 @@
 import { jmap, strict } from '../jmap/client';
 import { Capability, type Invocation } from '../jmap/types';
 import { mail } from '../mail/store.svelte';
+import { keyboard } from '../keyboard/engine.svelte';
 import { subAccounts } from '../mail/sub-accounts.svelte';
 import { settings } from '../settings/settings.svelte';
 import { toast } from '../toast/toast.svelte';
@@ -546,10 +547,15 @@ class ComposeStore {
     // to the user's own address. App.svelte primes them on auth-ready
     // already; this guard catches the degenerate timing.
     if (mail.identities.size === 0) {
+      // The composer is not there yet to receive the keys typed meanwhile:
+      // keep them from the thread's shortcuts.
+      const release = keyboard.pushLayer([], { modal: true });
       try {
         await mail.loadIdentities();
       } catch (err) {
         console.warn('openReply: identity load failed', err);
+      } finally {
+        release();
       }
     }
     const selfEmails = buildSelfEmailSet(mail.identities.values());

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import 'prosemirror-view/style/prosemirror.css';
   import {
     computeActive,
@@ -73,8 +74,11 @@
     currentView = view;
     onView?.(view);
     onActiveChange?.(EMPTY_ACTIVE);
+    // Focus within the task that mounts the editor, so the next key typed
+    // lands in it. untrack() keeps what the focus handlers read out of this
+    // effect's dependencies.
     if (autofocus) {
-      requestAnimationFrame(() => view.focus());
+      untrack(() => view.focus());
     }
     return () => {
       currentView = null;

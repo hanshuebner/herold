@@ -191,3 +191,70 @@ describe('keyboard engine', () => {
     textarea.remove();
   });
 });
+
+describe('modal layer (re #638)', () => {
+  it('keeps every layer below, and every layer pushed later, still', () => {
+    const below = vi.fn();
+    const global = vi.fn();
+    const later = vi.fn();
+    const escape = vi.fn();
+    const popGlobal = keyboard.registerGlobal({ key: 'g i', action: global });
+    const popBelow = keyboard.pushLayer([{ key: 'l', action: below }]);
+    const popModal = keyboard.pushLayer([{ key: 'Escape', action: escape }], {
+      modal: true,
+    });
+    const popLater = keyboard.pushLayer([{ key: 'v', action: later }]);
+
+    const ev = press({ key: 'l' });
+    press({ key: 'v' });
+    press({ key: 'g' });
+    press({ key: 'i' });
+    press({ key: 'Escape' });
+
+    expect(below).not.toHaveBeenCalled();
+    expect(later).not.toHaveBeenCalled();
+    expect(global).not.toHaveBeenCalled();
+    expect(escape).toHaveBeenCalledOnce();
+    // The browser keeps its default for the key, e.g. Space on a button.
+    expect(ev.defaultPrevented).toBe(false);
+
+    popModal();
+    press({ key: 'l' });
+    expect(below).toHaveBeenCalledOnce();
+
+    popLater();
+    popBelow();
+    popGlobal();
+  });
+});
+
+describe('data-keyboard-local (re #638)', () => {
+  it('skips single keys on an element inside it; Escape and Mod+Enter pass', () => {
+    const box = document.createElement('div');
+    box.setAttribute('data-keyboard-local', '');
+    const button = document.createElement('button');
+    box.appendChild(button);
+    document.body.appendChild(box);
+    const single = vi.fn();
+    const escape = vi.fn();
+    const send = vi.fn();
+    const pop = keyboard.pushLayer([
+      { key: 'l', action: single },
+      { key: 'Escape', action: escape },
+      { key: 'Mod+Enter', action: send },
+    ]);
+
+    press({ key: 'l', target: button });
+    press({ key: 'Escape', target: button });
+    press({ key: 'Enter', ctrl: true, target: button });
+    expect(single).not.toHaveBeenCalled();
+    expect(escape).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledOnce();
+
+    press({ key: 'l', target: document.body });
+    expect(single).toHaveBeenCalledOnce();
+
+    pop();
+    box.remove();
+  });
+});

@@ -93,4 +93,28 @@ describe('compose.openReply with a draft', () => {
     expect(compose.hasContent).toBe(false);
     expect(compose.cc).toBe('');
   });
+
+  it('keeps the thread shortcuts off while identities load (re #638)', async () => {
+    const { compose } = await import('./compose.svelte');
+    const { keyboard } = await import('../keyboard/engine.svelte');
+    const { mail } = await import('../mail/store.svelte');
+    keyboard.init();
+    const action = vi.fn();
+    const pop = keyboard.pushLayer([{ key: 'l', action }]);
+    const press = () =>
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true }));
+    let loaded!: () => void;
+    vi.mocked(mail.loadIdentities).mockReturnValueOnce(
+      new Promise<void>((resolve) => (loaded = resolve)),
+    );
+
+    const opening = compose.openReply(makeParent());
+    press();
+    expect(action).not.toHaveBeenCalled();
+    loaded();
+    await opening;
+    press();
+    expect(action).toHaveBeenCalledOnce();
+    pop();
+  });
 });

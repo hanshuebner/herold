@@ -10,8 +10,12 @@
  * Two-key sequences with `g` prefix (REQ-KEY-03): a 1000ms timeout buffer.
  *
  * Focus carve-outs (REQ-KEY-02): when the active element is an
- * <input>/<textarea>/contenteditable, single-key shortcuts don't fire.
+ * <input>/<textarea>/contenteditable, or sits inside an element marked
+ * `data-keyboard-local`, single-key shortcuts don't fire.
  * Always-pass-through: Escape; Mod+Enter (the compose-send chord).
+ *
+ * A modal layer (the floating composer) is the only layer consulted while
+ * it is pushed, so the views behind it keep still wherever the focus is.
  */
 
 export type KeyboardAction = (event: KeyboardEvent) => void;
@@ -30,9 +34,19 @@ export interface Binding {
   description?: string;
 }
 
+export interface LayerOptions {
+  /** Only this layer's bindings fire while it is pushed. */
+  modal?: boolean;
+}
+
+interface Layer {
+  bindings: Map<string, Binding>;
+  modal: boolean;
+}
+
 class Engine {
   /** Stack of layers; index 0 is the global layer. */
-  #layers: Map<string, Binding>[] = [new Map()];
+  #layers: Layer[] = [{ bindings: new Map(), modal: false }];
   #gPrefixActive = false;
   #gPrefixTimer: ReturnType<typeof setTimeout> | null = null;
   #attached = false;
@@ -46,7 +60,7 @@ class Engine {
 
   /** Add to the global (bottom) layer. Returns an unregister function. */
   registerGlobal(binding: Binding): () => void {
-    const global = this.#layers[0]!;
+    const global = this.#layers[0]!.bindings;
     global.set(binding.key, binding);
     return () => {
       const cur = global.get(binding.key);
@@ -59,9 +73,9 @@ class Engine {
    * function. Inside Svelte 5, call this from `$effect` and return the
    * pop function as the cleanup.
    */
-  pushLayer(bindings: Binding[]): () => void {
-    const layer = new Map<string, Binding>();
-    for (const b of bindings) layer.set(b.key, b);
+  pushLayer(bindings: Binding[], options: LayerOptions = {}): () => void {
+    const layer: Layer = { bindings: new Map(), modal: options.modal ?? false };
+    for (const b of bindings) layer.bindings.set(b.key, b);
     this.#layers.push(layer);
     return () => {
       const idx = this.#layers.indexOf(layer);
@@ -73,7 +87,7 @@ class Engine {
   *activeBindings(): IterableIterator<Binding> {
     const seen = new Set<string>();
     for (let i = this.#layers.length - 1; i >= 0; i--) {
-      for (const [key, binding] of this.#layers[i]!) {
+      for (const [key, binding] of this.#layers[i]!.bindings) {
         if (seen.has(key)) continue;
         seen.add(key);
         yield binding;
@@ -119,7 +133,8 @@ class Engine {
     const tag = target.tagName;
     const isField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
     const isEditable = target.isContentEditable;
-    if (!isField && !isEditable) return false;
+    const isLocal = target.closest('[data-keyboard-local]') !== null;
+    if (!isField && !isEditable && !isLocal) return false;
     // Carve-outs always pass through.
     if (e.key === 'Escape') return false;
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) return false;
@@ -145,8 +160,10 @@ class Engine {
   }
 
   #resolve(key: string): Binding | undefined {
+    const modal = this.#layers.filter((l) => l.modal).pop();
+    if (modal) return modal.bindings.get(key);
     for (let i = this.#layers.length - 1; i >= 0; i--) {
-      const b = this.#layers[i]!.get(key);
+      const b = this.#layers[i]!.bindings.get(key);
       if (b) return b;
     }
     return undefined;

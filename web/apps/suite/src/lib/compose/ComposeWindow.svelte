@@ -55,7 +55,7 @@
         description: 'Close compose',
         action: () => closeWithConfirm(),
       },
-    ]);
+    ], { modal: true });
     return pop;
   });
 
