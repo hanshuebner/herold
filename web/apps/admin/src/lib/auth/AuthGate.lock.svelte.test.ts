@@ -129,4 +129,21 @@ describe('elevation lock', () => {
     expect(auth.status).toBe('step_up_pending');
     expect(auth.locked).toBe(true);
   });
+
+  it('counts keys and clicks as use, not the pointer or the wheel', async () => {
+    // Later than any activity the other tests reported.
+    vi.setSystemTime(new Date('2031-01-01T00:00:00Z'));
+    deadline = Date.now() + 600_000;
+    await enter();
+    await vi.advanceTimersByTimeAsync(100_000);
+    calls = [];
+    for (const type of ['wheel', 'pointermove', 'mousemove', 'scroll']) {
+      document.dispatchEvent(new Event(type, { bubbles: true }));
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toEqual([]);
+    document.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls[0]).toBe('/api/v1/server/status');
+  });
 });

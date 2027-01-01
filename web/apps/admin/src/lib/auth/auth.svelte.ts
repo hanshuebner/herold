@@ -694,7 +694,7 @@ if (typeof document !== 'undefined') {
       void auth.checkAccount();
     }
   });
-  for (const type of ['keydown', 'pointerdown', 'input', 'wheel']) {
+  for (const type of ['keydown', 'click']) {
     document.addEventListener(type, () => auth.noteActivity(), { capture: true, passive: true });
   }
 }
