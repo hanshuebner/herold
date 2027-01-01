@@ -14,7 +14,7 @@ func (m *metadata) GainRights(ctx context.Context, g store.RightsGain) error {
 	defer m.s.epochs.BumpSessions()
 	now := m.s.clock.Now().UTC()
 	pid := g.Principal.ID
-	return m.runTx(ctx, func(tx pgx.Tx) error {
+	err := m.runTx(ctx, func(tx pgx.Tx) error {
 		// Conflicts with the share lock of issuerExists, so a key asked for
 		// meanwhile sees the outcome of this transaction.
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM principals WHERE id = $1 FOR UPDATE`, int64(pid)); err != nil {
@@ -62,6 +62,10 @@ func (m *metadata) GainRights(ctx context.Context, g store.RightsGain) error {
 		}
 		return nil
 	})
+	if err == nil {
+		m.s.signIns.End(pid)
+	}
+	return err
 }
 
 func (m *metadata) MarkOperatorAccess(ctx context.Context, pid store.PrincipalID) error {

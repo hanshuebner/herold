@@ -36,6 +36,11 @@ import (
 // or transient/perm error reply. The spill file is NOT closed here; the
 // envelope's resetEnvelope handles cleanup on every exit path.
 func (sess *session) finishMessage(spill *os.File) {
+	// The account's sign-ins may have ended while the body arrived.
+	if !sess.signIn.Valid(sess.ctx) {
+		sess.writeReply("454 4.7.0 your sign-in ended")
+		return
+	}
 	ctx := sess.ctx
 
 	// DKIM/ARC/SPF/DMARC verification: stream from the seekable spill file.

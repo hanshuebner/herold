@@ -15,6 +15,7 @@ import (
 	"github.com/hanshuebner/herold/internal/observe"
 	"github.com/hanshuebner/herold/internal/sasl"
 	"github.com/hanshuebner/herold/internal/sieve"
+	"github.com/hanshuebner/herold/internal/signin"
 	"github.com/hanshuebner/herold/internal/store"
 )
 
@@ -276,6 +277,7 @@ func (ses *session) handleAUTHENTICATE(ctx context.Context, c *Command) error {
 		}
 		initial = decoded
 	}
+	mark := signin.Mark(ses.s.store.Meta())
 	challenge, done, err := mech.Start(ctx, initial)
 	if err != nil {
 		ses.logger.Warn("AUTHENTICATE failed",
@@ -326,6 +328,8 @@ func (ses *session) handleAUTHENTICATE(ctx context.Context, c *Command) error {
 	}
 	ses.pid = pid
 	ses.state = stateAuthed
+	conn := ses.conn
+	ses.signIn = signin.New(ctx, ses.s.store.Meta(), ses.s.clk, pid, mark, func() { _ = conn.Close() })
 	// Enrich the session logger with the authenticated principal (REQ-OPS-83).
 	ses.logger = ses.logger.With("principal_id", slog.AnyValue(pid))
 	ses.logger.Info("AUTHENTICATE success",

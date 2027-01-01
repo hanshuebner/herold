@@ -465,6 +465,12 @@ An API key with the `admin` scope is created by an admin; a
 `bug-reports` key, which reads the reports of every account, by a
 super-admin.
 
+A new password, disabling an account and a gain in rights close the
+account's open IMAP, ManageSieve, SMTP submission and chat connections.
+After `herold principal reset-password` on a stopped or running server,
+which writes the database directly, a connection closes at its next
+command.
+
 A key manages its own account (profile, password, second factor, sign-in
 links, keys, sessions) when it has the `end-user` or `admin` scope, as
 the keys of the Android app do. A key without either serves its purpose

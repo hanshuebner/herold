@@ -128,6 +128,10 @@ type Store interface {
 // Methods return ErrNotFound / ErrConflict / ErrQuotaExceeded at the
 // sentinel's documented site; other errors are wrapped with fmt.Errorf.
 type Metadata interface {
+	// SignIns is where this store reports that an account's sign-ins ended:
+	// UpdatePrincipal with a new password, a disabled account or a gain in
+	// flags, GainRights and DeletePrincipal (re #642).
+	SignIns() *SignIns
 	// GetPrincipalByID returns the principal with the given ID.
 	// Returns ErrNotFound if no such principal exists.
 	GetPrincipalByID(ctx context.Context, id PrincipalID) (Principal, error)

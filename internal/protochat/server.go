@@ -20,6 +20,7 @@ import (
 	"github.com/hanshuebner/herold/internal/auth"
 	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/observe"
+	"github.com/hanshuebner/herold/internal/signin"
 	"github.com/hanshuebner/herold/internal/store"
 )
 
@@ -344,6 +345,10 @@ func (s *Server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var mark uint64
+	if s.store != nil {
+		mark = signin.Mark(s.store.Meta())
+	}
 	pid := store.PrincipalID(0)
 	if s.resolve != nil {
 		var ok bool
@@ -490,6 +495,12 @@ func (s *Server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	// connWG was incremented at publication time (under connsMu,
 	// alongside the s.conns insert) so Shutdown's drain snapshot and
 	// connWG count stay consistent; see the publication block above.
+	// The connection closes with the account's sign-ins (re #642).
+	if s.store != nil {
+		cc.signIn = signin.New(cc.ctx, s.store.Meta(), s.clk, pid, mark, cc.signedOut)
+		defer cc.signIn.Release()
+	}
+
 	cc.run()
 
 	s.unregisterChatConn(cc)
@@ -700,6 +711,8 @@ type chatConn struct {
 	writeQ    chan ServerFrame
 	closeOnce sync.Once
 	closeCh   chan struct{}
+	// signIn holds the account the connection was authenticated for.
+	signIn *signin.Hold
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -834,6 +847,12 @@ func (c *chatConn) shutdown(code closeCode, reason string) {
 	})
 }
 
+// signedOut closes the connection of an account whose sign-ins ended.
+func (c *chatConn) signedOut() {
+	c.shutdown(closePolicyViolation, "signed out")
+	_ = c.netConn.Close()
+}
+
 // writePump drains writeQ to the wire. Heartbeat ping is interleaved
 // here so a slow client (no pong) is detected without a third
 // goroutine.
@@ -870,6 +889,10 @@ func (c *chatConn) writePump() {
 			}
 		case <-pingTimer:
 			pingTimer = c.srv.clk.After(c.srv.pingInterval)
+			if !c.signIn.Valid(c.ctx) {
+				c.signedOut()
+				return
+			}
 			now := c.srv.clk.Now()
 			lastPongNs := c.lastPong.Load()
 			if lastPongNs > 0 {
@@ -980,6 +1003,10 @@ func (c *chatConn) readPump() {
 // handler. Errors from the handler turn into "error" frames sent
 // back to the client; the connection survives.
 func (c *chatConn) dispatchText(body []byte) {
+	if !c.signIn.Valid(c.ctx) {
+		c.signedOut()
+		return
+	}
 	// RFC 6455 §8.1: text-frame payload MUST be valid UTF-8. The
 	// server MUST close with code 1007 on receipt of invalid bytes.
 	if !utf8.Valid(body) {

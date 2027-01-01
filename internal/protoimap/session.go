@@ -19,6 +19,7 @@ import (
 	"github.com/hanshuebner/herold/internal/directory"
 	"github.com/hanshuebner/herold/internal/observe"
 	"github.com/hanshuebner/herold/internal/sasl"
+	"github.com/hanshuebner/herold/internal/signin"
 	"github.com/hanshuebner/herold/internal/store"
 	heroldtls "github.com/hanshuebner/herold/internal/tls"
 )
@@ -42,6 +43,8 @@ const (
 // session is one IMAP connection. All per-connection state lives here; the
 // server keeps a set of pointers for shutdown fan-out.
 type session struct {
+	// signIn holds the authenticated account; nil before authentication.
+	signIn         *signin.Hold
 	s              *Server
 	conn           net.Conn
 	br             *bufio.Reader
@@ -130,6 +133,7 @@ func newSession(s *Server, c net.Conn, tlsActive, allowPlainAuth bool) *session 
 func (ses *session) run(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	defer func() { ses.signIn.Release() }()
 
 	greet := "* OK [CAPABILITY " + ses.capabilityString() + "] " + ses.s.opts.ServerName + " IMAP ready"
 	if err := ses.resp.writeLine(greet); err != nil {
@@ -164,6 +168,10 @@ func (ses *session) run(ctx context.Context) {
 		}
 		if cmd.Tag == "" && cmd.Op == "" {
 			continue
+		}
+		if !ses.signIn.Valid(ctx) {
+			_ = ses.resp.writeLine("* BYE your sign-in ended")
+			return
 		}
 		ses.traceCommand(ctx, cmd)
 		ses.cmdCount++
@@ -487,6 +495,7 @@ func (ses *session) handleLOGIN(ctx context.Context, c *Command) error {
 		return ses.resp.taggedNO(c.Tag, "PRIVACYREQUIRED", "LOGIN refused without TLS")
 	}
 	ctx = directory.WithAuthSource(ctx, ses.remote)
+	mark := signin.Mark(ses.s.store.Meta())
 	pid, err := ses.s.dir.Authenticate(ctx, c.LoginUser, c.LoginPass)
 	if err != nil {
 		ses.logger.Warn("protoimap: LOGIN failed",
@@ -497,6 +506,7 @@ func (ses *session) handleLOGIN(ctx context.Context, c *Command) error {
 	}
 	ses.pid = pid
 	ses.state = stateAuthed
+	ses.holdSignIn(ctx, pid, mark)
 	ses.cachePrincipalFlags(ctx, pid)
 	// Narrow the session logger to include the authenticated principal so
 	// all subsequent records carry principal_id (STANDARDS §7, REQ-OPS-86).
@@ -507,6 +517,13 @@ func (ses *session) handleLOGIN(ctx context.Context, c *Command) error {
 		"username", c.LoginUser,
 	)
 	return ses.resp.taggedOK(c.Tag, "CAPABILITY "+ses.capabilityString(), "LOGIN completed")
+}
+
+// holdSignIn ties the session to the account's sign-ins: it closes when
+// they end, which also stops IDLE and NOTIFY pushes (re #642).
+func (ses *session) holdSignIn(ctx context.Context, pid store.PrincipalID, mark uint64) {
+	conn := ses.conn
+	ses.signIn = signin.New(ctx, ses.s.store.Meta(), ses.s.clk, pid, mark, func() { _ = conn.Close() })
 }
 
 // cachePrincipalFlags reads the authenticated principal's flag bitfield
@@ -559,6 +576,7 @@ func (ses *session) handleAUTHENTICATE(ctx context.Context, c *Command) error {
 		challenge []byte
 		done      bool
 	)
+	mark := signin.Mark(ses.s.store.Meta())
 	challenge, done, err = mech.Start(ctx, initial)
 	if err != nil {
 		ses.logger.Warn("protoimap: AUTHENTICATE failed",
@@ -609,6 +627,7 @@ func (ses *session) handleAUTHENTICATE(ctx context.Context, c *Command) error {
 	}
 	ses.pid = pid
 	ses.state = stateAuthed
+	ses.holdSignIn(ctx, pid, mark)
 	ses.cachePrincipalFlags(ctx, pid)
 	// Narrow the session logger to include the authenticated principal so
 	// all subsequent records carry principal_id (STANDARDS §7, REQ-OPS-86).

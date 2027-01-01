@@ -14,6 +14,7 @@ import (
 	"github.com/hanshuebner/herold/internal/observe"
 	"github.com/hanshuebner/herold/internal/sasl"
 	"github.com/hanshuebner/herold/internal/sieve"
+	"github.com/hanshuebner/herold/internal/signin"
 	"github.com/hanshuebner/herold/internal/store"
 )
 
@@ -36,6 +37,8 @@ const (
 // session is one ManageSieve connection. State + I/O channels are
 // per-instance; concurrency is single-goroutine per connection.
 type session struct {
+	// signIn holds the authenticated account; nil before authentication.
+	signIn    *signin.Hold
 	s         *Server
 	conn      net.Conn
 	br        *bufio.Reader
@@ -82,6 +85,7 @@ func newSession(s *Server, c net.Conn, tlsActive, allowPlainAuth bool) *session 
 func (ses *session) run(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	defer func() { ses.signIn.Release() }()
 
 	ses.logger.Debug("connection accepted", "activity", observe.ActivityAccess)
 	defer ses.logger.Debug("connection closed", "activity", observe.ActivityAccess)
@@ -104,6 +108,10 @@ func (ses *session) run(ctx context.Context) {
 		}
 		if cmd.Verb == "" {
 			continue
+		}
+		if !ses.signIn.Valid(ctx) {
+			_ = ses.writeLine(`BYE "your sign-in ended"`)
+			return
 		}
 		if err := ses.dispatch(ctx, cmd); err != nil {
 			ses.logger.Debug("protomanagesieve: dispatch error", "err", err, "activity", observe.ActivityAccess)

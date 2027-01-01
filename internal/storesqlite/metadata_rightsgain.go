@@ -13,7 +13,7 @@ func (m *metadata) GainRights(ctx context.Context, g store.RightsGain) error {
 	defer m.s.epochs.BumpSessions()
 	now := m.s.clock.Now().UTC()
 	pid := g.Principal.ID
-	return m.runTx(ctx, func(tx *sql.Tx) error {
+	err := m.runTx(ctx, func(tx *sql.Tx) error {
 		if err := m.updatePrincipalTx(ctx, tx, g.Principal); err != nil {
 			return err
 		}
@@ -60,6 +60,10 @@ func (m *metadata) GainRights(ctx context.Context, g store.RightsGain) error {
 		}
 		return nil
 	})
+	if err == nil {
+		m.s.signIns.End(pid)
+	}
+	return err
 }
 
 func (m *metadata) MarkOperatorAccess(ctx context.Context, pid store.PrincipalID) error {

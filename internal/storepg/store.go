@@ -41,6 +41,8 @@ type Store struct {
 	// epochs counts writes to the rows the JMAP session descriptor is
 	// built from (store.DescriptorEpochs).
 	epochs store.DescriptorEpochs
+	// signIns reports ended sign-ins; see store.SignIns.
+	signIns store.SignIns
 
 	internalizeNotifyMu sync.RWMutex
 	internalizeNotify   func()

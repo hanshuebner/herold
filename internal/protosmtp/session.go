@@ -23,6 +23,7 @@ import (
 	"github.com/hanshuebner/herold/internal/maillist"
 	"github.com/hanshuebner/herold/internal/observe"
 	"github.com/hanshuebner/herold/internal/sasl"
+	"github.com/hanshuebner/herold/internal/signin"
 	"github.com/hanshuebner/herold/internal/spamlog"
 	"github.com/hanshuebner/herold/internal/srs"
 	"github.com/hanshuebner/herold/internal/store"
@@ -65,14 +66,16 @@ type session struct {
 	log *slog.Logger
 
 	// protocol state
-	st              state
-	helo            string
-	isEHLO          bool
-	tlsEstablished  bool
-	tlsCipherSuite  uint16
-	tlsVersion      uint16
-	tlsServerName   string
-	authenticated   bool
+	st             state
+	helo           string
+	isEHLO         bool
+	tlsEstablished bool
+	tlsCipherSuite uint16
+	tlsVersion     uint16
+	tlsServerName  string
+	authenticated  bool
+	// signIn holds the account AUTH established; nil without one.
+	signIn          *signin.Hold
 	authPrincipal   directory.PrincipalID
 	authMechName    string
 	commandCount    int
@@ -262,6 +265,7 @@ func (s *Server) runSession(raw net.Conn, mode ListenerMode, allowPlainAuth bool
 			_ = sess.writer.Flush()
 		}
 		_ = sess.conn.Close()
+		sess.signIn.Release()
 	}()
 
 	// RBL hook at CONNECT (REQ-PROTO-15). Phase 1 ships no-op default.
@@ -330,6 +334,11 @@ func (sess *session) commandLoop() {
 		}
 		if line == "" {
 			continue
+		}
+		if !sess.signIn.Valid(sess.ctx) {
+			_ = sess.writeReplyLine("421 4.7.0 your sign-in ended; closing connection")
+			_ = sess.writer.Flush()
+			return
 		}
 		verb, rest := splitVerb(line)
 		quit := sess.dispatch(verb, rest)
@@ -515,6 +524,8 @@ func (sess *session) cmdSTARTTLS(rest string) bool {
 	sess.st = stateInit
 	sess.authenticated = false
 	sess.authPrincipal = 0
+	sess.signIn.Release()
+	sess.signIn = nil
 	sess.resetEnvelope()
 	return false
 }
@@ -567,6 +578,7 @@ func (sess *session) cmdAUTH(rest string) bool {
 		ctx = sasl.WithTLSServerEndpoint(ctx, sess.serverEndpoint)
 	}
 
+	mark := signin.Mark(sess.srv.store.Meta())
 	challenge, done, err := mech.Start(ctx, ir)
 	if err != nil {
 		sess.writeAuthError(err)
@@ -623,6 +635,8 @@ func (sess *session) cmdAUTH(rest string) bool {
 	}
 	sess.authenticated = true
 	sess.authPrincipal = pid
+	conn := sess.conn
+	sess.signIn = signin.New(ctx, sess.srv.store.Meta(), sess.srv.clk, pid, mark, func() { _ = conn.Close() })
 	sess.authMechName = mech.Name()
 	sess.submissionAllow = true
 	sess.log.InfoContext(sess.ctx, "smtp auth success",

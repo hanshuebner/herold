@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hanshuebner/herold/internal/signin"
 	"github.com/hanshuebner/herold/internal/store"
 )
 
@@ -84,8 +85,14 @@ func (s *Server) handleEventSource(w http.ResponseWriter, r *http.Request) {
 		"closeafter", q.Get("closeafter"),
 	)
 
+	// The stream ends with the account's sign-ins (re #642).
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	hold := signin.New(ctx, s.store.Meta(), s.clk, p.ID, signin.Mark(s.store.Meta()), cancel)
+	defer hold.Release()
+
 	poll := changeFeedPoller(s.store.Meta().ReadChangeFeed)
-	if err := s.runEventSource(r.Context(), log, w, flusher, p, types, closeAfterState, ping, poll); err != nil {
+	if err := s.runEventSource(ctx, log, w, flusher, p, types, closeAfterState, ping, poll); err != nil {
 		if !errors.Is(err, context.Canceled) {
 			log.Debug("eventsource.exit",
 				"activity", "user",

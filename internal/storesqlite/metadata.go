@@ -28,6 +28,9 @@ type metadata struct {
 	s *Store
 }
 
+// SignIns implements store.Metadata.
+func (m *metadata) SignIns() *store.SignIns { return &m.s.signIns }
+
 // DescriptorEpochs implements store.DescriptorEpochSource.
 func (m *metadata) DescriptorEpochs() *store.DescriptorEpochs { return &m.s.epochs }
 
@@ -230,7 +233,33 @@ func quotaPrincipalID(ctx context.Context, tx *sql.Tx, pid int64) (int64, error)
 
 func (m *metadata) UpdatePrincipal(ctx context.Context, p store.Principal) error {
 	defer m.s.epochs.BumpAccounts()
-	return m.runTx(ctx, func(tx *sql.Tx) error { return m.updatePrincipalTx(ctx, tx, p) })
+	ended := false
+	err := m.runTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		ended, err = m.endsSignIns(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		return m.updatePrincipalTx(ctx, tx, p)
+	})
+	if err == nil && ended {
+		m.s.signIns.End(p.ID)
+	}
+	return err
+}
+
+// endsSignIns reports whether writing p ends the account's sign-ins.
+func (m *metadata) endsSignIns(ctx context.Context, tx *sql.Tx, p store.Principal) (bool, error) {
+	var before store.Principal
+	var flags int64
+	err := tx.QueryRowContext(ctx,
+		`SELECT password_hash, flags FROM principals WHERE id = ?`,
+		int64(p.ID)).Scan(&before.PasswordHash, &flags)
+	if err != nil {
+		return false, mapErr(err)
+	}
+	before.Flags = store.PrincipalFlags(flags)
+	return store.EndsSignIns(before, p), nil
 }
 
 func (m *metadata) updatePrincipalTx(ctx context.Context, tx *sql.Tx, p store.Principal) error {
@@ -3760,7 +3789,7 @@ func checkNoOwnedMailingLists(ctx context.Context, tx *sql.Tx, pid int64, addres
 func (m *metadata) DeletePrincipal(ctx context.Context, pid store.PrincipalID) error {
 	defer m.s.epochs.BumpAccounts()
 	now := m.s.clock.Now().UTC()
-	return m.runTx(ctx, func(tx *sql.Tx) error {
+	err := m.runTx(ctx, func(tx *sql.Tx) error {
 		// Confirm existence up-front so the caller can distinguish
 		// "already gone" from "nothing to do".
 		var address string
@@ -3847,6 +3876,10 @@ func (m *metadata) DeletePrincipal(ctx context.Context, pid store.PrincipalID) e
 		}
 		return nil
 	})
+	if err == nil {
+		m.s.signIns.End(pid)
+	}
+	return err
 }
 
 // -- ListOIDCProviders / DeleteOIDCProvider / UnlinkOIDC --------------
