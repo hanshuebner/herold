@@ -54,6 +54,10 @@ type recordingPipeline struct {
 	err   error
 }
 
+func (p *recordingPipeline) HandOffLists(_ context.Context, req sesinbound.IngestMsg) ([]string, error) {
+	return req.EnvelopeTo, nil
+}
+
 func (p *recordingPipeline) Ingest(_ context.Context, req sesinbound.IngestMsg) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()

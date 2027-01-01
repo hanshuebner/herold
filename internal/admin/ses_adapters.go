@@ -4,21 +4,64 @@ package admin
 // and the sesinbound package (Phase 3 Wave 3.2, REQ-HOOK-SES-01..07).
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/hanshuebner/herold/internal/maillist"
 	"github.com/hanshuebner/herold/internal/protosmtp"
+	"github.com/hanshuebner/herold/internal/queue"
 	"github.com/hanshuebner/herold/internal/sesinbound"
 	"github.com/hanshuebner/herold/internal/store"
 )
 
-// sesPipelineAdapter implements sesinbound.Pipeline using
-// protosmtp.Server.IngestBytes.  It resolves envelope recipients to local
-// principal IDs before passing the request to the pipeline.
+// sesPipelineAdapter implements sesinbound.Pipeline. Posts to mailing
+// lists go to the outbound queue, whose loopback deliverer expands them;
+// other recipients are resolved to local principal IDs and passed to
+// protosmtp.Server.IngestBytes.
 type sesPipelineAdapter struct {
-	smtp *protosmtp.Server
-	meta store.Metadata
+	smtp  localIngester
+	meta  store.Metadata
+	queue maillist.Submitter
+}
+
+// HandOffLists implements sesinbound.Pipeline (REQ-MLIST-13). The queued
+// row carries no submitting principal, so the posting policy judges the
+// post by its own DKIM/DMARC, and it asks for no delivery status
+// notices, as the envelope sender is unverified.
+func (a *sesPipelineAdapter) HandOffLists(ctx context.Context, req sesinbound.IngestMsg) ([]string, error) {
+	var rest []string
+	var lists []store.MailingList
+	seen := map[store.MailingListID]bool{}
+	for _, addr := range req.EnvelopeTo {
+		ml, isList, err := maillist.ListForAddress(ctx, a.meta, addr)
+		if err != nil {
+			return nil, fmt.Errorf("ses_inbound: %w", err)
+		}
+		switch {
+		case !isList:
+			rest = append(rest, addr)
+		case !seen[ml.ID]:
+			seen[ml.ID] = true
+			lists = append(lists, ml)
+		}
+	}
+	var errs []error
+	for _, ml := range lists {
+		_, err := a.queue.Submit(ctx, queue.Submission{
+			MailFrom:       req.MailFrom,
+			Recipients:     []string{ml.PostingAddress},
+			Body:           bytes.NewReader(req.Body),
+			DSNNotify:      store.DSNNotifyNever,
+			IdempotencyKey: fmt.Sprintf("ses-%s-list-%d", req.MessageID, ml.ID),
+		})
+		if err != nil && !errors.Is(err, queue.ErrConflict) {
+			errs = append(errs, fmt.Errorf("ses_inbound: queue post to %s: %w", ml.PostingAddress, err))
+		}
+	}
+	return rest, errors.Join(errs...)
 }
 
 // Ingest implements sesinbound.Pipeline.

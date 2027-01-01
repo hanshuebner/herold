@@ -16,6 +16,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"log/slog"
 	"net"
@@ -25,6 +26,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/directory"
@@ -64,6 +67,9 @@ type classifyMatrixHarness struct {
 	// read-only verification; it must not truncate (the server is still
 	// running against it).
 	openVerifyStore func(t *testing.T) store.Store
+	// execSQL runs a statement against the database beside the server,
+	// for tests that make a write fail.
+	execSQL func(t *testing.T, stmt string)
 }
 
 // syncBuffer is a mutex-guarded bytes.Buffer: StartServer logs from many
@@ -93,7 +99,8 @@ func (b *syncBuffer) String() string {
 // pluginTOML, and returns a harness for delivering + verifying against
 // it. classifyTimeout, when non-zero, is written as [spam]
 // classify_timeout.
-func startClassifyMatrixServer(t *testing.T, backend, pgDSN, pluginTOML string, classifyTimeout time.Duration) *classifyMatrixHarness {
+func startClassifyMatrixServer(t *testing.T, backend, pgDSN, pluginTOML string, classifyTimeout time.Duration,
+	options ...func(*StartOpts)) *classifyMatrixHarness {
 	t.Helper()
 	dir := t.TempDir()
 	systomlPath := filepath.Join(dir, "system.toml")
@@ -224,13 +231,17 @@ metrics_bind = ""
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if err := StartServer(ctx, cfg, StartOpts{
+		startOpts := StartOpts{
 			Logger:           logger,
 			Ready:            ready,
 			ListenerAddrs:    addrs,
 			ListenerAddrsMu:  addrsMu,
 			ExternalShutdown: true,
-		}); err != nil {
+		}
+		for _, o := range options {
+			o(&startOpts)
+		}
+		if err := StartServer(ctx, cfg, startOpts); err != nil {
 			t.Logf("StartServer exited: %v", err)
 		}
 	}()
@@ -275,6 +286,28 @@ metrics_bind = ""
 		openVerifyStore: func(t *testing.T) store.Store {
 			t.Helper()
 			return openStore(false)
+		},
+		execSQL: func(t *testing.T, stmt string) {
+			t.Helper()
+			if backend == "postgres" {
+				conn, err := pgx.Connect(context.Background(), pgDSN)
+				if err != nil {
+					t.Fatalf("pgx.Connect: %v", err)
+				}
+				defer func() { _ = conn.Close(context.Background()) }()
+				if _, err := conn.Exec(context.Background(), stmt); err != nil {
+					t.Fatalf("exec %q: %v", stmt, err)
+				}
+				return
+			}
+			db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(10000)")
+			if err != nil {
+				t.Fatalf("sql.Open: %v", err)
+			}
+			defer func() { _ = db.Close() }()
+			if _, err := db.Exec(stmt); err != nil {
+				t.Fatalf("exec %q: %v", stmt, err)
+			}
 		},
 	}
 }

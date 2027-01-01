@@ -17,9 +17,14 @@ import (
 )
 
 // Pipeline is the seam between the SES inbound handler and the delivery
-// pipeline.  The adapter in internal/admin/server.go satisfies this with
-// a *protosmtp.Server; tests supply a stub.
+// pipeline.  The adapter in internal/admin satisfies it; tests supply a
+// stub.
 type Pipeline interface {
+	// HandOffLists gives the message to the outbound queue for every
+	// recipient that is a hosted mailing list and returns the other
+	// recipients. A repeated call for the same MessageID queues each list
+	// once. rest is empty when the recipients could not be classified.
+	HandOffLists(ctx context.Context, req IngestMsg) (rest []string, err error)
 	// Ingest runs the inbound delivery pipeline for the given message.
 	Ingest(ctx context.Context, req IngestMsg) error
 }
@@ -27,6 +32,8 @@ type Pipeline interface {
 // IngestMsg carries the minimal context the pipeline needs from the SES
 // notification.  The adapter translates this to protosmtp.IngestRequest.
 type IngestMsg struct {
+	// MessageID is the SNS MessageId of the notification.
+	MessageID string
 	// Body is the raw RFC 5322 bytes fetched from S3.
 	Body []byte
 	// MailFrom is the SMTP MAIL FROM address.  For SES inbound this is
@@ -245,41 +252,74 @@ func (h *Handler) handleNotification(ctx context.Context, w http.ResponseWriter,
 		return
 	}
 
-	// Mark seen before pipeline injection so a crash mid-delivery still
-	// leaves the dedupe row for the retry (REQ-HOOK-SES-02).
-	if err := h.ded.MarkSeen(ctx, m.MessageID, time.Now()); err != nil {
-		h.log.WarnContext(ctx, "ses_inbound: MarkSeen error; continuing",
-			slog.String("message_id", m.MessageID),
-			slog.String("err", err.Error()))
-	}
-
-	// Route to system events ring-buffer (REQ-ADM-304).
-	_ = h.audit.AppendSystemEvent(ctx, store.SystemEvent{
-		At:      time.Now(),
-		ActorID: "ses_inbound",
-		Action:  "ses_inbound_received",
-		Subject: "message:" + m.MessageID,
-		Outcome: store.OutcomeSuccess,
-		Message: fmt.Sprintf("sns_message_id=%s bucket=%s key=%s",
-			m.MessageID, bucket, key),
-		// Domain is left empty: SES inbound events are not tied to a single
-		// herold-managed recipient domain at this recording point.
-		Metadata: map[string]string{
-			"sns_message_id": m.MessageID,
-			"s3_bucket":      bucket,
-			"s3_key":         key,
-			"topic_arn":      m.TopicArn,
-			"source_ip":      sesMsg.Mail.Source,
-		},
-	})
-
-	// Inject into the delivery pipeline (REQ-HOOK-SES-04).
-	ingestErr := h.pipeline.Ingest(ctx, IngestMsg{
+	msg := IngestMsg{
+		MessageID:  m.MessageID,
 		Body:       rawBytes,
 		MailFrom:   sesMsg.Mail.Source,
 		SourceIP:   sesMsg.Mail.Source,
 		EnvelopeTo: sesMsg.Mail.Destination,
-	})
+	}
+	// Posts to mailing lists go to the queue first, which retries their
+	// expansion. A failed hand-off answers 503 so that SNS delivers the
+	// notification again (REQ-HOOK-SES-08).
+	rest, listErr := h.pipeline.HandOffLists(ctx, msg)
+	if listErr != nil {
+		h.log.WarnContext(ctx, "ses_inbound: mailing-list hand-off error",
+			slog.String("message_id", m.MessageID),
+			slog.String("err", listErr.Error()))
+		observe.SESReceivedTotal.WithLabelValues("pipeline_error").Inc()
+		if len(rest) == 0 {
+			http.Error(w, "mailing-list delivery unavailable", http.StatusServiceUnavailable)
+			return
+		}
+	}
+
+	// The other recipients have a mark of their own, so that a
+	// notification delivered again for a list reaches them once.
+	localKey := m.MessageID + "#local"
+	localDone, err := h.ded.IsSeen(ctx, localKey)
+	if err != nil {
+		h.log.WarnContext(ctx, "ses_inbound: dedupe check error; proceeding",
+			slog.String("message_id", m.MessageID),
+			slog.String("err", err.Error()))
+	}
+	var ingestErr error
+	if !localDone {
+		// Mark before pipeline injection so a crash mid-delivery still
+		// leaves the dedupe row for the retry (REQ-HOOK-SES-02).
+		h.markSeen(ctx, localKey)
+
+		// Route to system events ring-buffer (REQ-ADM-304).
+		_ = h.audit.AppendSystemEvent(ctx, store.SystemEvent{
+			At:      time.Now(),
+			ActorID: "ses_inbound",
+			Action:  "ses_inbound_received",
+			Subject: "message:" + m.MessageID,
+			Outcome: store.OutcomeSuccess,
+			Message: fmt.Sprintf("sns_message_id=%s bucket=%s key=%s",
+				m.MessageID, bucket, key),
+			// Domain is left empty: SES inbound events are not tied to a single
+			// herold-managed recipient domain at this recording point.
+			Metadata: map[string]string{
+				"sns_message_id": m.MessageID,
+				"s3_bucket":      bucket,
+				"s3_key":         key,
+				"topic_arn":      m.TopicArn,
+				"source_ip":      sesMsg.Mail.Source,
+			},
+		})
+
+		// Inject into the delivery pipeline (REQ-HOOK-SES-04).
+		if len(rest) > 0 {
+			msg.EnvelopeTo = rest
+			ingestErr = h.pipeline.Ingest(ctx, msg)
+		}
+	}
+	if listErr != nil {
+		http.Error(w, "mailing-list delivery unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	h.markSeen(ctx, m.MessageID)
 	if ingestErr != nil {
 		h.log.WarnContext(ctx, "ses_inbound: pipeline ingest error",
 			slog.String("message_id", m.MessageID),
@@ -291,6 +331,16 @@ func (h *Handler) handleNotification(ctx context.Context, w http.ResponseWriter,
 
 	observe.SESReceivedTotal.WithLabelValues("accepted").Inc()
 	w.WriteHeader(http.StatusOK)
+}
+
+// markSeen records key in the replay dedupe; a store error is logged and
+// the delivery goes on.
+func (h *Handler) markSeen(ctx context.Context, key string) {
+	if err := h.ded.MarkSeen(ctx, key, time.Now()); err != nil {
+		h.log.WarnContext(ctx, "ses_inbound: MarkSeen error; continuing",
+			slog.String("key", key),
+			slog.String("err", err.Error()))
+	}
 }
 
 // topicAllowed returns true if topicArn is in the allowlist.

@@ -142,7 +142,18 @@ type StartOpts struct {
 	// allow-all and lowers every sink's level floor to debug (REQ-OPS-86c).
 	// Set by --log-verbose CLI flag or HEROLD_LOG_VERBOSE=1.
 	LogVerbose bool
+	// Resolver overrides the DNS resolver of mail authentication and
+	// delivery. Nil uses the system resolver.
+	Resolver mailauth.Resolver
+	// SESHandler, when non-nil, builds the SES inbound webhook handler in
+	// place of sesinbound.New, so that a test can stand in for SNS and S3.
+	SESHandler SESHandlerFactory
 }
+
+// SESHandlerFactory builds the SES inbound webhook handler from the
+// configuration and collaborators the server wires into it.
+type SESHandlerFactory func(cfg sesinbound.Config, pipeline sesinbound.Pipeline,
+	seen sesinbound.SeenStore, audit sesinbound.AuditLogger) http.Handler
 
 // Runtime holds live handles so Reload and callers can inspect state.
 type Runtime struct {
@@ -402,7 +413,10 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 	// every provider's AutoProvision flag is inert (CompleteSignIn fails
 	// closed when no PrincipalProvisioner is set, issue #230).
 	oidc.SetProvisioner(dir)
-	resolver := mailauth.NewSystemResolver()
+	resolver := opts.Resolver
+	if resolver == nil {
+		resolver = mailauth.NewSystemResolver()
+	}
 	dkim := maildkim.New(resolver, logger.With("subsystem", "dkim"), clk)
 	spf := mailspf.New(resolver, clk)
 	dmarc := maildmarc.New(resolver)
@@ -1283,7 +1297,7 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 	// ReloadConfig updates propagate to in-flight JMAP calls.
 	sharedCfg := new(atomic.Pointer[sysconfig.Config])
 	sharedCfg.Store(cfg)
-	bundle, err := composeAdminAndUI(ctx, cfg, sharedCfg, st, dir, oidc, clk, logger, ftsIndex, tlsStore, outboundQ, adminServer, smtpServer, hookSigningKey, shareSigningKey, sharesCfg, health, sieveInterp, prebuiltExtSubmitter, clientEmitter, telemetryGate, imapImportDataKey, mlistTokenSigner, configuredSpamPolicyStore(cfg.Plugin, pluginMgr, spamPluginName))
+	bundle, err := composeAdminAndUI(ctx, cfg, sharedCfg, st, dir, oidc, clk, logger, ftsIndex, tlsStore, outboundQ, adminServer, smtpServer, hookSigningKey, shareSigningKey, sharesCfg, health, sieveInterp, prebuiltExtSubmitter, clientEmitter, telemetryGate, imapImportDataKey, mlistTokenSigner, configuredSpamPolicyStore(cfg.Plugin, pluginMgr, spamPluginName), opts.SESHandler)
 	if err != nil {
 		return err
 	}
@@ -2965,6 +2979,7 @@ func composeAdminAndUI(
 	imapImportDataKey []byte,
 	mlistTokenSigner *maillist.TokenSigner,
 	spamPolicyStore protoadmin.SpamPolicyStore,
+	sesHandler SESHandlerFactory,
 ) (composedHandlers, error) {
 	// ftsIndex is the chat-side full-text search backend (Wave 2.9.6
 	// Track D, REQ-CHAT-80..82). It is the same Bleve index the mail
@@ -3669,7 +3684,12 @@ func composeAdminAndUI(
 				return composedHandlers{}, fmt.Errorf("admin: ses_inbound: resolve session token: %w", err)
 			}
 		}
-		sesH := sesinbound.New(
+		if sesHandler == nil {
+			sesHandler = func(c sesinbound.Config, p sesinbound.Pipeline, seen sesinbound.SeenStore, audit sesinbound.AuditLogger) http.Handler {
+				return sesinbound.New(c, p, seen, audit, logger.With("subsystem", "ses_inbound"))
+			}
+		}
+		sesH := sesHandler(
 			sesinbound.Config{
 				AWSRegion:                  sesCfg.AWSRegion,
 				S3BucketAllowlist:          sesCfg.S3BucketAllowlist,
@@ -3679,10 +3699,9 @@ func composeAdminAndUI(
 				AWSSecretAccessKey:         secretAccessKey,
 				AWSSessionToken:            sessionToken,
 			},
-			&sesPipelineAdapter{smtp: smtpSrv, meta: st.Meta()},
+			&sesPipelineAdapter{smtp: smtpSrv, meta: st.Meta(), queue: outboundQ},
 			&sesSeenStore{meta: st.Meta()},
 			st.Meta(), // satisfies sesinbound.AuditLogger
-			logger.With("subsystem", "ses_inbound"),
 		)
 		publicMux.Handle("/hooks/ses/inbound",
 			withPanicRecover(logger.With("subsystem", "ses_inbound"),

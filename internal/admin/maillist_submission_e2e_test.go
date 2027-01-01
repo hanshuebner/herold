@@ -45,6 +45,13 @@ type listPostHarness struct {
 // alice (holding an API key) and bob, and a DKIM key for the domain.
 func startListPostServer(t *testing.T, backend string) *listPostHarness {
 	t.Helper()
+	return startListPostServerWith(t, backend, "")
+}
+
+// startListPostServerWith adds extraTOML and start options to
+// startListPostServer.
+func startListPostServerWith(t *testing.T, backend, extraTOML string, options ...func(*StartOpts)) *listPostHarness {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("e2e wiring test")
 	}
@@ -64,7 +71,7 @@ func startListPostServer(t *testing.T, backend string) *listPostHarness {
 	extra := "[server.secrets]\ndata_key_ref = \"$HEROLD_TEST_LIST_BOUNCE_KEY\"\n" +
 		"[server.smart_host]\nenabled = true\nhost = \"" + host + "\"\nport = " + port +
 		"\ntls_mode = \"none\"\nauth_method = \"none\"\nfallback_policy = \"smart_host_only\"\ntls_verify_mode = \"insecure_skip_verify\"\n"
-	h := &listPostHarness{classifyMatrixHarness: startClassifyMatrixServer(t, backend, pgDSN, extra, 0), sink: sink}
+	h := &listPostHarness{classifyMatrixHarness: startClassifyMatrixServer(t, backend, pgDSN, extra+extraTOML, 0, options...), sink: sink}
 
 	ctx := context.Background()
 	h.st = h.openVerifyStore(t)
