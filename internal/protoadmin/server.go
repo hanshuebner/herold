@@ -48,12 +48,6 @@ const (
 // chi-specific middleware composition we can introduce it then under
 // the same handler type.
 
-// APIKeyLookup resolves a presented API key hash to its stored row.
-// Returns store.ErrNotFound when the hash is unknown. Server.Options
-// supplies a default that calls store.Metadata.GetAPIKeyByHash; tests
-// override it to inject fakes.
-type APIKeyLookup func(ctx context.Context, hash string) (store.APIKey, error)
-
 // CertRenewer renews an ACME certificate for hostname synchronously.
 // Implementations typically call acme.Client.EnsureCert. Nil disables
 // the /api/v1/certs/{hostname}/renew endpoint (returns 501).
@@ -217,8 +211,6 @@ type Options struct {
 	// which production wiring avoids by always setting this from the
 	// configured [server] public_base_url.
 	BaseURL string
-	// APIKeyLookup overrides the default store-backed lookup. Optional.
-	APIKeyLookup APIKeyLookup
 	// CertRenewer drives the /api/v1/certs/{hostname}/renew endpoint.
 	// Nil leaves the endpoint returning 501 not_implemented.
 	CertRenewer CertRenewer
@@ -527,8 +519,6 @@ type Server struct {
 	rl          *rateLimiter
 	bootstrapRL *rateLimiter
 
-	apikeyLookup APIKeyLookup
-
 	// clientlog ingest fields (REQ-OPS-200..207, REQ-OPS-215..218, REQ-OPS-220).
 	clientlogAuthRL        *rateLimiter
 	clientlogPublicRL      *rateLimiter
@@ -673,13 +663,6 @@ func NewServer(
 		clientlogTelemetryGate:   gate,
 		clientlogLivetailDefault: clo.LivetailDefaultDuration,
 		clientlogLivetailMax:     clo.LivetailMaxDuration,
-	}
-	if opts.APIKeyLookup != nil {
-		s.apikeyLookup = opts.APIKeyLookup
-	} else {
-		s.apikeyLookup = func(ctx context.Context, hash string) (store.APIKey, error) {
-			return st.Meta().GetAPIKeyByHash(ctx, hash)
-		}
 	}
 	return s
 }

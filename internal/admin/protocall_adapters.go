@@ -2,7 +2,6 @@ package admin
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/hanshuebner/herold/internal/protoadmin"
+	"github.com/hanshuebner/herold/internal/auth/apikey"
+	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/protocall"
 	"github.com/hanshuebner/herold/internal/protochat"
 	"github.com/hanshuebner/herold/internal/store"
@@ -243,7 +243,7 @@ func callSignalForwarder(call *protocall.Server) protochat.FrameHandler {
 //     that can't carry the cookie.
 //
 // Disabled principals are rejected through both paths.
-func newCallAuthn(st store.Store, sessionResolver func(*http.Request) (store.PrincipalID, bool)) func(*http.Request) (store.PrincipalID, bool) {
+func newCallAuthn(st store.Store, clk clock.Clock, sessionResolver func(*http.Request) (store.PrincipalID, bool)) func(*http.Request) (store.PrincipalID, bool) {
 	return func(r *http.Request) (store.PrincipalID, bool) {
 		if sessionResolver != nil {
 			if pid, ok := sessionResolver(r); ok {
@@ -256,23 +256,8 @@ func newCallAuthn(st store.Store, sessionResolver func(*http.Request) (store.Pri
 		if !strings.HasPrefix(h, bearer) {
 			return 0, false
 		}
-		token := strings.TrimSpace(h[len(bearer):])
-		if !strings.HasPrefix(token, protoadmin.APIKeyPrefix) {
-			return 0, false
-		}
-		hashed := protoadmin.HashAPIKey(token)
-		key, err := st.Meta().GetAPIKeyByHash(r.Context(), hashed)
+		p, _, err := apikey.Authenticate(r.Context(), st.Meta(), clk.Now(), strings.TrimSpace(h[len(bearer):]))
 		if err != nil {
-			return 0, false
-		}
-		if subtle.ConstantTimeCompare([]byte(key.Hash), []byte(hashed)) != 1 {
-			return 0, false
-		}
-		p, err := st.Meta().GetPrincipalByID(r.Context(), key.PrincipalID)
-		if err != nil {
-			return 0, false
-		}
-		if p.Flags.Has(store.PrincipalFlagDisabled) {
 			return 0, false
 		}
 		return p.ID, true

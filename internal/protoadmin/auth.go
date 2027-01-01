@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/hanshuebner/herold/internal/auth"
+	"github.com/hanshuebner/herold/internal/auth/apikey"
 	"github.com/hanshuebner/herold/internal/authsession"
 	"github.com/hanshuebner/herold/internal/observe"
 	"github.com/hanshuebner/herold/internal/store"
@@ -202,53 +203,15 @@ func (s *Server) authenticateBearer(ctx context.Context, h string) (store.Princi
 		return store.Principal{}, nil, 0, false
 	}
 	token := strings.TrimSpace(h[len(bearer):])
-	if !strings.HasPrefix(token, APIKeyPrefix) {
-		observe.AuthAttemptsTotal.WithLabelValues("apikey", "fail").Inc()
-		return store.Principal{}, nil, 0, false
-	}
-	hashed := HashAPIKey(token)
-	key, err := s.apikeyLookup(ctx, hashed)
+	p, key, err := apikey.Authenticate(ctx, s.store.Meta(), s.clk.Now(), token)
 	if err != nil {
-		if !errors.Is(err, store.ErrNotFound) {
+		if !errors.Is(err, apikey.ErrRefused) {
 			s.loggerFrom(ctx).Warn("protoadmin.auth.lookup_failed",
 				"activity", observe.ActivityAudit, "err", err)
 		}
 		observe.AuthAttemptsTotal.WithLabelValues("apikey", "fail").Inc()
 		return store.Principal{}, nil, 0, false
 	}
-	// Constant-time comparison against the stored hash to avoid a
-	// hypothetical timing channel in a backend that returns keys by
-	// prefix match rather than exact match. The default backend uses
-	// SQL "WHERE hash = ?" so the check is redundant; we keep it for
-	// defence-in-depth against future lookups that loosen that.
-	if subtle.ConstantTimeCompare([]byte(key.Hash), []byte(hashed)) != 1 {
-		observe.AuthAttemptsTotal.WithLabelValues("apikey", "fail").Inc()
-		return store.Principal{}, nil, 0, false
-	}
-	// Short-lived OAuth2 access tokens (issue #199, REQ-AND-AUTH-02)
-	// populate ExpiresAt; every other Bearer key (operator-issued,
-	// device token) leaves it zero and never expires this way. A zero
-	// ExpiresAt therefore always passes; a non-zero one must be in the
-	// future.
-	if !key.ExpiresAt.IsZero() && !s.clk.Now().Before(key.ExpiresAt) {
-		observe.AuthAttemptsTotal.WithLabelValues("apikey", "fail").Inc()
-		return store.Principal{}, nil, 0, false
-	}
-	p, err := s.store.Meta().GetPrincipalByID(ctx, key.PrincipalID)
-	if err != nil {
-		s.loggerFrom(ctx).Warn("protoadmin.auth.principal_lookup_failed",
-			"activity", observe.ActivityAudit,
-			"err", err, "principal_id", key.PrincipalID)
-		observe.AuthAttemptsTotal.WithLabelValues("apikey", "fail").Inc()
-		return store.Principal{}, nil, 0, false
-	}
-	// REQ-SUBACCT-02: a sub-principal is never authenticatable, on any
-	// credential kind. IsAuthenticatable also covers PrincipalFlagDisabled.
-	if !p.IsAuthenticatable() {
-		observe.AuthAttemptsTotal.WithLabelValues("apikey", "fail").Inc()
-		return store.Principal{}, nil, 0, false
-	}
-	_ = s.store.Meta().TouchAPIKey(ctx, key.ID, s.clk.Now())
 	observe.AuthAttemptsTotal.WithLabelValues("apikey", "ok").Inc()
 	return p, parseAPIKeyScope(key.ScopeJSON), key.ID, true
 }

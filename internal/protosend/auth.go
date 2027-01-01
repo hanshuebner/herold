@@ -3,7 +3,6 @@ package protosend
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/hanshuebner/herold/internal/auth"
+	"github.com/hanshuebner/herold/internal/auth/apikey"
 	"github.com/hanshuebner/herold/internal/observe"
 	"github.com/hanshuebner/herold/internal/store"
 )
@@ -106,34 +106,14 @@ func (s *Server) authenticate(ctx context.Context, r *http.Request) (store.Princ
 		return store.Principal{}, store.APIKey{}, false
 	}
 	token := strings.TrimSpace(h[len(bearer):])
-	if !strings.HasPrefix(token, APIKeyPrefix) {
-		return store.Principal{}, store.APIKey{}, false
-	}
-	hashed := HashAPIKey(token)
-	key, err := s.apikeyLookup(ctx, hashed)
+	p, key, err := apikey.Authenticate(ctx, s.store.Meta(), s.clk.Now(), token)
 	if err != nil {
-		if !errors.Is(err, store.ErrNotFound) {
+		if !errors.Is(err, apikey.ErrRefused) {
 			s.loggerFrom(ctx).Warn("protosend.auth.lookup_failed",
 				"activity", observe.ActivityAudit, "err", err)
 		}
 		return store.Principal{}, store.APIKey{}, false
 	}
-	if subtle.ConstantTimeCompare([]byte(key.Hash), []byte(hashed)) != 1 {
-		return store.Principal{}, store.APIKey{}, false
-	}
-	p, err := s.store.Meta().GetPrincipalByID(ctx, key.PrincipalID)
-	if err != nil {
-		s.loggerFrom(ctx).Warn("protosend.auth.principal_lookup_failed",
-			"activity", observe.ActivityAudit,
-			"err", err, "principal_id", key.PrincipalID)
-		return store.Principal{}, store.APIKey{}, false
-	}
-	// REQ-SUBACCT-02: a sub-principal is never authenticatable, on any
-	// credential kind. IsAuthenticatable also covers PrincipalFlagDisabled.
-	if !p.IsAuthenticatable() {
-		return store.Principal{}, store.APIKey{}, false
-	}
-	_ = s.store.Meta().TouchAPIKey(ctx, key.ID, s.clk.Now())
 	return p, key, true
 }
 

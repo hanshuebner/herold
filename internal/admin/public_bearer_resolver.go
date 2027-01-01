@@ -9,7 +9,6 @@ package admin
 // than re-deriving cookie-vs-Bearer precedence.
 
 import (
-	"context"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -50,16 +49,13 @@ func newPublicBearerOrCookieResolver(
 	logger *slog.Logger,
 	cookieResolver func(*http.Request) (store.PrincipalID, bool),
 ) func(*http.Request) (store.PrincipalID, bool) {
-	lookup := func(ctx context.Context, hash string) (store.APIKey, error) {
-		return st.Meta().GetAPIKeyByHash(ctx, hash)
-	}
 	return func(r *http.Request) (store.PrincipalID, bool) {
 		h := r.Header.Get("Authorization")
 		if !strings.HasPrefix(h, "Bearer ") {
 			return cookieResolver(r)
 		}
 		token := strings.TrimSpace(h[len("Bearer "):])
-		p, key, ok := protojmap.AuthenticateBearerToken(r.Context(), st, lookup, clk, logger, token)
+		p, key, ok := protojmap.AuthenticateBearerToken(r.Context(), st, clk, logger, token)
 		if !ok {
 			return 0, false
 		}

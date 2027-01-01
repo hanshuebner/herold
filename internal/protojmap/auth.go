@@ -3,7 +3,6 @@ package protojmap
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/hanshuebner/herold/internal/auth"
+	"github.com/hanshuebner/herold/internal/auth/apikey"
 	"github.com/hanshuebner/herold/internal/authsession"
 	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/store"
@@ -254,63 +254,25 @@ func (s *Server) extractSessionID(r *http.Request) string {
 }
 
 func (s *Server) authenticateBearer(ctx context.Context, token string) (store.Principal, *store.APIKey, bool) {
-	p, key, ok := AuthenticateBearerToken(ctx, s.store, s.apikeyLookup, s.clk, s.log, token)
+	p, key, ok := AuthenticateBearerToken(ctx, s.store, s.clk, s.log, token)
 	if !ok {
 		return store.Principal{}, nil, false
 	}
 	return p, &key, true
 }
 
-// AuthenticateBearerToken validates an "Authorization: Bearer hk_..."
-// token against the API-key store and returns the authenticated
-// principal and key row. It applies the same rules requireAuth applies
-// to JMAP requests: the "hk_" prefix, a matching stored hash, an
-// unexpired ExpiresAt (device tokens and operator-issued keys leave it
-// zero; short-lived OAuth2 access tokens populate it), and an
-// authenticatable principal (REQ-SUBACCT-02).
-//
-// Exported so other public-listener surfaces that accept the same
-// device-token / OAuth2 bearer credential (e.g. the image proxy,
-// internal/protoimg) resolve it through this one implementation rather
-// than re-deriving the hash-and-lookup logic (re #332). log may be nil
-// to suppress warning-level diagnostics.
-func AuthenticateBearerToken(ctx context.Context, st store.Store, lookup APIKeyLookup, clk clock.Clock, log *slog.Logger, token string) (store.Principal, store.APIKey, bool) {
-	if !strings.HasPrefix(token, APIKeyPrefix) {
-		return store.Principal{}, store.APIKey{}, false
-	}
-	hashed := hashAPIKey(token)
-	key, err := lookup(ctx, hashed)
+// AuthenticateBearerToken signs in the "Authorization: Bearer hk_..."
+// token with apikey.Authenticate. The public listener's other surfaces that
+// accept a device token or OAuth2 access token, such as the image proxy,
+// call it too (re #332). log may be nil.
+func AuthenticateBearerToken(ctx context.Context, st store.Store, clk clock.Clock, log *slog.Logger, token string) (store.Principal, store.APIKey, bool) {
+	p, key, err := apikey.Authenticate(ctx, st.Meta(), clk.Now(), token)
 	if err != nil {
-		if !errors.Is(err, store.ErrNotFound) && log != nil {
+		if !errors.Is(err, apikey.ErrRefused) && log != nil {
 			log.Warn("auth.lookup_failed", "err", err)
 		}
 		return store.Principal{}, store.APIKey{}, false
 	}
-	if subtle.ConstantTimeCompare([]byte(key.Hash), []byte(hashed)) != 1 {
-		return store.Principal{}, store.APIKey{}, false
-	}
-	// Short-lived OAuth2 access tokens (issue #199, REQ-AND-AUTH-02)
-	// populate ExpiresAt; every other Bearer key (operator-issued,
-	// device token) leaves it zero and never expires this way. A zero
-	// ExpiresAt therefore always passes; a non-zero one must be in the
-	// future.
-	if !key.ExpiresAt.IsZero() && !clk.Now().Before(key.ExpiresAt) {
-		return store.Principal{}, store.APIKey{}, false
-	}
-	p, err := st.Meta().GetPrincipalByID(ctx, key.PrincipalID)
-	if err != nil {
-		if log != nil {
-			log.Warn("auth.principal_lookup_failed",
-				"err", err, "principal_id", key.PrincipalID)
-		}
-		return store.Principal{}, store.APIKey{}, false
-	}
-	// REQ-SUBACCT-02: a sub-principal is never authenticatable, on any
-	// credential kind. IsAuthenticatable also covers PrincipalFlagDisabled.
-	if !p.IsAuthenticatable() {
-		return store.Principal{}, store.APIKey{}, false
-	}
-	_ = st.Meta().TouchAPIKey(ctx, key.ID, clk.Now())
 	return p, key, true
 }
 

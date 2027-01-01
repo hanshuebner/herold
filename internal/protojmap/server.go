@@ -50,12 +50,6 @@ const (
 	ListenerModeImplicit
 )
 
-// APIKeyLookup resolves a presented API key hash to its stored row.
-// The Server uses the same scheme as protoadmin (Authorization: Bearer
-// hk_...) so a key issued under the admin surface authenticates JMAP
-// too.
-type APIKeyLookup func(ctx context.Context, hash string) (store.APIKey, error)
-
 // SessionResolver resolves a suite-session cookie on an inbound HTTP
 // request into the authenticated principal ID and its scope set.
 // Production wiring uses a closure over authsession.ResolveSessionWithScope
@@ -93,9 +87,6 @@ type Options struct {
 	MaxObjectsInSet int
 	// MaxCallsInRequest caps the methodCalls array length. Default 16.
 	MaxCallsInRequest int
-	// APIKeyLookup overrides the default store-backed lookup. Tests
-	// inject a fake; production wiring leaves it nil.
-	APIKeyLookup APIKeyLookup
 	// SessionResolver, when non-nil, enables cookie-based authentication
 	// on the public listener. The JMAP auth middleware calls it when no
 	// Authorization header is present on the request. Production wiring
@@ -163,7 +154,6 @@ type Server struct {
 	reg   *CapabilityRegistry
 	opts  Options
 
-	apikeyLookup        APIKeyLookup
 	sessionResolver     SessionResolver
 	sessionCookieConfig *authsession.SessionConfig
 
@@ -263,13 +253,6 @@ func NewServer(
 	s.stateCache = newSessionStateCache()
 	if src, ok := st.Meta().(store.DescriptorEpochSource); ok {
 		s.epochs = src.DescriptorEpochs()
-	}
-	if opts.APIKeyLookup != nil {
-		s.apikeyLookup = opts.APIKeyLookup
-	} else {
-		s.apikeyLookup = func(ctx context.Context, hash string) (store.APIKey, error) {
-			return st.Meta().GetAPIKeyByHash(ctx, hash)
-		}
 	}
 	s.sessionResolver = opts.SessionResolver
 	s.sessionCookieConfig = opts.SessionCookieConfig

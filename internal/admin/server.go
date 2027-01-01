@@ -3155,7 +3155,7 @@ func composeAdminAndUI(
 				SharedSecret:  sharedSecret,
 				CredentialTTL: time.Duration(cfg.Server.TURN.CredentialTTLSeconds) * time.Second,
 			},
-			Authn:       newCallAuthn(st, publicSessionResolver),
+			Authn:       newCallAuthn(st, clk, publicSessionResolver),
 			RingTimeout: time.Duration(cfg.Server.Call.RingTimeoutSeconds) * time.Second,
 		})
 		publicMux.Handle("/api/v1/call/credentials",

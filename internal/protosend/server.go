@@ -43,10 +43,6 @@ const (
 	defaultShutdownDrain               = 10 * time.Second
 )
 
-// APIKeyLookup resolves a presented API key hash to its stored row.
-// Defaults to store.Metadata.GetAPIKeyByHash; tests inject a fake.
-type APIKeyLookup func(ctx context.Context, hash string) (store.APIKey, error)
-
 // Options configures a Server.
 type Options struct {
 	// TLSStore holds certificates for Implicit-TLS listeners. Required
@@ -80,8 +76,6 @@ type Options struct {
 	WriteTimeout time.Duration
 	// ShutdownDrain bounds the graceful-shutdown window.
 	ShutdownDrain time.Duration
-	// APIKeyLookup overrides the default store-backed lookup.
-	APIKeyLookup APIKeyLookup
 	// Hostname is the local hostname used to mint Message-IDs when the
 	// caller-supplied message has none. Defaults to "localhost".
 	Hostname string
@@ -98,8 +92,7 @@ type Server struct {
 	logger *slog.Logger
 	opts   Options
 
-	rl           *rateLimiter
-	apikeyLookup APIKeyLookup
+	rl *rateLimiter
 
 	// dailyMu guards dailyCounts. Each principal's per-day counter is
 	// reset lazily when the calendar day rolls over.
@@ -182,13 +175,6 @@ func NewServer(
 		opts:        opts,
 		rl:          newRateLimiter(clk, opts.RateLimitPerKey, time.Minute),
 		dailyCounts: make(map[store.PrincipalID]dailyCounter),
-	}
-	if opts.APIKeyLookup != nil {
-		s.apikeyLookup = opts.APIKeyLookup
-	} else {
-		s.apikeyLookup = func(ctx context.Context, hash string) (store.APIKey, error) {
-			return st.Meta().GetAPIKeyByHash(ctx, hash)
-		}
 	}
 	return s
 }
