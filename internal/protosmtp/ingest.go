@@ -91,53 +91,7 @@ func (s *Server) IngestBytes(ctx context.Context, req IngestRequest) error {
 		source = "ingest"
 	}
 
-	// Mail-auth: DKIM / SPF (using SES-reported source IP per REQ-HOOK-SES-04)
-	// / DMARC / ARC. The IngestBytes caller holds req.Body as a []byte
-	// (SES path); the verifiers accept io.Reader so we wrap with
-	// bytes.NewReader. The body is not held twice: each verifier streams the
-	// reader forward and does not buffer the body.
-	var authResults mailauth.AuthResults
-	if req.LocalSubmission {
-		authResults.LocalSubmission = true
-	}
-	if s.dkim != nil && !req.LocalSubmission {
-		if dkimRes, err := s.dkim.Verify(ctx, bytes.NewReader(req.Body)); err == nil {
-			authResults.DKIM = dkimRes
-		} else {
-			s.log.WarnContext(ctx, "ingest: dkim verify error",
-				slog.String("activity", observe.ActivitySystem),
-				slog.String("subsystem", "protosmtp"),
-				slog.String("err", err.Error()))
-		}
-	}
-	if s.spf != nil && !req.LocalSubmission {
-		// REQ-HOOK-SES-04: SPF uses the SES-reported source IP, not the
-		// IP the SNS notification arrived from.
-		if spfRes, err := s.spf.Check(ctx, req.MailFrom, "", req.SourceIP); err == nil {
-			authResults.SPF = spfRes
-		} else {
-			s.log.WarnContext(ctx, "ingest: spf check error",
-				slog.String("activity", observe.ActivitySystem),
-				slog.String("subsystem", "protosmtp"),
-				slog.String("err", err.Error()))
-		}
-	}
-	if s.dmarc != nil && !req.LocalSubmission {
-		headerFrom := extractHeaderFrom(req.Body)
-		if dres, err := s.dmarc.Evaluate(ctx, headerFrom, authResults.SPF, authResults.DKIM); err == nil {
-			authResults.DMARC = dres
-		} else {
-			s.log.WarnContext(ctx, "ingest: dmarc evaluate error",
-				slog.String("activity", observe.ActivitySystem),
-				slog.String("subsystem", "protosmtp"),
-				slog.String("err", err.Error()))
-		}
-	}
-	if s.arc != nil && !req.LocalSubmission {
-		if arcRes, err := s.arc.Verify(ctx, bytes.NewReader(req.Body)); err == nil {
-			authResults.ARC = arcRes
-		}
-	}
+	authResults := s.ingestMailAuth(ctx, req)
 
 	authStr := renderAuthResults(s.opts.Hostname, authResults)
 	authResults.Raw = authStr
@@ -394,4 +348,59 @@ func domainOfRecipient(addr string) string {
 		return strings.ToLower(addr[i+1:])
 	}
 	return ""
+}
+
+// ingestMailAuth evaluates mail-auth for bytes that arrive outside an
+// SMTP session. A local submission carries the LocalSubmission mark in
+// place of verification results, and an empty SourceIP skips SPF.
+func (s *Server) ingestMailAuth(ctx context.Context, req IngestRequest) mailauth.AuthResults {
+	// Mail-auth: DKIM / SPF (using SES-reported source IP per REQ-HOOK-SES-04)
+	// / DMARC / ARC. The IngestBytes caller holds req.Body as a []byte
+	// (SES path); the verifiers accept io.Reader so we wrap with
+	// bytes.NewReader. The body is not held twice: each verifier streams the
+	// reader forward and does not buffer the body.
+	var authResults mailauth.AuthResults
+	if req.LocalSubmission {
+		authResults.LocalSubmission = true
+	}
+	if s.dkim != nil && !req.LocalSubmission {
+		if dkimRes, err := s.dkim.Verify(ctx, bytes.NewReader(req.Body)); err == nil {
+			authResults.DKIM = dkimRes
+		} else {
+			s.log.WarnContext(ctx, "ingest: dkim verify error",
+				slog.String("activity", observe.ActivitySystem),
+				slog.String("subsystem", "protosmtp"),
+				slog.String("err", err.Error()))
+		}
+	}
+	if s.spf != nil && !req.LocalSubmission && req.SourceIP != "" {
+		// REQ-HOOK-SES-04: SPF uses the SES-reported source IP, not the
+		// IP the SNS notification arrived from.
+		if spfRes, err := s.spf.Check(ctx, req.MailFrom, "", req.SourceIP); err == nil {
+			authResults.SPF = spfRes
+		} else {
+			s.log.WarnContext(ctx, "ingest: spf check error",
+				slog.String("activity", observe.ActivitySystem),
+				slog.String("subsystem", "protosmtp"),
+				slog.String("err", err.Error()))
+		}
+	}
+	if s.dmarc != nil && !req.LocalSubmission {
+		headerFrom := extractHeaderFrom(req.Body)
+		if dres, err := s.dmarc.Evaluate(ctx, headerFrom, authResults.SPF, authResults.DKIM); err == nil {
+			authResults.DMARC = dres
+		} else {
+			s.log.WarnContext(ctx, "ingest: dmarc evaluate error",
+				slog.String("activity", observe.ActivitySystem),
+				slog.String("subsystem", "protosmtp"),
+				slog.String("err", err.Error()))
+		}
+	}
+	if s.arc != nil && !req.LocalSubmission {
+		if arcRes, err := s.arc.Verify(ctx, bytes.NewReader(req.Body)); err == nil {
+			authResults.ARC = arcRes
+		}
+	}
+
+	return authResults
 }

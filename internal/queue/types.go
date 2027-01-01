@@ -93,6 +93,9 @@ type DeliveryRequest struct {
 	// delivery. The orchestrator never batches multiple recipients into
 	// one DeliveryRequest; one queue row is one DeliveryRequest.
 	Recipient string
+	// EnvelopeID is the submission the queue row belongs to; it stays
+	// the same across delivery attempts.
+	EnvelopeID EnvelopeID
 	// PrincipalID is the principal that submitted the message, or 0
 	// for mail the server produced itself (DSNs, forwarding fan-out).
 	PrincipalID store.PrincipalID

@@ -155,6 +155,10 @@ type ExpandInput struct {
 	// retry/resume concept, so Submissions there carry no idempotency
 	// key and fileArchive there is ungated (unchanged S1/S2 behaviour).
 	HeldPostID store.MailingListHeldPostID
+	// IdempotencyPrefix, when non-empty, keys the per-member
+	// submissions of a post that may be expanded again, such as a
+	// queued post whose delivery is retried.
+	IdempotencyPrefix string
 }
 
 // DropReason enumerates why Expand declined to fan out a post.
@@ -391,6 +395,9 @@ func (e *Expander) fanOut(ctx context.Context, ml store.MailingList, in ExpandIn
 		// content-addressed blob store dedups every Submit call below
 		// down to one stored blob regardless of roster size.
 		var idempKey string
+		if in.IdempotencyPrefix != "" {
+			idempKey = fmt.Sprintf("%s-member-%d", in.IdempotencyPrefix, m.ID)
+		}
 		if in.HeldPostID != 0 {
 			idempKey = fmt.Sprintf("%s-member-%d", heldPostIdempotencyPrefix(in.HeldPostID), m.ID)
 		}

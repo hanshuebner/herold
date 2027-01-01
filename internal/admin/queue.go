@@ -91,6 +91,12 @@ func (d outboundDeliverer) Deliver(ctx context.Context, req queue.DeliveryReques
 	return mapped, err
 }
 
+// listPoster is the slice of *protosmtp.Server that hands a queued post
+// to the mailing-list expander.
+type listPoster interface {
+	PostToList(ctx context.Context, post protosmtp.ListPost) (maillist.ExpandResult, error)
+}
+
 // localIngester is the slice of *protosmtp.Server that loopbackDeliverer
 // depends on, defined as an interface so tests can substitute a stub
 // without spinning up the full SMTP server.
@@ -109,6 +115,7 @@ type localIngester interface {
 // the body through the public internet.
 //
 // Non-local domains fall through to the wrapped outbound deliverer. A
+// list posting address goes to the list expander. A
 // list bounce address goes to the list's bounce processor. A hosted
 // address that is an external-target alias goes to the outbound
 // deliverer with the alias target as recipient; any other unknown hosted
@@ -122,6 +129,8 @@ type loopbackDeliverer struct {
 	log   *slog.Logger
 	// bounces is the processor inbound SMTP hands list bounces to.
 	bounces protosmtp.MailingListBounceProcessor
+	// lists expands posts to hosted lists.
+	lists listPoster
 }
 
 // addressResolver is the slice of *directory.Directory loopbackDeliverer
@@ -162,6 +171,8 @@ func (d loopbackDeliverer) Deliver(ctx context.Context, req queue.DeliveryReques
 		}, nil
 	case recipientListBounce:
 		return d.processListBounce(ctx, req, res)
+	case recipientList:
+		return d.postToList(ctx, req, res)
 	}
 	pid := res.pid
 	if d.log != nil {
@@ -247,6 +258,61 @@ func (d loopbackDeliverer) processListBounce(ctx context.Context, req queue.Deli
 	return queue.DeliveryOutcome{Status: queue.DeliveryStatusSuccess}, nil
 }
 
+// postToList expands a queued message for a list's posting address
+// (REQ-MLIST-13). The poster identity is the authenticated principal of
+// the queue row, as on SMTP submission; relayed bytes carry none and are
+// judged by their own signatures. A refusal by the posting policy or the
+// size limit fails permanently, so the queue sends the sender a failure
+// notice.
+func (d loopbackDeliverer) postToList(ctx context.Context, req queue.DeliveryRequest, res queuedRecipient) (queue.DeliveryOutcome, error) {
+	if d.lists == nil {
+		return queue.DeliveryOutcome{
+			Status: queue.DeliveryStatusTransient,
+			Detail: "mailing-list expansion unavailable",
+		}, nil
+	}
+	raw, err := io.ReadAll(req.Message)
+	if err != nil {
+		return queue.DeliveryOutcome{
+			Status: queue.DeliveryStatusTransient,
+			Detail: "list post: read message: " + err.Error(),
+		}, err
+	}
+	post := protosmtp.ListPost{
+		List:               res.list,
+		Raw:                raw,
+		MailFrom:           req.MailFrom,
+		AuthenticatedLocal: req.AuthenticatedLocal,
+		SubmitterID:        req.PrincipalID,
+		IdempotencyPrefix:  fmt.Sprintf("mlist-post-%s-%d", req.EnvelopeID, res.list.ID),
+	}
+	result, err := d.lists.PostToList(ctx, post)
+	if err != nil {
+		return queue.DeliveryOutcome{
+			Status: queue.DeliveryStatusTransient,
+			Detail: "list post: " + err.Error(),
+		}, nil
+	}
+	switch result.DropReason {
+	case maillist.DropReasonNotMember, maillist.DropReasonNotAnnouncer:
+		return queue.DeliveryOutcome{
+			Status:       queue.DeliveryStatusPermanent,
+			Code:         550,
+			EnhancedCode: "5.7.1",
+			Detail:       "the posting policy of " + res.list.PostingAddress + " does not admit this sender",
+		}, nil
+	case maillist.DropReasonOversize:
+		return queue.DeliveryOutcome{
+			Status:       queue.DeliveryStatusPermanent,
+			Code:         552,
+			EnhancedCode: "5.3.4",
+			Detail:       "message exceeds the size limit of " + res.list.PostingAddress,
+		}, nil
+	}
+	// Fanned out, held for moderation, or dropped by a loop guard.
+	return queue.DeliveryOutcome{Status: queue.DeliveryStatusSuccess}, nil
+}
+
 // forwardAlias sends a queued message to the external target of an alias.
 // The message stream, REQUIRETLS and the queue row's DSN parameters are
 // those of the alias recipient.
@@ -275,7 +341,7 @@ func (d loopbackDeliverer) forwardAlias(ctx context.Context, req queue.DeliveryR
 // address resolves to a principal on this server.
 //
 // The check is the resolution loopbackDeliverer performs at deliver time.
-// A list bounce address counts as local: its message is consumed here.
+// A list bounce or posting address counts as local: its message is consumed here.
 // The queue calls it before the DKIM signing step, so that a missing DKIM
 // key does not permanently fail delivery to a local recipient (re #43).
 // Every recipient that leaves this server -- a foreign domain, or an alias
@@ -293,7 +359,7 @@ func (lc localityChecker) IsLocalRecipient(ctx context.Context, rcpt string) boo
 		return false
 	}
 	res, err := resolveQueuedRecipient(ctx, lc.meta, lc.dir, lc.clk, rcpt)
-	return err == nil && (res.kind == recipientPrincipal || res.kind == recipientListBounce)
+	return err == nil && (res.kind == recipientPrincipal || res.kind == recipientListBounce || res.kind == recipientList)
 }
 
 // buildOutboundQueue constructs the production *queue.Queue alongside
@@ -359,6 +425,7 @@ func buildOutboundQueue(
 			log:   logger.With("subsystem", "queue-loopback"),
 
 			bounces: bounces,
+			lists:   smtpServer,
 		}
 		localChecker = localityChecker{
 			meta: st.Meta(),

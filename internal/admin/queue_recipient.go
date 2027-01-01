@@ -30,6 +30,8 @@ const (
 	recipientUndeliverable
 	// recipientListBounce is the VERP bounce address of a hosted list.
 	recipientListBounce
+	// recipientList is the posting address of a hosted list.
+	recipientList
 )
 
 // queuedRecipient is the resolution of one queued forward-path.
@@ -45,14 +47,14 @@ type queuedRecipient struct {
 	viaAlias bool
 	// detail describes a recipientUndeliverable result.
 	detail string
-	// list and token are set for recipientListBounce; the token is
-	// unverified.
+	// list is set for recipientList and recipientListBounce, token for
+	// the latter; the token is unverified.
 	list  store.MailingList
 	token string
 }
 
 // resolveQueuedRecipient resolves rcpt the way inbound RCPT TO does: a
-// list bounce address first, then a principal or internal alias, then an
+// list bounce or posting address first, then a principal or internal alias, then an
 // SRS return-path (the failure
 // notice for a forwarded message is addressed to one), then an
 // external-target alias. A target or decoded sender in a hosted domain is
@@ -79,6 +81,16 @@ func resolveQueuedRecipient(ctx context.Context, meta store.Metadata, dir addres
 		ml, token, err := maillist.LookupBounceAddress(ctx, meta, rawLocal, dom)
 		if err == nil {
 			res.kind, res.list, res.token = recipientListBounce, ml, token
+			return res, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return res, fmt.Errorf("mailing-list lookup: %w", err)
+		}
+		// The posting address comes ahead of the directory, which would
+		// resolve it to the list's group principal (REQ-MLIST-10).
+		ml, err = meta.GetMailingListByPostingAddress(ctx, local+"@"+dom)
+		if err == nil {
+			res.kind, res.list = recipientList, ml
 			return res, nil
 		}
 		if !errors.Is(err, store.ErrNotFound) {
