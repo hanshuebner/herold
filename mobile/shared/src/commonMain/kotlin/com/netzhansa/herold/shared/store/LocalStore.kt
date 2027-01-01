@@ -7,6 +7,7 @@ import com.netzhansa.herold.shared.domain.Identity
 import com.netzhansa.herold.shared.domain.Mailbox
 import com.netzhansa.herold.shared.domain.ManagedRule
 import com.netzhansa.herold.shared.domain.Thread
+import com.netzhansa.herold.shared.externalaccount.RefusedExternalAccount
 import com.netzhansa.herold.shared.outbox.NewOutboxEntry
 import com.netzhansa.herold.shared.outbox.OutboxEntry
 import com.netzhansa.herold.shared.outbox.OutboxState
@@ -210,6 +211,11 @@ interface LocalStore {
     suspend fun setPushRegistration(registration: PushRegistration?)
 
     suspend fun blobCacheSize(): Long
+
+    /** The external accounts whose sign-in is refused, in the server's order (REQ-AND-NAV-61). */
+    fun refusedExternalAccounts(): Flow<List<RefusedExternalAccount>>
+
+    suspend fun replaceRefusedExternalAccounts(accounts: List<RefusedExternalAccount>)
 
     /**
      * Drops every row of every account; used on sign-out

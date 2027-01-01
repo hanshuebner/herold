@@ -5,6 +5,8 @@ import app.cash.sqldelight.coroutines.mapToList
 import com.netzhansa.herold.shared.domain.Attachment
 import com.netzhansa.herold.shared.domain.CategoryDisposition
 import com.netzhansa.herold.shared.domain.MailAddress
+import com.netzhansa.herold.shared.externalaccount.ExternalAccountKind
+import com.netzhansa.herold.shared.externalaccount.RefusedExternalAccount
 import com.netzhansa.herold.shared.outbox.NewOutboxEntry
 import com.netzhansa.herold.shared.outbox.OutboxEntry
 import com.netzhansa.herold.shared.outbox.OutboxKind
@@ -582,6 +584,24 @@ class SqlDelightLocalStore(
         database.blobCacheQueries.totalSize().executeAsOne()
     }
 
+    override fun refusedExternalAccounts(): Flow<List<RefusedExternalAccount>> =
+        database.externalAccountQueries.selectAll().asFlow().mapToList(dispatcher).mapList { row ->
+            ExternalAccountKind.of(row.kind)?.let { RefusedExternalAccount(it, row.id, row.account) }
+        }.map { it.filterNotNull() }
+
+    override suspend fun replaceRefusedExternalAccounts(
+        accounts: List<RefusedExternalAccount>,
+    ) = withContext(dispatcher) {
+        database.transaction {
+            database.externalAccountQueries.deleteAll()
+            accounts.forEachIndexed { index, account ->
+                database.externalAccountQueries.insert(
+                    account.kind.wire, account.id, account.account, index.toLong(),
+                )
+            }
+        }
+    }
+
     override suspend fun clearAll(): List<OutboxEntry> = withContext(dispatcher) {
         // Read before the delete: what goes with the account is what the
         // caller has to account for (issue #420).
@@ -600,6 +620,7 @@ class SqlDelightLocalStore(
             database.outboxQueries.deleteAll()
             database.managedRuleQueries.deleteAll()
             database.pushRegistrationQueries.deleteAll()
+            database.externalAccountQueries.deleteAll()
             database.accountQueries.deleteAll()
         }
         blobFiles.deleteAll()

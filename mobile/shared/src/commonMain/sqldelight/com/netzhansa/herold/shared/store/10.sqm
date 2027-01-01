@@ -1,0 +1,10 @@
+-- Schema 10 -> 11: the external accounts whose sign-in is refused (issue
+-- #603). Additive: the table fills on the next foreground.
+
+CREATE TABLE refused_external_account (
+    kind TEXT NOT NULL,
+    id TEXT NOT NULL,
+    account TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (kind, id)
+);

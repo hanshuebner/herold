@@ -1,5 +1,6 @@
 package com.netzhansa.herold.shared.jmap
 
+import com.netzhansa.herold.shared.sync.ExternalAccountSync
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.header
@@ -84,7 +85,7 @@ class EventSourceClient(
     private var lastEventId: String? = null
 
     companion object {
-        val DEFAULT_TYPES = listOf("Email", "Mailbox", "Thread", "Identity")
+        val DEFAULT_TYPES = listOf("Email", "Mailbox", "Thread", "Identity", ExternalAccountSync.STATE_TYPE)
     }
 }
 

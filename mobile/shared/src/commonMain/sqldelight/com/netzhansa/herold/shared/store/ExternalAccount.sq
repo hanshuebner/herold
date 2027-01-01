@@ -1,0 +1,20 @@
+-- The principal's external accounts whose sign-in is refused
+-- (docs/design/android/requirements/05-navigation-shell.md REQ-AND-NAV-61),
+-- in the order the server lists them. Empty while every sign-in works.
+
+CREATE TABLE refused_external_account (
+    kind TEXT NOT NULL,
+    id TEXT NOT NULL,
+    account TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (kind, id)
+);
+
+selectAll:
+SELECT * FROM refused_external_account ORDER BY position;
+
+insert:
+INSERT OR REPLACE INTO refused_external_account(kind, id, account, position) VALUES (?, ?, ?, ?);
+
+deleteAll:
+DELETE FROM refused_external_account;

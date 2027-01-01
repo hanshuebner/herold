@@ -8,6 +8,7 @@ import com.netzhansa.herold.shared.domain.Mailbox
 import com.netzhansa.herold.shared.domain.MailboxRoles
 import com.netzhansa.herold.shared.domain.ManagedRule
 import com.netzhansa.herold.shared.domain.Thread
+import com.netzhansa.herold.shared.externalaccount.RefusedExternalAccount
 import com.netzhansa.herold.shared.outbox.NewOutboxEntry
 import com.netzhansa.herold.shared.outbox.OutboxEntry
 import com.netzhansa.herold.shared.outbox.OutboxState
@@ -355,6 +356,14 @@ class FakeLocalStore(
 
     override suspend fun blobCacheSize(): Long = blobs.values.sumOf { it.bytes.size.toLong() }
 
+    private val refusedRows = MutableStateFlow<List<RefusedExternalAccount>>(emptyList())
+
+    override fun refusedExternalAccounts(): Flow<List<RefusedExternalAccount>> = refusedRows
+
+    override suspend fun replaceRefusedExternalAccounts(accounts: List<RefusedExternalAccount>) {
+        refusedRows.value = accounts
+    }
+
     override suspend fun clearAll(): List<OutboxEntry> {
         val dropped = outboxRows.value
         accountRows.value = emptyList()
@@ -367,6 +376,7 @@ class FakeLocalStore(
         blobs.clear()
         outboxRows.value = emptyList()
         pushRow = null
+        refusedRows.value = emptyList()
         tombstones.clear()
         membershipHolds.clear()
         return dropped
