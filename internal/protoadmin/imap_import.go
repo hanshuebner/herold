@@ -753,12 +753,12 @@ func (s *Server) handleIMAPImportStatus(w http.ResponseWriter, r *http.Request) 
 	reach := s.reachOf(r.Context(), caller)
 	snap := []IMAPImportWorkerStatus{}
 	for _, st := range provider.Snapshot() {
-		if !reach.all() {
+		if !reach.All() {
 			pid, err := strconv.ParseUint(st.PrincipalID, 10, 64)
 			if err != nil {
 				continue
 			}
-			ok, err := reach.account(r.Context(), store.PrincipalID(pid))
+			ok, err := reach.Account(r.Context(), store.PrincipalID(pid))
 			if err != nil {
 				s.writeStoreError(w, r, err)
 				return

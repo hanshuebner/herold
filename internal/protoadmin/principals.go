@@ -9,9 +9,9 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 
+	"github.com/hanshuebner/herold/internal/adminreach"
 	"github.com/hanshuebner/herold/internal/directory"
 	"github.com/hanshuebner/herold/internal/observe"
 	"github.com/hanshuebner/herold/internal/store"
@@ -136,8 +136,8 @@ func (s *Server) handleListPrincipals(w http.ResponseWriter, r *http.Request) {
 
 // principalsInReach returns up to limit accounts after the cursor that the
 // caller of reach may act on.
-func (s *Server) principalsInReach(ctx context.Context, reach *adminReach, after store.PrincipalID, limit int) ([]store.Principal, error) {
-	if reach.all() {
+func (s *Server) principalsInReach(ctx context.Context, reach *adminreach.Reach, after store.PrincipalID, limit int) ([]store.Principal, error) {
+	if reach.All() {
 		return s.store.Meta().ListPrincipals(ctx, after, limit)
 	}
 	const page = 500
@@ -148,7 +148,7 @@ func (s *Server) principalsInReach(ctx context.Context, reach *adminReach, after
 			return nil, err
 		}
 		for _, p := range rows {
-			ok, err := reach.account(ctx, p.ID)
+			ok, err := reach.Account(ctx, p.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -213,7 +213,9 @@ func (s *Server) handleCreatePrincipal(w http.ResponseWriter, r *http.Request) {
 	}
 	// An operator creates accounts on its domains; creating operators is
 	// the super-admin's (REQ-ADM-307).
-	if !s.requireDomainReach(w, r, caller, emailDomainOf(strings.TrimSpace(req.Email))) {
+	// The new account takes the mail of its address, so the address is
+	// checked like any other account's.
+	if !s.requireAddressReach(w, r, caller, req.Email) {
 		return
 	}
 	// A new account has no second factor, so it is created without the

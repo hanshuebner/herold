@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hanshuebner/herold/internal/adminreach"
 	"github.com/hanshuebner/herold/internal/store"
 )
 
@@ -375,21 +376,21 @@ func (s *Server) handleQueueFlush(w http.ResponseWriter, r *http.Request) {
 // domains.
 func (s *Server) requireQueueItemReach(w http.ResponseWriter, r *http.Request, caller store.Principal, id store.QueueItemID) bool {
 	reach := s.reachOf(r.Context(), caller)
-	if reach.all() {
+	if reach.All() {
 		return true
 	}
 	domain := s.queueItemDomain(r.Context(), id)
-	return s.admit(w, r, caller, domain != "" && reach.domain(domain), nil)
+	return s.admit(w, r, caller, domain != "" && reach.Domain(domain), nil)
 }
 
 // countQueue counts the queue items of the caller's reach by state.
-func (s *Server) countQueue(ctx context.Context, reach *adminReach) (map[store.QueueState]int, error) {
-	if reach.all() {
+func (s *Server) countQueue(ctx context.Context, reach *adminreach.Reach) (map[store.QueueState]int, error) {
+	if reach.All() {
 		return s.store.Meta().CountQueueByState(ctx)
 	}
 	const page = 1000
 	counts := map[store.QueueState]int{}
-	filter := store.QueueFilter{SenderDomains: reach.scope.Domains, Limit: page}
+	filter := store.QueueFilter{SenderDomains: reach.Domains(), Limit: page}
 	for {
 		rows, err := s.store.Meta().ListQueueItems(ctx, filter)
 		if err != nil {

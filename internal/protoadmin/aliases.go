@@ -40,7 +40,7 @@ func (s *Server) handleListAliases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reach := s.reachOf(r.Context(), caller)
-	rows = slices.DeleteFunc(rows, func(a store.Alias) bool { return !reach.domain(a.Domain) })
+	rows = slices.DeleteFunc(rows, func(a store.Alias) bool { return !reach.Domain(a.Domain) })
 	items, err := s.aliasDTOs(r.Context(), rows...)
 	if err != nil {
 		s.writeStoreError(w, r, err)
@@ -132,8 +132,14 @@ func (s *Server) handleCreateAlias(w http.ResponseWriter, r *http.Request) {
 			"local and domain are required, and exactly one of target_principal_id / target_address must be set", "")
 		return
 	}
-	// The alias is an object of its domain; its target may be anywhere.
-	if !s.requireDomainReach(w, r, caller, req.Domain) {
+	// An operator creates an alias in its domains, at an address that
+	// delivers to no account out of reach, for an account in reach or an
+	// external address.
+	if !s.requireAddressReach(w, r, caller, req.LocalPart+"@"+req.Domain) {
+		return
+	}
+	if req.TargetPrincipalID != 0 &&
+		!s.requireAccountReach(w, r, caller, store.PrincipalID(req.TargetPrincipalID)) {
 		return
 	}
 	targetAddress, ok := s.checkAliasTarget(w, r, store.PrincipalID(req.TargetPrincipalID), targetAddress)
@@ -227,6 +233,9 @@ func (s *Server) handleUpdateAlias(w http.ResponseWriter, r *http.Request) {
 		var pid uint64
 		if err := json.Unmarshal(req.TargetPrincipalID, &pid); err != nil || pid == 0 {
 			refuse("target_principal_id must be a positive number")
+			return
+		}
+		if !s.requireAccountReach(w, r, caller, store.PrincipalID(pid)) {
 			return
 		}
 		if _, ok := s.checkAliasTarget(w, r, store.PrincipalID(pid), ""); !ok {
@@ -332,8 +341,10 @@ func (s *Server) aliasByID(ctx context.Context, id store.AliasID) (store.Alias, 
 	return store.Alias{}, false, nil
 }
 
-// aliasInReach loads an alias the caller may administer. It writes the
-// response and returns false otherwise.
+// aliasInReach loads an alias the caller may administer: one of its
+// domains whose target account, if it has one, is in reach, so that mail of
+// other accounts is never redirected. It writes the response and returns
+// false otherwise.
 func (s *Server) aliasInReach(w http.ResponseWriter, r *http.Request, caller store.Principal, id store.AliasID) (store.Alias, bool) {
 	a, found, err := s.aliasByID(r.Context(), id)
 	if err != nil {
@@ -342,9 +353,13 @@ func (s *Server) aliasInReach(w http.ResponseWriter, r *http.Request, caller sto
 	}
 	reach := s.reachOf(r.Context(), caller)
 	switch {
-	case found && reach.domain(a.Domain):
-		return a, true
-	case reach.all():
+	case found && reach.Domain(a.Domain):
+		if a.TargetPrincipal == 0 {
+			return a, true
+		}
+		ok, err := reach.Account(r.Context(), a.TargetPrincipal)
+		return a, s.admit(w, r, caller, ok, err)
+	case reach.All():
 		writeProblem(w, r, http.StatusNotFound, "not_found", "alias not found", "")
 	default:
 		s.refuseOutOfReach(w, r, caller)

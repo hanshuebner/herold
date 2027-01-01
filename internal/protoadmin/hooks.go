@@ -1,7 +1,6 @@
 package protoadmin
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -155,7 +154,7 @@ func (s *Server) handleListWebhooks(w http.ResponseWriter, r *http.Request) {
 	reach := s.reachOf(r.Context(), caller)
 	items := make([]webhookDTO, 0, len(rows))
 	for _, h := range rows {
-		ok, err := reach.webhook(r.Context(), h)
+		ok, err := reach.Webhook(r.Context(), h)
 		if err != nil {
 			s.writeStoreError(w, r, err)
 			return
@@ -329,7 +328,7 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 	if req.RetryPolicy != nil {
 		hook.RetryPolicy = *req.RetryPolicy
 	}
-	if ok, err := s.reachOf(r.Context(), caller).webhook(r.Context(), hook); !s.admit(w, r, caller, ok, err) {
+	if ok, err := s.reachOf(r.Context(), caller).Webhook(r.Context(), hook); !s.admit(w, r, caller, ok, err) {
 		return
 	}
 	inserted, err := s.store.Meta().InsertWebhook(r.Context(), hook)
@@ -498,31 +497,12 @@ func webhookDomain(h store.Webhook) string {
 	return ""
 }
 
-// webhook reports whether the caller may administer h: a subscription of
-// an account, of an address or of a domain.
-func (a *adminReach) webhook(ctx context.Context, h store.Webhook) (bool, error) {
-	if a.all() {
-		return true, nil
-	}
-	if h.OwnerKind == store.WebhookOwnerPrincipal {
-		pid, err := strconv.ParseUint(h.OwnerID, 10, 64)
-		if err != nil {
-			return a.address(ctx, h.OwnerID)
-		}
-		return a.account(ctx, store.PrincipalID(pid))
-	}
-	if strings.Contains(h.OwnerID, "@") {
-		return a.address(ctx, h.OwnerID)
-	}
-	return a.domain(h.OwnerID), nil
-}
-
 // webhookInReach loads a webhook the caller may administer. It writes the
 // response and returns false otherwise.
 func (s *Server) webhookInReach(w http.ResponseWriter, r *http.Request, caller store.Principal, id store.WebhookID) (store.Webhook, bool) {
 	reach := s.reachOf(r.Context(), caller)
 	hook, err := s.store.Meta().GetWebhook(r.Context(), id)
-	if errors.Is(err, store.ErrNotFound) && !reach.all() {
+	if errors.Is(err, store.ErrNotFound) && !reach.All() {
 		s.refuseOutOfReach(w, r, caller)
 		return hook, false
 	}
@@ -530,7 +510,7 @@ func (s *Server) webhookInReach(w http.ResponseWriter, r *http.Request, caller s
 		s.writeHookError(w, r, err)
 		return hook, false
 	}
-	ok, err := reach.webhook(r.Context(), hook)
+	ok, err := reach.Webhook(r.Context(), hook)
 	return hook, s.admit(w, r, caller, ok, err)
 }
 

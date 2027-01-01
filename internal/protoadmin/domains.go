@@ -28,7 +28,7 @@ func (s *Server) handleListDomains(w http.ResponseWriter, r *http.Request) {
 	reach := s.reachOf(r.Context(), caller)
 	items := make([]domainDTO, 0, len(rows))
 	for _, d := range rows {
-		if reach.domain(d.Name) {
+		if reach.Domain(d.Name) {
 			items = append(items, toDomainDTO(d))
 		}
 	}

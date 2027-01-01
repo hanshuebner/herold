@@ -175,7 +175,7 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 		ok = false
 		if s.adminElevated(r, caller) {
 			var err error
-			ok, err = s.reachOf(r.Context(), caller).account(r.Context(), status.PrincipalID)
+			ok, err = s.reachOf(r.Context(), caller).Account(r.Context(), status.PrincipalID)
 			if err != nil {
 				s.writeStoreError(w, r, err)
 				return

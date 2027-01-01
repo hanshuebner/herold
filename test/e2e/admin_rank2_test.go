@@ -1,0 +1,135 @@
+package e2e
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+	"testing"
+
+	"github.com/hanshuebner/herold/internal/store"
+)
+
+func idPath(base string, id uint64) string { return base + "/" + strconv.FormatUint(id, 10) }
+
+// An operator names an account in an alias, as a list owner or as a
+// moderator only when the account is in reach, so that it cannot take an
+// account away from that account's operator (re #634).
+func TestNamingAnAccountTakesReach(t *testing.T) {
+	runStepUpCase(t, func(t *testing.T, e *reachEnv) {
+		op := e.as(e.operator)
+		other := e.account(t, "other@"+reachForeignDomain, 0)
+		own := e.ownTarget()
+		aliasPath := idPath("/api/v1/aliases", uint64(e.alias("mine", reachOwnDomain, own).ID))
+		l := e.list(reachOwnDomain)
+		listPath := idPath("/api/v1/lists", uint64(l.ID))
+		for name, c := range map[string]struct {
+			method, url string
+			body        any
+		}{
+			"alias for": {"POST", "/api/v1/aliases",
+				map[string]any{"local": "grab", "domain": reachOwnDomain, "target_principal_id": other}},
+			"alias repointed to": {"PATCH", aliasPath, map[string]any{"target_principal_id": other}},
+			"list owner": {"POST", "/api/v1/lists",
+				map[string]any{"posting_address": "l" + e.next() + "@" + reachOwnDomain, "display_name": "L", "owner_principal_id": other, "arc_seal": false}},
+			"list handed to": {"PATCH", listPath, map[string]any{"owner_principal_id": other}},
+			"moderator":      {"POST", listPath + "/moderators", map[string]any{"principal_id": other}},
+		} {
+			if status, body := op(c.method, c.url, c.body); status != http.StatusForbidden {
+				t.Errorf("%s an account of another domain: %d %s", name, status, body)
+			}
+		}
+	})
+}
+
+// Redirecting or creating an address that delivers to an account out of
+// reach takes reach over that account.
+func TestAddressOfAnAccountOutOfReachStays(t *testing.T) {
+	runStepUpCase(t, func(t *testing.T, e *reachEnv) {
+		op := e.as(e.operator)
+		root := e.account(t, "root@"+reachOwnDomain, store.PrincipalFlagAdmin|store.PrincipalFlagSuperAdmin)
+		a := e.alias("postmaster", reachOwnDomain, root)
+		path := idPath("/api/v1/aliases", uint64(a.ID))
+		own := e.ownTarget()
+		if status, body := op(http.MethodPatch, path, map[string]any{"target_principal_id": own}); status != http.StatusForbidden {
+			t.Errorf("repoint the superadmin's alias: %d %s", status, body)
+		}
+		if status, body := op(http.MethodDelete, path, nil); status != http.StatusForbidden {
+			t.Errorf("delete the superadmin's alias: %d %s", status, body)
+		}
+		// An account takes the mail of its address from an alias of it.
+		status, body := op(http.MethodPost, "/api/v1/principals",
+			map[string]any{"email": "postmaster@" + reachOwnDomain, "random_password": true})
+		if status != http.StatusForbidden {
+			t.Errorf("account at the superadmin's alias address: %d %s", status, body)
+		}
+		status, body = op(http.MethodPost, "/api/v1/webhooks", map[string]any{
+			"target_kind": "address", "target_value": "root@" + reachOwnDomain, "target_url": "https://hooks.invalid/x"})
+		if status != http.StatusForbidden {
+			t.Errorf("webhook on the superadmin's address: %d %s", status, body)
+		}
+	})
+}
+
+// The sub-accounts of an account count as the account: their addresses,
+// aliases and rights decide its reach with its own.
+func TestSubAccountsCountForTheParent(t *testing.T) {
+	runStepUpCase(t, func(t *testing.T, e *reachEnv) {
+		ctx := context.Background()
+		op := e.as(e.operator)
+		sub := func(parent store.PrincipalID, email string) store.PrincipalID {
+			p, err := e.st.Meta().InsertSubPrincipal(ctx, parent, store.Principal{
+				Kind: store.PrincipalKindSubAccount, CanonicalEmail: email,
+			})
+			e.must(err)
+			return p.ID
+		}
+		want := func(name string, pid store.PrincipalID, status int) {
+			t.Helper()
+			if got, body := op(http.MethodGet, principalPath(pid), nil); got != status {
+				t.Errorf("%s: %d %s, want %d", name, got, body, status)
+			}
+		}
+		p := e.ownTarget()
+		sub(p, "side"+e.next()+"@"+reachForeignDomain)
+		want("sub-account on another hosted domain", p, http.StatusForbidden)
+
+		p = e.ownTarget()
+		s := sub(p, "me"+e.next()+"@mail.elsewhere.test")
+		want("sub-account hosted elsewhere", p, http.StatusOK)
+		want("the sub-account itself", s, http.StatusOK)
+		e.alias("sub"+e.next(), reachForeignDomain, s)
+		want("alias of the sub-account on another domain", p, http.StatusForbidden)
+
+		p = e.ownTarget()
+		s = sub(p, "x"+e.next()+"@"+reachOwnDomain)
+		e.domainGrant(s, reachForeignDomain)
+		want("right of the sub-account", p, http.StatusForbidden)
+
+		foreign := e.account(t, "far@"+reachForeignDomain, 0)
+		want("sub-account of a foreign account", sub(foreign, "near"+e.next()+"@"+reachOwnDomain), http.StatusForbidden)
+	})
+}
+
+// An account with a right on the server, or on a list of another domain,
+// is out of an operator's reach.
+func TestRightsBeyondTheOperatorKeepAnAccountOutOfReach(t *testing.T) {
+	runStepUpCase(t, func(t *testing.T, e *reachEnv) {
+		ctx := context.Background()
+		op := e.as(e.operator)
+		grant := func(pid store.PrincipalID, kind store.GrantResourceKind, id string, level store.GrantLevel) {
+			_, err := e.st.Meta().InsertGrant(ctx, store.Grant{
+				SubjectKind: store.GrantSubjectPrincipal, SubjectID: uint64(pid),
+				ResourceKind: kind, ResourceID: id, Level: level, Provenance: store.GrantProvenanceLocal,
+			})
+			e.must(err)
+		}
+		server, lister := e.ownTarget(), e.ownTarget()
+		grant(server, store.GrantResourceServer, "", store.GrantLevelSuperadmin)
+		grant(lister, store.GrantResourceList, strconv.FormatUint(uint64(e.list(reachForeignDomain).ID), 10), store.GrantLevelModerator)
+		for name, pid := range map[string]store.PrincipalID{"server grant": server, "list of another domain": lister} {
+			if status, body := op(http.MethodGet, principalPath(pid), nil); status != http.StatusForbidden {
+				t.Errorf("%s: %d %s", name, status, body)
+			}
+		}
+	})
+}

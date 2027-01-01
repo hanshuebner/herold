@@ -361,8 +361,14 @@ func (s *Server) handleCreateMailingList(w http.ResponseWriter, r *http.Request)
 	if !s.requireMlistDomainAccess(w, r, caller, domain) {
 		return
 	}
+	if !s.requireAddressReach(w, r, caller, address) {
+		return
+	}
 	ownerID := caller.ID
 	if req.OwnerPrincipal != 0 {
+		if !s.requireAccountReach(w, r, caller, store.PrincipalID(req.OwnerPrincipal)) {
+			return
+		}
 		owner, err := s.store.Meta().GetPrincipalByID(r.Context(), store.PrincipalID(req.OwnerPrincipal))
 		if err != nil {
 			writeProblem(w, r, http.StatusBadRequest, "validation_failed",
@@ -584,6 +590,10 @@ func (s *Server) handlePatchMailingList(w http.ResponseWriter, r *http.Request) 
 		l.DisplayName = *req.DisplayName
 	}
 	if req.OwnerPrincipal != nil {
+		if store.PrincipalID(*req.OwnerPrincipal) != oldOwner &&
+			!s.requireAccountReach(w, r, caller, store.PrincipalID(*req.OwnerPrincipal)) {
+			return
+		}
 		owner, err := s.store.Meta().GetPrincipalByID(r.Context(), store.PrincipalID(*req.OwnerPrincipal))
 		if err != nil {
 			writeProblem(w, r, http.StatusBadRequest, "validation_failed",

@@ -87,6 +87,9 @@ func (s *Server) handleAddMailingListModerator(w http.ResponseWriter, r *http.Re
 		return
 	}
 	target := store.PrincipalID(req.PrincipalID)
+	if !s.requireAccountReach(w, r, caller, target) {
+		return
+	}
 	if _, err := s.store.Meta().GetPrincipalByID(r.Context(), target); err != nil {
 		writeProblem(w, r, http.StatusBadRequest, "validation_failed",
 			"principal_id does not reference a known account", "")
