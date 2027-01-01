@@ -5,11 +5,9 @@ package admin
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"time"
 
-	"github.com/hanshuebner/herold/internal/maillist"
 	"github.com/hanshuebner/herold/internal/protosmtp"
 	"github.com/hanshuebner/herold/internal/sesinbound"
 	"github.com/hanshuebner/herold/internal/store"
@@ -19,36 +17,16 @@ import (
 // protosmtp.Server.IngestBytes.  It resolves envelope recipients to local
 // principal IDs before passing the request to the pipeline.
 type sesPipelineAdapter struct {
-	smtp interface {
-		localIngester
-		listPoster
-	}
+	smtp *protosmtp.Server
 	meta store.Metadata
 }
 
 // Ingest implements sesinbound.Pipeline.
 func (a *sesPipelineAdapter) Ingest(ctx context.Context, req sesinbound.IngestMsg) error {
 	var rcpts []protosmtp.IngestRecipient
-	posted := 0
 	for _, addr := range req.EnvelopeTo {
 		localPart, domain := splitEmailAddr(addr)
 		if localPart == "" {
-			continue
-		}
-		ml, isList, err := maillist.ListForAddress(ctx, a.meta, addr)
-		if err != nil {
-			return fmt.Errorf("ses_inbound: %w", err)
-		}
-		if isList {
-			if _, err := a.smtp.PostToList(ctx, protosmtp.ListPost{
-				List:              ml,
-				Raw:               req.Body,
-				MailFrom:          req.MailFrom,
-				IdempotencyPrefix: fmt.Sprintf("mlist-ses-%x-%d", sha256.Sum256(req.Body), ml.ID),
-			}); err != nil {
-				return fmt.Errorf("ses_inbound: post to %s: %w", ml.PostingAddress, err)
-			}
-			posted++
 			continue
 		}
 		pid, err := a.meta.ResolveAlias(ctx, localPart, domain)
@@ -70,9 +48,6 @@ func (a *sesPipelineAdapter) Ingest(ctx context.Context, req sesinbound.IngestMs
 		// messages for domains this herold instance owns.
 	}
 	if len(rcpts) == 0 {
-		if posted > 0 {
-			return nil
-		}
 		return fmt.Errorf("ses_inbound: no local recipients found in %v", req.EnvelopeTo)
 	}
 	return a.smtp.IngestBytes(ctx, protosmtp.IngestRequest{
