@@ -212,6 +212,8 @@ export const en = {
   'principals.create.grantAdmin': 'Grant admin privileges',
   'principals.create.submit': 'Create account',
   'principals.create.submitting': 'Creating...',
+  'principals.create.adminPending':
+    'The account {email} was created without administrator rights. Once its owner has set up TOTP, grant the rights in the account details.',
   'principals.error.loadFailed': 'Failed to load accounts',
   'principals.error.loadMoreFailed': 'Failed to load more accounts',
   'principals.error.createFailed': 'Create failed',
@@ -1081,6 +1083,8 @@ export const en = {
   'apps.error.disableFailed': 'Failed to disable the app',
   'apps.error.accessFailed': 'Failed to update access',
   'apps.error.removeFailed': 'Failed to remove the app',
+  'secondFactor.required.grant':
+    'Not changed. An account needs a second factor before it gets administrator rights. Its owner first sets up TOTP, or links a sign-in provider that counts as a second factor.',
   'secondFactor.refused.totp': 'Not switched off. An administrator needs a second factor, and these accounts would have none: {accounts}. First link a sign-in provider that counts as a second factor, or remove the administrator role.',
   'secondFactor.refused.change': 'Not changed. An administrator needs a second factor, and these accounts would have none: {accounts}. First set up TOTP for them or remove their administrator role, then try again.',
 };

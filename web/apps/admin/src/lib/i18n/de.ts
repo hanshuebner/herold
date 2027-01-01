@@ -210,6 +210,8 @@ export const de = {
   'principals.create.grantAdmin': 'Admin-Rechte gewähren',
   'principals.create.submit': 'Konto erstellen',
   'principals.create.submitting': 'Wird erstellt...',
+  'principals.create.adminPending':
+    'Das Konto {email} wurde ohne Administratorrechte angelegt. Sobald die Person TOTP eingerichtet hat, erteilen Sie die Rechte in den Kontodetails.',
   'principals.error.loadFailed': 'Konten konnten nicht geladen werden',
   'principals.error.loadMoreFailed': 'Weitere Konten konnten nicht geladen werden',
   'principals.error.createFailed': 'Erstellen fehlgeschlagen',
@@ -1088,6 +1090,8 @@ export const de = {
   'apps.error.disableFailed': 'Die App konnte nicht deaktiviert werden',
   'apps.error.accessFailed': 'Der Zugriff konnte nicht geändert werden',
   'apps.error.removeFailed': 'Die App konnte nicht entfernt werden',
+  'secondFactor.required.grant':
+    'Nicht geändert. Ein Konto braucht einen zweiten Faktor, bevor es Administratorrechte erhält. Die Person richtet zuerst TOTP ein oder verknüpft einen Anmeldeanbieter, der als zweiter Faktor zählt.',
   'secondFactor.refused.totp': 'Nicht deaktiviert. Administratoren brauchen einen zweiten Faktor, und diese Konten hätten dann keinen: {accounts}. Verknüpfen Sie zuerst einen Anmeldeanbieter, der als zweiter Faktor zählt, oder entziehen Sie die Administratorrolle.',
   'secondFactor.refused.change': 'Nicht geändert. Administratoren brauchen einen zweiten Faktor, und diese Konten hätten dann keinen: {accounts}. Richten Sie für sie zuerst TOTP ein oder entziehen Sie ihnen die Administratorrolle und versuchen Sie es dann erneut.',
 };

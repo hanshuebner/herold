@@ -94,9 +94,10 @@ herold domain remove example.com
 ```
 
 Removing a domain deletes the domain and all its aliases; the audit
-record `domain.delete` states how many (`aliases_removed`). Accounts,
-mailing lists, DKIM keys and operator grants that name the domain stay.
-Take a backup first.
+record `domain.delete` states how many (`aliases_removed`). The
+domain's DKIM keys, the operator rights for it (`grants_removed`) and
+the claim-mapping rules that confer them go with it. Accounts and
+mailing lists that name the domain stay. Take a backup first.
 
 A database can hold aliases of domains removed by an earlier release,
 which kept them. They take effect again when the domain is re-added. To
@@ -206,6 +207,57 @@ herold principal enable user@example.com
 
 Both verbs are read-modify-write wrappers around
 `PATCH /api/v1/principals/{id}` with the `flags` array.
+
+### Create an admin
+
+An admin has a second factor, so creating one takes three steps. The
+first account of a new server is the exception: `herold bootstrap`
+makes it the super-admin.
+
+1. Create the account. A request to `POST /api/v1/principals` that
+   carries the `admin` flag, as the admin app's "Grant admin
+   privileges" box does, creates the account without it and answers
+   with `totp_enrollment_required` and a `notice`.
+2. The account's owner signs in and sets up TOTP, or links a sign-in
+   provider that counts as a second factor.
+3. Grant the role: `herold principal grant-admin user@example.com`, or
+   the admin box in the account's details. Only a super-admin can.
+
+### Super-admin and domain operators
+
+A **super-admin** administers the whole server. An account with the
+admin role and without super-admin rights is a **domain operator**; the
+super-admin assigns its domains:
+
+```bash
+herold operator assign-domain <account-id> example.com
+herold operator revoke-domain <account-id> example.com
+herold operator list
+```
+
+An operator without a domain administers nothing but its own account.
+An operator with domains
+
+- creates, reads, changes and removes accounts whose addresses (the
+  account's own address and its aliases) are all in those domains, and
+  that hold no right the operator lacks. Super-admins, accounts with an
+  address on another domain, and accounts with rights on another domain
+  or list are out of reach.
+- manages the aliases, mailing lists, webhooks, attachment policies and
+  queued mail of those domains, and reads their DKIM keys and DNS
+  checks. An alias may point to an account anywhere.
+- sees its domains' part of the audit log, system events, message
+  research and spam log.
+
+Server-wide settings are the super-admin's: domains, DKIM key changes,
+granting the admin role, sign-in providers, certificates, spam policy,
+registered apps, OAuth clients, client logs and bug reports. A request
+outside an operator's rights answers `403`, whether or not the named
+thing exists.
+
+An API key with the `admin` scope is created by an admin; a
+`bug-reports` key, which reads the reports of every account, by a
+super-admin.
 REQ-ADM-101 lists `disable` and `enable` as distinct verbs.
 
 ### Delete (with cascade)
@@ -362,6 +414,57 @@ herold principal revoke-admin user@example.com
 Both verbs are read-modify-write wrappers around
 `PATCH /api/v1/principals/{id}` with the `flags` array.
 
+### Create an admin
+
+An admin has a second factor, so creating one takes three steps. The
+first account of a new server is the exception: `herold bootstrap`
+makes it the super-admin.
+
+1. Create the account. A request to `POST /api/v1/principals` that
+   carries the `admin` flag, as the admin app's "Grant admin
+   privileges" box does, creates the account without it and answers
+   with `totp_enrollment_required` and a `notice`.
+2. The account's owner signs in and sets up TOTP, or links a sign-in
+   provider that counts as a second factor.
+3. Grant the role: `herold principal grant-admin user@example.com`, or
+   the admin box in the account's details. Only a super-admin can.
+
+### Super-admin and domain operators
+
+A **super-admin** administers the whole server. An account with the
+admin role and without super-admin rights is a **domain operator**; the
+super-admin assigns its domains:
+
+```bash
+herold operator assign-domain <account-id> example.com
+herold operator revoke-domain <account-id> example.com
+herold operator list
+```
+
+An operator without a domain administers nothing but its own account.
+An operator with domains
+
+- creates, reads, changes and removes accounts whose addresses (the
+  account's own address and its aliases) are all in those domains, and
+  that hold no right the operator lacks. Super-admins, accounts with an
+  address on another domain, and accounts with rights on another domain
+  or list are out of reach.
+- manages the aliases, mailing lists, webhooks, attachment policies and
+  queued mail of those domains, and reads their DKIM keys and DNS
+  checks. An alias may point to an account anywhere.
+- sees its domains' part of the audit log, system events, message
+  research and spam log.
+
+Server-wide settings are the super-admin's: domains, DKIM key changes,
+granting the admin role, sign-in providers, certificates, spam policy,
+registered apps, OAuth clients, client logs and bug reports. A request
+outside an operator's rights answers `403`, whether or not the named
+thing exists.
+
+An API key with the `admin` scope is created by an admin; a
+`bug-reports` key, which reads the reports of every account, by a
+super-admin.
+
 ### Mandatory TOTP for the admin role (REQ-AUTH-44)
 
 The admin REST surface refuses to mint an admin-scoped session for an
@@ -443,7 +546,9 @@ Flags:
   restarts. An admin replaces an authenticator this way too: herold
   refuses to disable the only second factor of an admin.
 - `--mint-api-key` — mint a fresh one-shot Bearer key for the named
-  account. The key is printed once and saved to
+  account. The key is valid for one hour; the command prints when it
+  ends. Enrol TOTP within that time, or run the command again. The key
+  is printed once and saved to
   `~/.herold/credentials.toml` (pass `--save-credentials=false` to
   skip the save). The key is one-shot: it is consumed automatically
   on the first successful `POST /api/v1/principals/{pid}/totp/confirm`,
@@ -469,7 +574,7 @@ herold --system-config /etc/herold/system.toml recover \
 # recover: one-shot recovery API key minted
 #   email:   admin@example.com
 #   api_key: hk_...
-# the key is consumed after the first successful TOTP confirm.
+# the key is valid until 2026-05-01T13:00:00Z and is consumed after the first successful TOTP confirm.
 # credentials saved to /home/operator/.herold/credentials.toml
 ```
 
@@ -482,6 +587,8 @@ After running `herold recover`:
    `POST /api/v1/principals/{pid}/totp/confirm` with the first code.
 4. The recovery key is consumed at step 3. Normal password+TOTP
    sign-in is now available.
+
+Steps 2 and 3 fit within the key's hour.
 
 The one-shot key enrols TOTP also for an account whose second factor is
 a linked provider, which any other key of that account cannot.

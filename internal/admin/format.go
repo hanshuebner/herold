@@ -229,6 +229,11 @@ func writePrincipalHuman(w io.Writer, out map[string]any) error {
 	if pw := sval(out, "generated_password"); pw != "" {
 		rows = append(rows, [2]string{"generated_password", pw})
 	}
+	// notice is present when the server did less than asked, such as
+	// creating an account without the admin role.
+	if n := sval(out, "notice"); n != "" {
+		rows = append(rows, [2]string{"notice", n})
+	}
 	cliout.KV(w, rows)
 	return nil
 }

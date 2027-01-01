@@ -117,14 +117,25 @@ class PrincipalsState {
     await this.load();
   }
 
-  async create(payload: CreatePrincipalPayload): Promise<{ ok: boolean; errorMessage: string | null; id?: number }> {
-    const result = await apiPost<{ id: number }>('/api/v1/principals', payload);
+  async create(
+    payload: CreatePrincipalPayload,
+  ): Promise<{ ok: boolean; errorMessage: string | null; id?: number; adminPending?: boolean }> {
+    const { admin, ...fields } = payload;
+    const result = await apiPost<{ id: number; totp_enrollment_required?: boolean }>(
+      '/api/v1/principals',
+      admin ? { ...fields, flags: ['admin'] } : fields,
+    );
     if (!result.ok) {
       return { ok: false, errorMessage: result.errorMessage ?? t('principals.error.createFailed') };
     }
     // Reload the full list so the new item appears.
     await this.load();
-    return { ok: true, errorMessage: null, id: result.data?.id };
+    return {
+      ok: true,
+      errorMessage: null,
+      id: result.data?.id,
+      adminPending: result.data?.totp_enrollment_required === true,
+    };
   }
 }
 

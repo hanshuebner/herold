@@ -12,6 +12,7 @@
   let createDisplayName = $state('');
   let createAdmin = $state(false);
   let createError = $state<string | null>(null);
+  let createNotice = $state<string | null>(null);
   let createSubmitting = $state(false);
 
   $effect(() => {
@@ -27,6 +28,7 @@
     createDisplayName = '';
     createAdmin = false;
     createError = null;
+    createNotice = null;
     createOpen = true;
   }
 
@@ -51,6 +53,7 @@
     e.preventDefault();
     if (createSubmitting) return;
     createError = null;
+    createNotice = null;
     createSubmitting = true;
 
     const payload: CreatePrincipalPayload = {
@@ -66,6 +69,10 @@
     if (!result.ok) {
       createError = result.errorMessage;
       return;
+    }
+
+    if (result.adminPending) {
+      createNotice = t('principals.create.adminPending', { email: payload.email });
     }
 
     // Keep modal open so the operator can create more principals.
@@ -231,6 +238,9 @@
 
     {#if createError}
       <p class="form-error" role="alert">{createError}</p>
+    {/if}
+    {#if createNotice}
+      <p class="form-notice" role="status">{createNotice}</p>
     {/if}
 
     <div class="form-actions">
@@ -513,6 +523,16 @@
     background: color-mix(in srgb, var(--support-error) 10%, transparent);
     border-radius: var(--radius-md);
     border-left: 3px solid var(--support-error);
+  }
+
+  .form-notice {
+    font-size: var(--type-body-compact-01-size);
+    color: var(--text-primary);
+    padding: var(--spacing-03) var(--spacing-04);
+    background: var(--layer-01);
+    border-left: 3px solid var(--interactive);
+    border-radius: var(--radius-md);
+    margin: 0;
   }
 
   .form-actions {
