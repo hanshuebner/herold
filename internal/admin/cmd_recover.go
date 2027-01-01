@@ -42,8 +42,8 @@ actions.  Requires host access (same trust level as direct DB surgery).
 At least one of --reset-totp and --mint-api-key must be supplied.
 
 --reset-totp clears the principal's TOTP secret and disables the
-TOTPEnabled flag.  The principal can subsequently re-enroll via the
-TOTP endpoints.
+TOTPEnabled flag, and ends the principal's web sessions.  The principal
+can subsequently re-enroll via the TOTP endpoints.
 
 --mint-api-key mints a fresh one-shot Bearer token for the principal.
 The key is consumed automatically after the first successful
@@ -88,6 +88,20 @@ Audit entries are written to the store for every action performed.
 				p.Flags &^= store.PrincipalFlagTOTPEnabled
 				if err := st.Meta().UpdatePrincipal(ctx, p); err != nil {
 					return fmt.Errorf("recover: clear TOTP: %w", err)
+				}
+				// A session opened before the reset must not be the one that
+				// enrols the next TOTP.
+				sessions, err := st.Meta().ListSessionsByPrincipal(ctx, p.ID, clk.Now().UnixMicro())
+				if err != nil {
+					return fmt.Errorf("recover: list sessions: %w", err)
+				}
+				for _, row := range sessions {
+					if err := st.Meta().DeleteSession(ctx, row.SessionID); err != nil {
+						return fmt.Errorf("recover: end session: %w", err)
+					}
+					if err := st.Meta().DeleteElevation(ctx, row.SessionID); err != nil && !errors.Is(err, store.ErrNotFound) {
+						return fmt.Errorf("recover: end elevation: %w", err)
+					}
 				}
 				entry := store.AuditLogEntry{
 					At:        clk.Now(),

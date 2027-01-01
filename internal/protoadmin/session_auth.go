@@ -288,7 +288,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		loginElevated = true
 	}
 
-	sess, sessScopes, elevationExpiresAt := s.startSession(ctx, w, r, p, loginElevated)
+	var elevation *elevationSource
+	if loginElevated {
+		elevation = &elevationSource{}
+	}
+	sess, sessScopes, elevationExpiresAt := s.startSession(ctx, w, r, p, elevation)
 
 	// Attach the just-authenticated principal to the audit context so
 	// the success record carries actor=principal/<id> rather than the
@@ -329,7 +333,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 // browser sign-in (handleOIDCBrowserCallback) so both credential kinds
 // produce an identical session. Returns the session, its scopes, and the
 // elevation deadline (nil when not elevated).
-func (s *Server) startSession(ctx context.Context, w http.ResponseWriter, r *http.Request, p store.Principal, elevated bool) (authsession.Session, auth.ScopeSet, *string) {
+func (s *Server) startSession(ctx context.Context, w http.ResponseWriter, r *http.Request, p store.Principal, elevation *elevationSource) (authsession.Session, auth.ScopeSet, *string) {
 	// Issue an end-user-scoped session. The admin scope is never baked
 	// into the cookie (REQ-AUTH-SCOPE-01, REQ-AUTH-SCOPE-03). Admin
 	// operations authorize off the elevation record, not the cookie's
@@ -388,8 +392,8 @@ func (s *Server) startSession(ctx context.Context, w http.ResponseWriter, r *htt
 	// session row above via the elevations table's session_id FK, so it
 	// must run after UpsertSession succeeds.
 	var elevationExpiresAt *string
-	if elevated {
-		elev, err := s.grantSessionElevation(ctx, sess.CSRFToken, p.ID)
+	if elevation != nil {
+		elev, granted, err := s.grantSessionElevation(ctx, sess.CSRFToken, p.ID, *elevation)
 		if err != nil {
 			// Non-fatal: log at warn and continue. The session is valid;
 			// the principal falls back to an explicit step-up for
@@ -398,7 +402,7 @@ func (s *Server) startSession(ctx context.Context, w http.ResponseWriter, r *htt
 				"activity", observe.ActivityInternal,
 				"principal_id", uint64(p.ID),
 				"err", err)
-		} else {
+		} else if granted {
 			ts := effectiveElevationDeadline(elev).UTC().Format(time.RFC3339)
 			elevationExpiresAt = &ts
 		}

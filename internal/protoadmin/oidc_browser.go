@@ -264,6 +264,7 @@ func (s *Server) handleOIDCBrowserCallback(w http.ResponseWriter, r *http.Reques
 			store.OutcomeSuccess, "", map[string]string{"remote": remoteHost(r.RemoteAddr)})
 		linkResult("linked")
 	case directoryoidc.FlowKindSignIn:
+		generation := s.secondFactorGeneration()
 		res, err := s.rp.CompleteSignInResult(r.Context(), state, code)
 		if err != nil {
 			s.auditAuthFailure(r, "auth.login", "", 0, "oidc: "+humanOIDCError(err))
@@ -290,7 +291,11 @@ func (s *Server) handleOIDCBrowserCallback(w http.ResponseWriter, r *http.Reques
 			signInFail("not_linked")
 			return
 		}
-		_, _, elevationExpiresAt := s.startSession(r.Context(), w, r, p, res.SecondFactor)
+		var elevation *elevationSource
+		if res.SecondFactor {
+			elevation = &elevationSource{provider: string(res.ProviderID), generation: generation}
+		}
+		_, _, elevationExpiresAt := s.startSession(r.Context(), w, r, p, elevation)
 		if elevationExpiresAt != nil {
 			s.auditStepUp(r, p, string(res.ProviderID), store.OutcomeSuccess, "",
 				map[string]string{"at": "sign-in", "expires_at": *elevationExpiresAt})

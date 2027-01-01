@@ -464,6 +464,17 @@ func TestSelfServiceElevation_TOTPDisable_AfterStepUp_Succeeds(t *testing.T) {
 	_ = json.Unmarshal(raw, &who)
 	pid := uint64(who["principal_id"].(float64))
 
+	// An admin keeps a second factor (REQ-AUTH-44), so the account gives up
+	// the role before it disables its one.
+	p, err := sh.h.Store.Meta().GetPrincipalByID(context.Background(), store.PrincipalID(pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Flags &^= store.PrincipalFlagAdmin
+	if err := sh.h.Store.Meta().UpdatePrincipal(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+
 	csrf := sh.csrfToken()
 	sc2, raw2 := sh.doWithCookie("DELETE", fmt.Sprintf("/api/v1/principals/%d/totp", pid), map[string]any{
 		"current_password": password,

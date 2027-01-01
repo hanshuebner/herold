@@ -449,7 +449,10 @@ func (r *RP) beginLink(ctx context.Context, pid PrincipalID, providerID Provider
 	}
 	r.mu.Unlock()
 	oauthCfg := oauth2Config(prov, cfg, secret)
-	authURL = oauthCfg.AuthCodeURL(st, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier))
+	// prompt=login: the person linking authenticates now, whoever the
+	// provider still has a session for.
+	authURL = oauthCfg.AuthCodeURL(st, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier),
+		oauth2.SetAuthURLParam("prompt", "login"))
 	r.logger.LogAttrs(ctx, slog.LevelInfo, "directoryoidc.redirect",
 		slog.String("activity", observe.ActivityAudit),
 		slog.String("flow", "link"),

@@ -1522,6 +1522,9 @@ type SessionRow struct {
 // and never extended, capping elevation lifetime regardless of activity.
 // The elevation is active while now is before BOTH deadlines.
 type ElevationRow struct {
+	// Provider names the OIDC provider whose confirmation granted the
+	// elevation; empty for a TOTP code (REQ-AUTH-83).
+	Provider string
 	// SessionID matches the CSRFToken / session_id in the sessions table.
 	SessionID string
 	// PrincipalID is the elevating principal (denormalised from the session

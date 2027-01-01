@@ -515,6 +515,11 @@ type Server struct {
 	logger *slog.Logger
 	opts   Options
 
+	// secondFactorMu and secondFactorGen serialise changes to who has a
+	// second factor (second_factor_guard.go).
+	secondFactorMu  sync.Mutex
+	secondFactorGen uint64
+
 	startedAt time.Time
 
 	rl          *rateLimiter

@@ -16,18 +16,20 @@ func (m *metadata) UpsertElevation(ctx context.Context, e store.ElevationRow) er
 	return m.runTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO session_elevations
-			  (session_id, principal_id, elevated_at_us, idle_deadline_us, absolute_deadline_us)
-			VALUES (?, ?, ?, ?, ?)
+			  (session_id, principal_id, elevated_at_us, idle_deadline_us, absolute_deadline_us, provider)
+			VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT(session_id) DO UPDATE SET
 			  principal_id         = excluded.principal_id,
 			  elevated_at_us       = excluded.elevated_at_us,
 			  idle_deadline_us     = excluded.idle_deadline_us,
-			  absolute_deadline_us = excluded.absolute_deadline_us`,
+			  absolute_deadline_us = excluded.absolute_deadline_us,
+			  provider             = excluded.provider`,
 			e.SessionID,
 			int64(e.PrincipalID),
 			usMicros(e.ElevatedAt),
 			usMicros(e.IdleDeadline),
 			usMicros(e.AbsoluteDeadline),
+			e.Provider,
 		)
 		return mapErr(err)
 	})
@@ -35,7 +37,7 @@ func (m *metadata) UpsertElevation(ctx context.Context, e store.ElevationRow) er
 
 func (m *metadata) GetActiveElevation(ctx context.Context, sessionID string, nowMicros int64) (store.ElevationRow, error) {
 	row := m.s.db.QueryRowContext(ctx, `
-		SELECT session_id, principal_id, elevated_at_us, idle_deadline_us, absolute_deadline_us
+		SELECT session_id, principal_id, elevated_at_us, idle_deadline_us, absolute_deadline_us, provider
 		  FROM session_elevations
 		 WHERE session_id = ?
 		   AND idle_deadline_us > ?
@@ -44,7 +46,7 @@ func (m *metadata) GetActiveElevation(ctx context.Context, sessionID string, now
 	var e store.ElevationRow
 	var principalID int64
 	var elevatedUs, idleUs, absUs int64
-	err := row.Scan(&e.SessionID, &principalID, &elevatedUs, &idleUs, &absUs)
+	err := row.Scan(&e.SessionID, &principalID, &elevatedUs, &idleUs, &absUs, &e.Provider)
 	if err != nil {
 		return store.ElevationRow{}, mapErr(err)
 	}
@@ -105,4 +107,16 @@ func (m *metadata) EvictExpiredElevations(ctx context.Context, nowMicros int64) 
 		return nil
 	})
 	return deleted, err
+}
+
+func (m *metadata) DeleteElevationsByProvider(ctx context.Context, provider string, pid store.PrincipalID) error {
+	if provider == "" {
+		return nil
+	}
+	return m.runTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx,
+			`DELETE FROM session_elevations WHERE provider = ? AND (? = 0 OR principal_id = ?)`,
+			provider, int64(pid), int64(pid))
+		return mapErr(err)
+	})
 }

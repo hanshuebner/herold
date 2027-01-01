@@ -1044,7 +1044,12 @@ const CurrentBackupVersion = 1
 //
 //	classified message) and spam_log_recipients (FK to spam_log, ON
 //	DELETE CASCADE). New tables; SpamLogRow and SpamLogRecipientRow.
-const CurrentSchemaVersion = 132
+
+// 133 — 0133_elevation_provider.sql (issue #628). Adds
+//
+//	session_elevations.provider, the OIDC provider an elevation came
+//	from. No new table; SessionElevationRow gains the field.
+const CurrentSchemaVersion = 133
 
 // Manifest is the metadata block written to <bundle>/manifest.json. It
 // summarises the backup so operators (and the verify subcommand) can

@@ -17,18 +17,20 @@ func (m *metadata) UpsertElevation(ctx context.Context, e store.ElevationRow) er
 	return m.runTx(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO session_elevations
-			  (session_id, principal_id, elevated_at_us, idle_deadline_us, absolute_deadline_us)
-			VALUES ($1, $2, $3, $4, $5)
+			  (session_id, principal_id, elevated_at_us, idle_deadline_us, absolute_deadline_us, provider)
+			VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (session_id) DO UPDATE SET
 			  principal_id         = EXCLUDED.principal_id,
 			  elevated_at_us       = EXCLUDED.elevated_at_us,
 			  idle_deadline_us     = EXCLUDED.idle_deadline_us,
-			  absolute_deadline_us = EXCLUDED.absolute_deadline_us`,
+			  absolute_deadline_us = EXCLUDED.absolute_deadline_us,
+			  provider             = EXCLUDED.provider`,
 			e.SessionID,
 			int64(e.PrincipalID),
 			usMicros(e.ElevatedAt),
 			usMicros(e.IdleDeadline),
 			usMicros(e.AbsoluteDeadline),
+			e.Provider,
 		)
 		return mapErr(err)
 	})
@@ -39,13 +41,13 @@ func (m *metadata) GetActiveElevation(ctx context.Context, sessionID string, now
 	var principalID int64
 	var elevatedUs, idleUs, absUs int64
 	err := m.s.pool.QueryRow(ctx, `
-		SELECT session_id, principal_id, elevated_at_us, idle_deadline_us, absolute_deadline_us
+		SELECT session_id, principal_id, elevated_at_us, idle_deadline_us, absolute_deadline_us, provider
 		  FROM session_elevations
 		 WHERE session_id = $1
 		   AND idle_deadline_us > $2
 		   AND absolute_deadline_us > $2`,
 		sessionID, nowMicros).
-		Scan(&e.SessionID, &principalID, &elevatedUs, &idleUs, &absUs)
+		Scan(&e.SessionID, &principalID, &elevatedUs, &idleUs, &absUs, &e.Provider)
 	if err != nil {
 		return store.ElevationRow{}, mapErr(err)
 	}
@@ -103,4 +105,16 @@ func (m *metadata) EvictExpiredElevations(ctx context.Context, nowMicros int64) 
 		return nil
 	})
 	return deleted, err
+}
+
+func (m *metadata) DeleteElevationsByProvider(ctx context.Context, provider string, pid store.PrincipalID) error {
+	if provider == "" {
+		return nil
+	}
+	return m.runTx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx,
+			`DELETE FROM session_elevations WHERE provider = $1 AND ($2::BIGINT = 0 OR principal_id = $2::BIGINT)`,
+			provider, int64(pid))
+		return mapErr(err)
+	})
 }

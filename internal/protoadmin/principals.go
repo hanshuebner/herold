@@ -241,6 +241,10 @@ func (s *Server) handlePatchPrincipal(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
+	// The row is read, checked and written under the lock: an admin grant
+	// relies on a second factor that no concurrent change may remove.
+	s.secondFactorMu.Lock()
+	defer s.secondFactorMu.Unlock()
 	p, err := s.store.Meta().GetPrincipalByID(r.Context(), pid)
 	if err != nil {
 		s.writeStoreError(w, r, err)

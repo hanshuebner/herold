@@ -1,9 +1,11 @@
 package protoadmin
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -133,8 +135,18 @@ func (s *Server) handleDeleteOIDCProvider(w http.ResponseWriter, r *http.Request
 		writeProblem(w, r, http.StatusBadRequest, "invalid_id", "id is required", "")
 		return
 	}
-	if err := s.rp.DeleteProvider(r.Context(), directoryoidc.ProviderID(id)); err != nil {
-		s.writeOIDCError(w, r, err)
+	if !s.changeSecondFactor(w, r, secondFactorChange{
+		action:   "oidc.provider.delete",
+		subject:  fmt.Sprintf("oidc_provider:%s", id),
+		stranded: s.adminsRelyingOn(id),
+		apply: func(ctx context.Context) error {
+			if err := s.rp.DeleteProvider(ctx, directoryoidc.ProviderID(id)); err != nil {
+				return err
+			}
+			return s.store.Meta().DeleteElevationsByProvider(ctx, id, 0)
+		},
+		writeError: s.writeOIDCError,
+	}) {
 		return
 	}
 	s.appendAudit(r.Context(), "oidc.provider.delete",
@@ -233,20 +245,55 @@ func (s *Server) handlePatchOIDCProvider(w http.ResponseWriter, r *http.Request)
 		s.writeOIDCError(w, r, err)
 		return
 	}
-	if patchAuto && !s.patchAutoProvision(w, r, caller, existing, req) {
-		return
-	}
-	if patchSecond {
-		if _, err := s.rp.SetSecondFactor(r.Context(), directoryoidc.ProviderID(id), secondFactor, amr); err != nil {
-			s.writeOIDCError(w, r, err)
-			return
+	// Switching the setting off, and dropping an accepted value, withdraw
+	// the provider's standing.
+	withdraws := patchSecond && existing.SecondFactor &&
+		(!secondFactor || !containsAll(amr, existing.SecondFactorAMR))
+	apply := func(ctx context.Context) error {
+		if !patchSecond {
+			return nil
 		}
-		s.appendAudit(r.Context(), "oidc.provider.set_second_factor",
+		if _, err := s.rp.SetSecondFactor(ctx, directoryoidc.ProviderID(id), secondFactor, amr); err != nil {
+			return err
+		}
+		s.appendAudit(ctx, "oidc.provider.set_second_factor",
 			fmt.Sprintf("oidc_provider:%s", id),
 			store.OutcomeSuccess, "", map[string]string{
 				"second_factor":     strconv.FormatBool(secondFactor),
 				"second_factor_amr": strings.Join(amr, ","),
 			})
+		if !withdraws {
+			return nil
+		}
+		return s.store.Meta().DeleteElevationsByProvider(ctx, id, 0)
+	}
+	if withdraws {
+		// The auto-provisioning part runs inside the change, so that a
+		// refused request changes nothing.
+		ok := true
+		if !s.changeSecondFactor(w, r, secondFactorChange{
+			action:   "oidc.provider.set_second_factor",
+			subject:  fmt.Sprintf("oidc_provider:%s", id),
+			stranded: s.adminsRelyingOn(id),
+			apply: func(ctx context.Context) error {
+				if patchAuto && !s.patchAutoProvision(w, r, caller, existing, req) {
+					ok = false
+					return nil
+				}
+				return apply(ctx)
+			},
+			writeError: s.writeOIDCError,
+		}) || !ok {
+			return
+		}
+	} else {
+		if patchAuto && !s.patchAutoProvision(w, r, caller, existing, req) {
+			return
+		}
+		if err := apply(r.Context()); err != nil {
+			s.writeOIDCError(w, r, err)
+			return
+		}
 	}
 	got, err := s.store.Meta().GetOIDCProvider(r.Context(), id)
 	if err != nil {
@@ -254,6 +301,16 @@ func (s *Server) handlePatchOIDCProvider(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, toOIDCProviderDTO(got))
+}
+
+// containsAll reports whether every value of want is in have.
+func containsAll(have, want []string) bool {
+	for _, v := range want {
+		if !slices.Contains(have, v) {
+			return false
+		}
+	}
+	return true
 }
 
 // patchAutoProvision applies the auto-provisioning part of a provider
@@ -383,8 +440,20 @@ func (s *Server) handleUnlinkOIDC(w http.ResponseWriter, r *http.Request) {
 			"provider_id is required", "")
 		return
 	}
-	if err := s.rp.Unlink(r.Context(), pid, directoryoidc.ProviderID(providerID)); err != nil {
-		s.writeOIDCError(w, r, err)
+	if !s.changeSecondFactor(w, r, secondFactorChange{
+		action:  "oidc.link.delete",
+		subject: fmt.Sprintf("principal:%d", pid),
+		stranded: s.strandedAccount(pid, func(st secondFactorState) bool {
+			return st.onlyProvider(providerID)
+		}),
+		apply: func(ctx context.Context) error {
+			if err := s.rp.Unlink(ctx, pid, directoryoidc.ProviderID(providerID)); err != nil {
+				return err
+			}
+			return s.store.Meta().DeleteElevationsByProvider(ctx, providerID, pid)
+		},
+		writeError: s.writeOIDCError,
+	}) {
 		return
 	}
 	s.appendAudit(r.Context(), "oidc.link.delete",

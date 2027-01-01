@@ -47,10 +47,13 @@ type stepUpEnv struct {
 	dir   *directory.Directory
 	rp    *directoryoidc.RP
 	idp   *fakeoidc.Server
+	srv   *protoadmin.Server
 	base  string
 	http  http.RoundTripper
 	email string
 	pid   store.PrincipalID
+	// totpSecrets holds the secrets giveTOTP enrolled.
+	totpSecrets map[store.PrincipalID]string
 }
 
 // newStepUpEnv serves the admin API over st with an admin account that has
@@ -98,7 +101,7 @@ func newStepUpEnv(t *testing.T, st store.Store) *stepUpEnv {
 	}); err != nil {
 		t.Fatalf("AddProvider: %v", err)
 	}
-	e := &stepUpEnv{st: st, clk: clk, dir: dir, rp: rp, idp: idp, base: base, http: client.Transport,
+	e := &stepUpEnv{srv: srv, st: st, clk: clk, dir: dir, rp: rp, idp: idp, base: base, http: client.Transport,
 		email: "boss@stepup.example.test"}
 	e.pid = e.account(t, e.email, store.PrincipalFlagAdmin|store.PrincipalFlagSuperAdmin)
 	e.link(t, e.pid, stepUpSubject)

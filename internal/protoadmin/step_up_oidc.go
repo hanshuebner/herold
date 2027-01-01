@@ -288,6 +288,7 @@ func (s *Server) handleCompleteStepUpOIDC(w http.ResponseWriter, r *http.Request
 	if req.Error != "" {
 		code = ""
 	}
+	generation := s.secondFactorGeneration()
 	flow, err := s.rp.CompleteStepUp(r.Context(), req.State, code, p.ID, sessID)
 	if err != nil {
 		var refusal *directoryoidc.StepUpRefusal
@@ -309,7 +310,12 @@ func (s *Server) handleCompleteStepUpOIDC(w http.ResponseWriter, r *http.Request
 		refuse(flow, string(directoryoidc.StepUpSessionMismatch), nil)
 		return
 	}
-	elev, err := s.grantSessionElevation(r.Context(), sessID, p.ID)
+	elev, granted, err := s.grantSessionElevation(r.Context(), sessID, p.ID,
+		elevationSource{provider: string(flow.ProviderID), generation: generation})
+	if err == nil && !granted {
+		refuse(flow, string(directoryoidc.StepUpProviderDisabled), nil)
+		return
+	}
 	if err != nil {
 		s.loggerFrom(r.Context()).Error("protoadmin.auth.stepup_upsert_failed",
 			"activity", observe.ActivityInternal,
@@ -350,19 +356,41 @@ func (s *Server) auditStepUp(r *http.Request, p store.Principal, provider string
 	s.appendAudit(ctx, "auth.step_up", fmt.Sprintf("principal:%s", p.CanonicalEmail), outcome, message, meta)
 }
 
+// elevationSource says what confirmed an elevation. The zero value is a
+// TOTP code.
+type elevationSource struct {
+	// provider names the OIDC provider that confirmed.
+	provider string
+	// generation is the secondFactorGeneration read before the provider's
+	// answer was checked.
+	generation uint64
+}
+
 // grantSessionElevation creates or renews the elevation record of a web
-// session (REQ-AUTH-74).
-func (s *Server) grantSessionElevation(ctx context.Context, sessID string, pid store.PrincipalID) (store.ElevationRow, error) {
+// session (REQ-AUTH-74). granted is false when a provider confirmed and a
+// second factor was changed since its answer was checked.
+func (s *Server) grantSessionElevation(ctx context.Context, sessID string, pid store.PrincipalID, src elevationSource) (elev store.ElevationRow, granted bool, err error) {
+	if src.provider != "" {
+		s.secondFactorMu.Lock()
+		defer s.secondFactorMu.Unlock()
+		if s.secondFactorGen != src.generation {
+			return store.ElevationRow{}, false, nil
+		}
+	}
 	now := s.clk.Now()
 	idleTTL, absoluteTTL := s.elevationTTLs()
-	elev := store.ElevationRow{
+	elev = store.ElevationRow{
 		SessionID:        sessID,
 		PrincipalID:      pid,
 		ElevatedAt:       now,
 		IdleDeadline:     now.Add(idleTTL),
 		AbsoluteDeadline: now.Add(absoluteTTL),
+		Provider:         src.provider,
 	}
-	return elev, s.store.Meta().UpsertElevation(ctx, elev)
+	if err := s.store.Meta().UpsertElevation(ctx, elev); err != nil {
+		return store.ElevationRow{}, false, err
+	}
+	return elev, true, nil
 }
 
 // stepUpPage is the document the provider's redirect lands on. The CSRF

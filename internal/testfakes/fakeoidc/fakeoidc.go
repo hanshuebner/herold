@@ -116,6 +116,8 @@ type Options struct {
 
 // Server is a running fake OIDC provider backed by httptest.
 type Server struct {
+	// tokenHook runs in the token endpoint (SetTokenHook).
+	tokenHook    func()
 	ts           *httptest.Server
 	clientID     string
 	clientSecret string
@@ -242,6 +244,14 @@ func (s *Server) SetSessionAuthTime(subject string, t time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sessions[subject] = t
+}
+
+// SetTokenHook makes the token endpoint run hook before it answers, so a
+// test can act while a code exchange is in flight. nil removes it.
+func (s *Server) SetTokenHook(hook func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tokenHook = hook
 }
 
 // LastAuthorizeQuery returns the query of the latest /authorize request.
@@ -388,7 +398,11 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 	code := r.Form.Get("code")
 	s.mu.Lock()
 	req, ok := s.authReqs[code]
+	hook := s.tokenHook
 	s.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	if !ok {
 		http.Error(w, "invalid_grant: unknown or used code", http.StatusBadRequest)
 		return

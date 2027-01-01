@@ -3196,6 +3196,11 @@ type Metadata interface {
 	// when the sessions row is deleted; this method is for explicit removal.
 	DeleteElevation(ctx context.Context, sessionID string) error
 
+	// DeleteElevationsByProvider removes the elevations granted by a
+	// confirmation at provider, for pid or, when pid is zero, for every
+	// principal.
+	DeleteElevationsByProvider(ctx context.Context, provider string, pid PrincipalID) error
+
 	// EvictExpiredElevations deletes all elevation rows whose
 	// idle_deadline_us or absolute_deadline_us is <= nowMicros.  Returns
 	// the number of rows deleted.  Intended for a periodic background

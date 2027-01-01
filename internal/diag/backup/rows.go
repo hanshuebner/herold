@@ -1093,6 +1093,8 @@ type SessionElevationRow struct {
 	ElevatedAt       int64  `json:"elevated_at_us"`
 	IdleDeadline     int64  `json:"idle_deadline_us"`
 	AbsoluteDeadline int64  `json:"absolute_deadline_us"`
+	// Provider was added by migration 0133.
+	Provider string `json:"provider"`
 }
 
 // APIKeyElevationRow mirrors one row of the api_key_elevations table

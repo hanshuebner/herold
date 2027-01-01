@@ -1,6 +1,7 @@
 package protoadmin
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 
@@ -30,7 +31,7 @@ func (s *Server) handleTOTPEnroll(w http.ResponseWriter, r *http.Request) {
 	// An account whose second factor is a provider link adds TOTP only
 	// while elevated: enrolling it creates a further way to step up
 	// (REQ-AUTH-78).
-	if caller.ID == pid && !caller.Flags.Has(store.PrincipalFlagTOTPEnabled) {
+	if caller.ID == pid && !caller.Flags.Has(store.PrincipalFlagTOTPEnabled) && !s.withOneShotKey(r, caller) {
 		if !s.requireSelfServiceElevation(w, r, caller) {
 			return
 		}
@@ -56,7 +57,7 @@ func (s *Server) handleTOTPConfirm(w http.ResponseWriter, r *http.Request) {
 	if !requireSelfOrAdmin(w, r, caller, pid) {
 		return
 	}
-	if caller.ID == pid && !caller.Flags.Has(store.PrincipalFlagTOTPEnabled) {
+	if caller.ID == pid && !caller.Flags.Has(store.PrincipalFlagTOTPEnabled) && !s.withOneShotKey(r, caller) {
 		if !s.requireSelfServiceElevation(w, r, caller) {
 			return
 		}
@@ -122,12 +123,40 @@ func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
 			"current_password is required", "")
 		return
 	}
-	if err := s.dir.DisableTOTP(r.Context(), pid, req.CurrentPassword); err != nil {
-		s.writeDirectoryError(w, r, err)
+	if !s.changeSecondFactor(w, r, secondFactorChange{
+		action:   "principal.totp.disable",
+		subject:  fmt.Sprintf("principal:%d", pid),
+		stranded: s.strandedAccount(pid, secondFactorState.onlyTOTP),
+		apply: func(ctx context.Context) error {
+			return s.dir.DisableTOTP(ctx, pid, req.CurrentPassword)
+		},
+		writeError: s.writeDirectoryError,
+	}) {
 		return
 	}
 	s.appendAudit(r.Context(), "principal.totp.disable",
 		fmt.Sprintf("principal:%d", pid),
 		store.OutcomeSuccess, "", nil)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// withOneShotKey reports whether a one-shot key authenticated the request.
+// Only bootstrap and "herold recover" mint such keys, on the server host,
+// so that an operator can enrol TOTP for an account that cannot confirm
+// otherwise (REQ-AUTH-44).
+func (s *Server) withOneShotKey(r *http.Request, caller store.Principal) bool {
+	id, ok := authAPIKeyIDFrom(r.Context())
+	if !ok {
+		return false
+	}
+	keys, err := s.store.Meta().ListAPIKeysByPrincipal(r.Context(), caller.ID)
+	if err != nil {
+		return false
+	}
+	for _, k := range keys {
+		if k.ID == id {
+			return k.OneShot
+		}
+	}
+	return false
 }
