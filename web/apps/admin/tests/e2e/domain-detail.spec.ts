@@ -33,7 +33,11 @@ const ALIASES = [
   { id: '3', local: 'info', domain: DOMAIN, target_principal_id: 3, created_at: NOW },
 ];
 
-async function open(page: Page, patches: unknown[] = []): Promise<void> {
+async function open(
+  page: Page,
+  patches: unknown[] = [],
+  aliases: Array<Record<string, unknown>> = ALIASES,
+): Promise<void> {
   installAdminSession(page);
   await page.route('/api/v1/domains*', (route) =>
     route.fulfill({ json: { items: [{ name: DOMAIN, local: true, created_at: NOW }], next: null } }),
@@ -42,9 +46,9 @@ async function open(page: Page, patches: unknown[] = []): Promise<void> {
     if (route.request().method() === 'PATCH') {
       patches.push(route.request().postDataJSON());
       const id = route.request().url().split('/').pop();
-      return route.fulfill({ json: ALIASES.find((a) => a.id === id) });
+      return route.fulfill({ json: aliases.find((a) => a.id === id) });
     }
-    return route.fulfill({ json: { items: ALIASES, next: null } });
+    return route.fulfill({ json: { items: aliases, next: null } });
   });
   await page.goto(`/admin/#/domains/${DOMAIN}`);
   await expect(page.getByRole('heading', { level: 1, name: DOMAIN })).toBeVisible();
@@ -70,9 +74,9 @@ function lineCounts(page: Page, selector: string): Promise<number[]> {
 test.describe('domain page, desktop', () => {
   test.use({ viewport: { width: 1280, height: 800 }, locale: 'de-DE' });
 
-  test('one-line address and type, no ids, one delete control', async ({ page }) => {
+  test('one-line type, no ids, one delete control', async ({ page }) => {
     await open(page);
-    expect(await lineCounts(page, 'tbody .alias-address')).toEqual([1, 1, 1]);
+    expect((await lineCounts(page, 'tbody .alias-address')).slice(1)).toEqual([1, 1]);
     expect(await lineCounts(page, 'tbody .type-badge')).toEqual([1, 1, 1]);
     await expect(page.locator('body')).not.toContainText(/#\d/);
     await expect(page.getByRole('button', { name: /Domain löschen/ })).toHaveCount(0);
@@ -127,6 +131,69 @@ test.describe('domain page, desktop', () => {
     expect(patches).toEqual([{ expires_at: null }]);
   });
 });
+
+// 72 characters each, beside short addresses.
+const LONG_ALIAS = `${'regional-sales-department-'.repeat(2).slice(0, 46)}@${DOMAIN}`;
+const LONG_TARGET = `${'someone.with.a.really.long.mailbox.name.'.repeat(2).slice(0, 55)}@mail.example.net`;
+const WIDE = [
+  {
+    id: '1',
+    local: LONG_ALIAS.split('@')[0],
+    domain: DOMAIN,
+    target_address: LONG_TARGET,
+    expires_at: '2030-03-04T05:06:00Z',
+    created_at: NOW,
+  },
+  {
+    id: '2',
+    local: 'info',
+    domain: DOMAIN,
+    target_principal_id: 2,
+    target_email: 'alice@example.local',
+    created_at: NOW,
+  },
+];
+
+for (const locale of ['de-DE', 'en-US']) {
+  for (const width of [1024, 1280, 1440]) {
+    test.describe(`domain page, ${width} px, ${locale}`, () => {
+      test.use({ viewport: { width, height: 800 }, locale });
+
+      test('long addresses share the width', async ({ page }) => {
+        expect([LONG_ALIAS.length, LONG_TARGET.length]).toEqual([72, 72]);
+        await open(page, [], WIDE);
+        const address = await lineCounts(page, 'tbody .alias-address');
+        const target = await lineCounts(page, 'tbody .col-target .mono');
+        for (const lines of [address[0], target[0]]) expect(lines).toBeLessThanOrEqual(3);
+        expect([address[1], target[1]]).toEqual([1, 1]);
+        expect(await lineCounts(page, 'tbody .type-badge')).toEqual([1, 1]);
+
+        const widths = await page
+          .locator('tbody tr')
+          .first()
+          .locator('td')
+          .evaluateAll((cells) => cells.map((c) => c.getBoundingClientRect().width));
+        // Address and target columns.
+        expect(widths[0]).toBeGreaterThanOrEqual(200);
+        expect(widths[2]).toBeGreaterThanOrEqual(200);
+
+        const wrapper = page.locator('.table-wrapper');
+        const overflow = () => wrapper.evaluate((el) => el.scrollWidth - el.clientWidth);
+        expect(await overflow()).toBe(0);
+        const row = page.locator('tbody tr').first();
+        await row.hover();
+        await expect(row.locator('.row-actions')).toHaveCSS('opacity', '1');
+        for (const button of await row.locator('.row-actions button').all()) {
+          await expect(button).toBeInViewport({ ratio: 1 });
+        }
+        await shot(page, `domain-long-${width}-${locale}`);
+        await row.locator('.row-actions button').last().click();
+        await expect(row.locator('.inline-confirm')).toBeVisible();
+        expect(await overflow()).toBe(0);
+      });
+    });
+  }
+}
 
 test.describe('domain page, phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, locale: 'de-DE', hasTouch: true, isMobile: true });

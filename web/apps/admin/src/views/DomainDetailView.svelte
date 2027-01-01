@@ -20,6 +20,9 @@
     void domainDetail.load(name);
   });
 
+  // Addresses up to this length stay on one line; longer ones wrap.
+  const SHORT_ADDRESS = 30;
+
   let activeTab = $state('aliases');
   const tabs = $derived([
     { value: 'aliases', label: t('domainDetail.tabs.aliases') },
@@ -308,9 +311,12 @@
           </thead>
           <tbody>
             {#each domainDetail.aliases as alias (alias.id)}
+              {@const address = `${alias.local}@${alias.domain}`}
               <tr class="table-row">
                 <td class="col-local">
-                  <span class="mono alias-address">{alias.local}@{alias.domain}</span>
+                  <span class="mono alias-address" class:short={address.length <= SHORT_ADDRESS}>
+                    {address}
+                  </span>
                 </td>
                 <td class="col-type">
                   <span class="type-badge">
@@ -321,9 +327,12 @@
                 </td>
                 <td class="col-target">
                   {#if alias.target_address ?? alias.target_email}
-                    {@const parts = (alias.target_address ?? alias.target_email ?? '').split('@')}
+                    {@const target = alias.target_address ?? alias.target_email ?? ''}
+                    {@const parts = target.split('@')}
                     <!-- A long address breaks after the "@" first. -->
-                    <span class="mono">{parts[0]}@<wbr />{parts.slice(1).join('@')}</span>
+                    <span class="mono" class:short={target.length <= SHORT_ADDRESS}
+                      >{parts[0]}@<wbr />{parts.slice(1).join('@')}</span
+                    >
                   {:else}
                     <span class="unknown-target">{t('domainDetail.aliases.targetUnknown')}</span>
                   {/if}
@@ -649,7 +658,7 @@
 
   .table th {
     text-align: left;
-    padding: var(--spacing-03) var(--spacing-05);
+    padding: var(--spacing-03) var(--spacing-04);
     font-size: var(--type-body-compact-01-size);
     font-weight: 600;
     color: var(--text-secondary);
@@ -668,19 +677,21 @@
   }
 
   .table td {
-    padding: var(--spacing-03) var(--spacing-05);
+    padding: var(--spacing-03) var(--spacing-04);
     font-size: var(--type-body-compact-01-size);
     color: var(--text-primary);
     vertical-align: middle;
   }
 
-  .alias-address,
   .col-type,
-  .col-expires {
+  .col-expires,
+  .short {
     white-space: nowrap;
   }
+  /* Equal shares of the width the other columns leave. */
+  .col-local,
   .col-target {
-    width: 100%;
+    width: 40%;
     overflow-wrap: anywhere;
   }
   .col-actions {
@@ -703,6 +714,15 @@
   @media (hover: none) {
     .row-actions {
       opacity: 1;
+    }
+  }
+
+  /* Stacked buttons leave the width to the addresses. */
+  @media (min-width: 641px) and (max-width: 1199px) {
+    .row-actions,
+    .inline-confirm {
+      flex-direction: column;
+      align-items: flex-end;
     }
   }
 
@@ -755,12 +775,15 @@
       padding: var(--spacing-01) var(--spacing-04);
     }
     .alias-address {
-      white-space: normal;
       overflow-wrap: anywhere;
+    }
+    .alias-address:not(.short) {
+      white-space: normal;
     }
     .table td.col-expires:empty {
       display: none;
     }
+    .col-local,
     .col-target,
     .col-actions {
       width: auto;
