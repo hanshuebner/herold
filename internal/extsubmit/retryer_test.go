@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"slices"
 	"strings"
@@ -305,5 +306,28 @@ func TestRetryer_NoParkedSubmissions(t *testing.T) {
 	}
 	if len(meta.updates) != 0 {
 		t.Fatalf("updates len = %d; want 0", len(meta.updates))
+	}
+}
+
+// TestRetryer_RetryHeld: a config lookup that fails leaves the row parked; the
+// next pass delivers it.
+func TestRetryer_RetryHeld(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	meta := &stubRetryMeta{
+		rows:      []store.EmailSubmissionRow{makeHeldRow("sub-held", "ident-1", now.Add(72*time.Hour))},
+		getSubErr: errors.New("database is locked"),
+	}
+	sub := &stubSubmitter{outcomes: []extsubmit.Outcome{{State: extsubmit.OutcomeOK}}}
+	r := makeRetryer(meta, &stubBlobGetter{data: []byte("body")}, sub, now, 72*time.Hour)
+
+	r.RetryHeld(context.Background())
+	if sub.calls != 0 || len(meta.updates) != 0 {
+		t.Fatalf("calls = %d, updates = %d, want none", sub.calls, len(meta.updates))
+	}
+
+	meta.getSubErr = nil
+	r.RetryHeld(context.Background())
+	if sub.calls != 1 || len(meta.updates) != 1 || meta.updates[0].heldForReauth {
+		t.Fatalf("calls = %d, updates = %+v, want one delivery", sub.calls, meta.updates)
 	}
 }

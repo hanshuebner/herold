@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/hanshuebner/herold/internal/observe"
@@ -89,9 +90,11 @@ type Retryer struct {
 	// Submit re-attempts the external send. Required.
 	Submit RetrySubmitter
 	// Notify sends the sender a delivery status notification for every
-	// recipient of an abandoned submission and returns the blob ids of the
-	// notifications. Optional.
-	Notify func(ctx context.Context, pid store.PrincipalID, mailFrom, submissionID string, failed []RecipientOutcome) []string
+	// recipient of a failed submission and returns the blob ids of the
+	// notifications. A repeated call for the same submission and recipient
+	// delivers nothing new. On error the submission stays parked and the
+	// next pass calls it again. Optional.
+	Notify func(ctx context.Context, pid store.PrincipalID, mailFrom, submissionID string, failed []RecipientOutcome) ([]string, error)
 	// Now is a clock function for deterministic testing.
 	// Defaults to time.Now when nil.
 	Now func() time.Time
@@ -101,6 +104,17 @@ type Retryer struct {
 	// Logger is the structured logger.
 	// Defaults to slog.Default when nil.
 	Logger *slog.Logger
+
+	// identityLocks holds one *sync.Mutex per identity id, so that the
+	// retry loop and the OAuth callback handle a parked row one at a time.
+	identityLocks sync.Map
+}
+
+func (r *Retryer) lockIdentity(identityID string) (unlock func()) {
+	v, _ := r.identityLocks.LoadOrStore(identityID, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 func (r *Retryer) now() time.Time {
@@ -135,20 +149,25 @@ func (r *Retryer) RetryHeld(ctx context.Context) {
 			slog.String("err", err.Error()))
 	}
 	for _, identityID := range ids {
-		sub, err := r.Meta.GetIdentitySubmission(ctx, identityID)
-		if errors.Is(err, store.ErrNotFound) {
-			r.abandonUnconfigured(ctx, identityID)
-			continue
-		}
-		if err != nil {
-			// The config may well exist: the rows stay parked for the next pass.
-			r.logger().LogAttrs(ctx, slog.LevelWarn, "extsubmit.retryer: get submission",
-				slog.String("identity_id", identityID),
-				slog.String("activity", observe.ActivityInternal),
-				slog.String("err", err.Error()))
-			continue
-		}
-		r.RetryForIdentity(ctx, identityID, sub)
+		r.retryHeldIdentity(ctx, identityID)
+	}
+}
+
+// retryHeldIdentity reads the identity's config under its lock and acts on it.
+func (r *Retryer) retryHeldIdentity(ctx context.Context, identityID string) {
+	defer r.lockIdentity(identityID)()
+	sub, err := r.Meta.GetIdentitySubmission(ctx, identityID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		r.abandonUnconfigured(ctx, identityID)
+	case err != nil:
+		// The config may well exist: the rows stay parked for the next pass.
+		r.logger().LogAttrs(ctx, slog.LevelWarn, "extsubmit.retryer: get submission",
+			slog.String("identity_id", identityID),
+			slog.String("activity", observe.ActivityInternal),
+			slog.String("err", err.Error()))
+	default:
+		r.retryIdentity(ctx, identityID, sub)
 	}
 }
 
@@ -157,6 +176,12 @@ func (r *Retryer) RetryHeld(ctx context.Context) {
 // used to authenticate the re-attempt. The call is best-effort: individual
 // row failures are logged and skipped; the function always returns.
 func (r *Retryer) RetryForIdentity(ctx context.Context, identityID string, sub store.IdentitySubmission) {
+	defer r.lockIdentity(identityID)()
+	r.retryIdentity(ctx, identityID, sub)
+}
+
+// retryIdentity is RetryForIdentity for a caller holding the identity's lock.
+func (r *Retryer) retryIdentity(ctx context.Context, identityID string, sub store.IdentitySubmission) {
 	rows, err := r.Meta.ListEmailSubmissionsHeldForReauth(ctx, identityID)
 	if err != nil {
 		r.logger().LogAttrs(ctx, slog.LevelError, "extsubmit.retryer: list held submissions",
@@ -212,7 +237,15 @@ func (r *Retryer) abandon(ctx context.Context, row store.EmailSubmissionRow, sta
 		for _, rcpt := range props.RcptTo {
 			failed = append(failed, RecipientOutcome{Rcpt: rcpt, Category: state, Reply: diag})
 		}
-		props.DSNBlobIDs = r.Notify(ctx, row.PrincipalID, props.MailFrom, row.ID, failed)
+		ids, err := r.Notify(ctx, row.PrincipalID, props.MailFrom, row.ID, failed)
+		if err != nil {
+			r.logger().LogAttrs(ctx, slog.LevelError, "extsubmit.retryer: notify sender; staying parked",
+				slog.String("submission_id", row.ID),
+				slog.String("activity", observe.ActivityInternal),
+				slog.String("err", err.Error()))
+			return
+		}
+		props.DSNBlobIDs = ids
 	}
 	r.finalise(ctx, row, false, "final", props)
 }

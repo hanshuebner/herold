@@ -25,25 +25,77 @@ func (b abandonBlobs) Get(ctx context.Context, hash string) (io.ReadCloser, erro
 	return b.st.Blobs().Get(ctx, hash)
 }
 
-// flakyConfigMeta fails the config lookup with an error other than
-// store.ErrNotFound while err is set.
-type flakyConfigMeta struct {
+var errLocked = errors.New("database is locked")
+
+// faultMeta injects store failures.
+type faultMeta struct {
 	store.Metadata
-	err error
+	// cfgErr fails the config lookup while set.
+	cfgErr error
+	// failUpdates and failInserts fail that many calls.
+	failUpdates, failInserts int
+	// beforeNotice runs once, when a notification looks for the Inbox;
+	// afterInsert runs once, after a message insert.
+	beforeNotice, afterInsert func()
 }
 
-func (m *flakyConfigMeta) GetIdentitySubmission(ctx context.Context, id string) (store.IdentitySubmission, error) {
-	if m.err != nil {
-		return store.IdentitySubmission{}, m.err
+func (m *faultMeta) GetIdentitySubmission(ctx context.Context, id string) (store.IdentitySubmission, error) {
+	if m.cfgErr != nil {
+		return store.IdentitySubmission{}, m.cfgErr
 	}
 	return m.Metadata.GetIdentitySubmission(ctx, id)
 }
 
+func (m *faultMeta) UpdateEmailSubmissionHeld(ctx context.Context, id string, held bool, undo string, props []byte) error {
+	if m.failUpdates > 0 {
+		m.failUpdates--
+		return errLocked
+	}
+	return m.Metadata.UpdateEmailSubmissionHeld(ctx, id, held, undo, props)
+}
+
+func (m *faultMeta) ListMailboxes(ctx context.Context, pid store.PrincipalID) ([]store.Mailbox, error) {
+	if f := m.beforeNotice; f != nil {
+		m.beforeNotice = nil
+		f()
+	}
+	return m.Metadata.ListMailboxes(ctx, pid)
+}
+
+func (m *faultMeta) InsertMessage(ctx context.Context, msg store.Message, targets []store.MessageMailbox) (store.UID, store.ModSeq, error) {
+	if m.failInserts > 0 {
+		m.failInserts--
+		return 0, 0, errLocked
+	}
+	uid, modseq, err := m.Metadata.InsertMessage(ctx, msg, targets)
+	if f := m.afterInsert; f != nil {
+		m.afterInsert = nil
+		f()
+	}
+	return uid, modseq, err
+}
+
+type faultStore struct {
+	store.Store
+	meta *faultMeta
+}
+
+func (s faultStore) Meta() store.Metadata { return s.meta }
+
 // refusingSubmitter refuses the sign-in after running during.
-type refusingSubmitter struct{ during func() }
+type refusingSubmitter struct {
+	during func()
+	// outcome replaces the refused sign-in once set.
+	outcome *extsubmit.Outcome
+	calls   int
+}
 
 func (s *refusingSubmitter) Submit(_ context.Context, _ store.IdentitySubmission, env extsubmit.Envelope) extsubmit.Outcome {
 	_, _ = io.ReadAll(env.Body)
+	s.calls++
+	if s.outcome != nil {
+		return *s.outcome
+	}
 	if s.during != nil {
 		s.during()
 	}
@@ -58,7 +110,8 @@ type abandonFixture struct {
 	p       store.Principal
 	clk     *clock.FakeClock
 	inbox   store.Mailbox
-	meta    *flakyConfigMeta
+	meta    *faultMeta
+	sub     *refusingSubmitter
 	retryer *extsubmit.Retryer
 	logs    *bytes.Buffer
 }
@@ -98,11 +151,12 @@ func park(t *testing.T, st store.Store, during func(*abandonFixture)) *abandonFi
 		sub.during = func() { during(f) }
 	}
 	h.externalSubmit = sub
-	f.meta = &flakyConfigMeta{Metadata: st.Meta()}
+	f.meta = &faultMeta{Metadata: st.Meta()}
+	f.sub = sub
 	f.retryer = &extsubmit.Retryer{
 		Meta: f.meta, Blobs: abandonBlobs{st}, Submit: sub, Now: f.clk.Now,
 		Logger: slog.New(slog.NewTextHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelInfo})),
-		Notify: AbandonNotifier(st, f.clk),
+		Notify: AbandonNotifier(faultStore{st, f.meta}, f.clk),
 	}
 
 	args, _ := json.Marshal(map[string]any{
@@ -245,9 +299,99 @@ func testAbandon(t *testing.T, open func(*testing.T) store.Store) {
 		assertQuiet(t, f)
 	})
 
+	t.Run("redelivered", func(t *testing.T) {
+		f := park(t, open(t), nil)
+		f.sub.outcome = &extsubmit.Outcome{State: extsubmit.OutcomeOK}
+		before := f.submissionState(t)
+		f.tick(5 * time.Minute)
+		f.tick(5 * time.Minute)
+		if got := f.parked(t); got != 0 {
+			t.Fatalf("parked rows = %d, want 0", got)
+		}
+		if f.sub.calls != 2 {
+			t.Errorf("submit calls = %d, want the refused one and one redelivery", f.sub.calls)
+		}
+		if got := f.submissionState(t); got <= before {
+			t.Errorf("EmailSubmission state = %d, want > %d", got, before)
+		}
+		if got := f.inboxCount(t); got != 0 {
+			t.Errorf("inbox messages = %d, want 0", got)
+		}
+	})
+
+	// removed parks a message and removes its configuration.
+	removed := func(t *testing.T) *abandonFixture {
+		t.Helper()
+		f := park(t, open(t), nil)
+		if err := f.st.Meta().DeleteIdentitySubmission(ctx, abandonIdentityID); err != nil {
+			t.Fatalf("DeleteIdentitySubmission: %v", err)
+		}
+		return f
+	}
+
+	t.Run("row update fails twice", func(t *testing.T) {
+		f := removed(t)
+		before := f.submissionState(t)
+		f.meta.failUpdates = 2
+		f.tick(5 * time.Minute)
+		f.tick(5 * time.Minute)
+		f.tick(5 * time.Minute)
+		f.assertFailed(t, before, "configuration of this identity was removed")
+	})
+
+	t.Run("shutdown after the notification", func(t *testing.T) {
+		f := removed(t)
+		before := f.submissionState(t)
+		stopping, stop := context.WithCancel(ctx)
+		f.meta.afterInsert = stop
+		f.retryer.RetryHeld(stopping)
+		if got := f.parked(t); got != 1 {
+			t.Fatalf("parked rows = %d, want 1 after the shutdown", got)
+		}
+		f.tick(5 * time.Minute)
+		f.assertFailed(t, before, "configuration of this identity was removed")
+	})
+
+	t.Run("notification insert fails", func(t *testing.T) {
+		f := removed(t)
+		before := f.submissionState(t)
+		f.meta.failInserts = 1
+		f.tick(5 * time.Minute)
+		if got := f.parked(t); got != 1 {
+			t.Fatalf("parked rows = %d, want 1 while the notification is missing", got)
+		}
+		f.tick(5 * time.Minute)
+		f.assertFailed(t, before, "configuration of this identity was removed")
+	})
+
+	t.Run("callback during the loop", func(t *testing.T) {
+		f := park(t, open(t), nil)
+		before := f.submissionState(t)
+		cfg, err := f.st.Meta().GetIdentitySubmission(ctx, abandonIdentityID)
+		if err != nil {
+			t.Fatalf("GetIdentitySubmission: %v", err)
+		}
+		done := make(chan struct{})
+		f.meta.beforeNotice = func() {
+			go func() {
+				defer close(done)
+				f.retryer.RetryForIdentity(ctx, abandonIdentityID, cfg)
+			}()
+			// The second caller gets time to run to its end; serialised,
+			// it waits for this one instead.
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+			}
+		}
+		f.tick(73 * time.Hour)
+		<-done
+		f.assertFailed(t, before, "hold window")
+	})
+
 	t.Run("transient store error", func(t *testing.T) {
 		f := park(t, open(t), nil)
-		f.meta.err = errors.New("database is locked")
+		f.meta.cfgErr = errLocked
 		before := f.submissionState(t)
 		f.tick(73 * time.Hour)
 		if got := f.parked(t); got != 1 {
