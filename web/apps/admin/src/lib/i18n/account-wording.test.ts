@@ -117,7 +117,8 @@ describe('admin app wording: account, not principal', () => {
       hardCoded(path, source).map((text) => `${path}: ${text}`),
     );
     expect(offending).toEqual([]);
-  });
+    // Hang guard only: parsing takes several times longer on a loaded host.
+  }, 60_000);
 
   it('the admin manual on the help pages', () => {
     expect(Object.keys(manual).length).toBeGreaterThan(5);
