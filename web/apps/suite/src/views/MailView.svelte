@@ -1116,7 +1116,11 @@
 <div class="mail">
   {#if threadId}
     <div class="thread-frame">
-      <ThreadReader {threadId} />
+      <!-- One reader per thread: expansion, initial scroll and toolbar
+           state start fresh however the thread is reached (re #613). -->
+      {#key threadId}
+        <ThreadReader {threadId} />
+      {/key}
     </div>
   {:else if isSearchRoute}
     <header class="list-header">

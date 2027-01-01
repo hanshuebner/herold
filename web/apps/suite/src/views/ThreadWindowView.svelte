@@ -48,7 +48,9 @@
     </button>
   </div>
   <div class="thread-window-body">
-    <ThreadReader {threadId} standalone={true} />
+    {#key threadId}
+      <ThreadReader {threadId} standalone={true} />
+    {/key}
   </div>
 </div>
 
