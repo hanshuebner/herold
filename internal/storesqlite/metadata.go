@@ -456,6 +456,17 @@ func (m *metadata) DeleteDomain(ctx context.Context, name string) (int, error) {
 		if removed, err = res.RowsAffected(); err != nil {
 			return fmt.Errorf("storesqlite: rows affected: %w", err)
 		}
+		// The rights for the domain, the rules that confer them and its
+		// signing keys end with it.
+		for _, q := range []string{
+			`DELETE FROM grants WHERE resource_kind = 'domain' AND lower(resource_id) = ?`,
+			`DELETE FROM oidc_claim_mapping_rules WHERE resource_kind = 'domain' AND lower(resource_id) = ?`,
+			`DELETE FROM dkim_keys WHERE lower(domain) = ?`,
+		} {
+			if _, err := tx.ExecContext(ctx, q, dom); err != nil {
+				return mapErr(err)
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -847,11 +858,20 @@ func (m *metadata) InsertAPIKey(ctx context.Context, k store.APIKey) (store.APIK
 }
 
 func (m *metadata) GetAPIKeyByHash(ctx context.Context, hash string) (store.APIKey, error) {
+	return m.getAPIKey(ctx, "hash", hash)
+}
+
+func (m *metadata) GetAPIKeyByID(ctx context.Context, id store.APIKeyID) (store.APIKey, error) {
+	return m.getAPIKey(ctx, "id", int64(id))
+}
+
+// getAPIKey reads the row whose column, a fixed name, equals value.
+func (m *metadata) getAPIKey(ctx context.Context, column string, value any) (store.APIKey, error) {
 	row := m.s.db.QueryRowContext(ctx, `
 		SELECT id, principal_id, hash, name, created_at_us, last_used_at_us,
 		       scope_json, allowed_from_addresses_json, allowed_from_domains_json,
 		       one_shot, expires_at_us
-		  FROM api_keys WHERE hash = ?`, hash)
+		  FROM api_keys WHERE `+column+` = ?`, value)
 	var k store.APIKey
 	var id, pid int64
 	var createdUs, lastUs int64

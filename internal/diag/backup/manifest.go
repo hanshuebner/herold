@@ -1049,7 +1049,12 @@ const CurrentBackupVersion = 1
 //
 //	session_elevations.provider, the OIDC provider an elevation came
 //	from. No new table; SessionElevationRow gains the field.
-const CurrentSchemaVersion = 133
+//
+// 134 — 0134_deleted_domain_rights.sql (issue #634). Deletes domain
+//
+//	grants, claim-mapping rules and DKIM keys whose domain is not in
+//	domains. No schema change.
+const CurrentSchemaVersion = 134
 
 // Manifest is the metadata block written to <bundle>/manifest.json. It
 // summarises the backup so operators (and the verify subcommand) can

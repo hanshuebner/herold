@@ -1082,6 +1082,9 @@ type Metadata interface {
 	// dependent paths.
 	GetAPIKeyByHash(ctx context.Context, hash string) (APIKey, error)
 
+	// GetAPIKeyByID returns the key with the ID, or ErrNotFound.
+	GetAPIKeyByID(ctx context.Context, id APIKeyID) (APIKey, error)
+
 	// TouchAPIKey updates the LastUsedAt timestamp of a key. Returns
 	// ErrNotFound if the key has been revoked since the caller loaded it.
 	TouchAPIKey(ctx context.Context, id APIKeyID, at time.Time) error
