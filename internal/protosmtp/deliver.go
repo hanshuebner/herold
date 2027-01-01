@@ -77,6 +77,11 @@ func (sess *session) finishMessage(spill *os.File) {
 		return
 	}
 
+	// Read before the attachment policy check, which drops refusing
+	// recipients from the envelope: a mixed envelope stays mixed
+	// (REQ-FLOW-111).
+	forwardOnly := sess.externalAliasOnlyEnvelope()
+
 	// REQ-FLOW-ATTPOL-01: header-only inbound attachment policy check.
 	// Inspects the parsed top-level MIME structure between DATA accept
 	// and 250 OK; refuses with 552 5.3.4 when ANY recipient has
@@ -96,6 +101,14 @@ func (sess *session) finishMessage(spill *os.File) {
 	// Track inbound DATA bytes (best-effort; counts the body bytes the
 	// session received, not framing or commands).
 	observe.SMTPDataBytesTotal.WithLabelValues(listenerLabel, "in").Add(float64(len(body)))
+	// Refuse ahead of external-image rewriting and the blob write, so a
+	// refused message leaves nothing behind. Every other verdict,
+	// including a classifier failure, is forwarded (REQ-FLOW-112).
+	if forwardOnly && classification.Verdict == spam.Spam {
+		sess.refuseSpamForward(ctx, msg, classification)
+		sess.resetEnvelope()
+		return
+	}
 	// Stamp the spam verdict onto authResults so the renderer surfaces
 	// it as an "x-herold-spam=<verdict>" method on the
 	// Authentication-Results header (RFC 8601 §2.7 experimental method
@@ -1217,7 +1230,11 @@ func sanitizeHeaderValue(s string) string {
 func (sess *session) classify(ctx context.Context, msg mailparse.Message, authResults mailauth.AuthResults) classifyAttempt {
 	recipients := make([]recipientRef, len(sess.envelope.rcpts))
 	for i, rc := range sess.envelope.rcpts {
-		recipients[i] = recipientRef{addr: rc.addr, principalID: rc.principalID}
+		recipients[i] = recipientRef{
+			addr:          rc.addr,
+			principalID:   rc.principalID,
+			externalAlias: sess.mode == RelayIn && rc.externalForward != "",
+		}
 	}
 	return classifyMessage(ctx, sess.srv, msg, &authResults, recipients)
 }
@@ -1254,6 +1271,9 @@ type classifyAttempt struct {
 type recipientRef struct {
 	addr        string
 	principalID store.PrincipalID
+	// externalAlias marks a relay-listener recipient that resolved to an
+	// external-target alias.
+	externalAlias bool
 }
 
 // classifyMessage runs the merged spam+category classifier (REQ-FILT-13,
@@ -1272,12 +1292,14 @@ type recipientRef struct {
 // shares the first recipient's set; REQ-FILT-13 requires the classifier
 // invoked once per message, not once per recipient, and there is no way
 // to honour that AND a second principal's distinct vocabulary in the
-// same call.
+// same call. External-alias recipients add their addresses to the
+// own-address set (addExternalAliasOwnAddresses).
 func classifyMessage(ctx context.Context, srv *Server, msg mailparse.Message, auth *mailauth.AuthResults, recipients []recipientRef) classifyAttempt {
 	var clsCtx spam.ClassifyContext
 	var categorisationEnabled bool
 	var senderRules []store.SenderCategoryRule
 	var ownAddresses []string
+	var localResolved bool
 	for _, r := range recipients {
 		if r.principalID == 0 {
 			continue
@@ -1288,6 +1310,7 @@ func classifyMessage(ctx context.Context, srv *Server, msg mailparse.Message, au
 		// own_addresses reflects that recipient's own addresses.
 		if own, oerr := spam.ResolveOwnAddresses(ctx, srv.store.Meta(), r.principalID, nil); oerr == nil {
 			ownAddresses = own
+			localResolved = true
 		} else {
 			srv.log.WarnContext(ctx, "classify: resolve own addresses",
 				slog.String("activity", observe.ActivitySystem),
@@ -1296,6 +1319,7 @@ func classifyMessage(ctx context.Context, srv *Server, msg mailparse.Message, au
 		}
 		break
 	}
+	ownAddresses, ownComplete := addExternalAliasOwnAddresses(msg, ownAddresses, recipients, localResolved)
 	// cls starts as the "no plugin verdict" default and is overwritten by
 	// a successful classifier call below. Every exit from here -- no
 	// Classifier wired at all, a Classify error (no plugin configured,
@@ -1313,12 +1337,11 @@ func classifyMessage(ctx context.Context, srv *Server, msg mailparse.Message, au
 	if srv.spam != nil && srv.spamPlug != "" {
 		attempted = true
 		start := time.Now()
-		// Complete: true (re #396, third round) -- SMTP delivery's
-		// ownAddresses is spam.ResolveOwnAddresses's full principal-wide
-		// identity/alias/import-account set, which has no "haven't looked
-		// yet" state the way one specific IMAP-import account can.
+		// ownComplete (re #396, third round): a local principal's set
+		// from spam.ResolveOwnAddresses is complete; a forward-only
+		// message's set is not.
 		cls, clsErr = srv.spam.Classify(ctx, msg, auth, srv.spamPlug, clsCtx,
-			spam.OwnAddressInfo{Addresses: ownAddresses, Complete: true})
+			spam.OwnAddressInfo{Addresses: ownAddresses, Complete: ownComplete})
 		elapsed = time.Since(start)
 		if clsErr != nil {
 			// Classifier.Classify already emits a warn-level

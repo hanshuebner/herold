@@ -13,9 +13,8 @@ import (
 
 // newAliasCmd registers the `herold alias ...` admin sub-command tree.
 // Phase 3 Wave 3.4 ships add / list / delete; the REST surface
-// (`/api/v1/aliases`) is wired and admin-gated. Multi-target aliases
-// are not yet supported by the REST DTO; callers create multiple alias
-// rows with the same `<addr>` to fan out (REQ-ADM-10).
+// (`/api/v1/aliases`) is wired and admin-gated. An alias has exactly
+// one target, and (local_part, domain) is unique (REQ-ADM-10).
 func newAliasCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "alias",
@@ -28,8 +27,7 @@ func newAliasCmd() *cobra.Command {
 		Long: "create an alias row that maps <addr> (local@domain) to <target>. <target> is " +
 			"either an internal principal (a numeric principal id or a local principal's " +
 			"canonical email) or an external email address the alias forwards inbound mail " +
-			"to (re #181). Single-target only; multi-target fanout is not yet wired in the " +
-			"REST surface — for fanout, create multiple alias rows with the same <addr>.",
+			"to (re #181). An alias has exactly one target, and <addr> can be defined once.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			g := globals(cmd.Context())

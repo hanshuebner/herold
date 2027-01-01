@@ -27,6 +27,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/hanshuebner/herold/internal/directory"
+	"github.com/hanshuebner/herold/internal/extimg"
 	"github.com/hanshuebner/herold/internal/mailarc"
 	"github.com/hanshuebner/herold/internal/mailauth"
 	"github.com/hanshuebner/herold/internal/maildkim"
@@ -72,6 +73,9 @@ type fixtureOpts struct {
 	// fixture's usual "spam". The fake registry still has a "spam"
 	// plugin registered so a test can assert it was NEVER called.
 	noSpamPlugin bool
+	// extImg is the inbound external-image policy; the zero value
+	// leaves message bodies untouched.
+	extImg extimg.Config
 }
 
 func newFixture(t *testing.T, fo fixtureOpts) *fixture {
@@ -129,6 +133,7 @@ func newFixture(t *testing.T, fo fixtureOpts) *fixture {
 		Clock:          ha.Clock,
 		Logger:         ha.Logger,
 		SCRAMLookup:    scramLk,
+		ExtImg:         fo.extImg,
 		Options: protosmtp.Options{
 			Hostname:                 "mx.example.test",
 			AuthservID:               "mx.example.test",

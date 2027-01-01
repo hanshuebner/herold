@@ -165,6 +165,16 @@ Two distinct concepts kept separate:
 - **REQ-FLOW-100** Aliases MUST resolve recursively with a depth limit (default 10).
 - **REQ-FLOW-101** Sieve `redirect` count MUST be capped per message (default 5) to prevent amplification.
 
+### Spam for external-target aliases
+
+An external-target alias forwards to an address outside this deployment. Relaying spam to the remote provider damages the sending reputation of this host, so the relay listener refuses it during the SMTP transaction.
+
+- **REQ-FLOW-110** When every envelope recipient of a message on the inbound relay listener is an external-target alias and the classifier verdict is Spam, the server MUST answer `550 5.7.1` at DATA / BDAT LAST and MUST NOT queue, deliver, rewrite or store the message. The sending MTA notifies the sender, which covers false positives. The refusal MUST be logged, written to the audit log (`smtp.spam_refused`) and counted in `herold_smtp_messages_rejected_total{reason="spam"}`.
+- **REQ-FLOW-111** DATA carries one reply for all recipients, so a mixed envelope (an external-alias recipient together with any other kind of recipient) MUST be accepted and forwarded. The kind of envelope is decided on the recipients accepted at RCPT TO.
+- **REQ-FLOW-112** A Suspect or Unclassified verdict, including classifier failure and timeout, MUST forward.
+- **REQ-FLOW-113** On the relay listener the alias address of an external-alias recipient counts as an own address in the classifier request. For a forward-only message the own-address set is marked incomplete (the remote mailbox's other addresses are unknown), so `recipient_not_own` does not contribute to the decisive-signal resolution. In a mixed envelope with a local principal, an alias is added when To or Cc names it, which keeps blind-copied addresses out of that principal's classification transparency record.
+- **REQ-FLOW-114** SRS bounce relay, Sieve `redirect` and authenticated submission to an external-target alias are outside REQ-FLOW-110.
+
 ## Smart host (outbound relay)
 
 Default outbound delivery is direct-MX (REQ-FLOW-70..76). Some operator deployments cannot or do not want to do that: a residential/cloud VM with port 25 blocked outbound, an enterprise that mandates an internal corporate relay, a deliverability-conscious operator who wants every outbound message to flow through AWS SES / SendGrid / Mailgun / a Gmail G-Suite SMTP relay. For those cases, herold supports a **smart host** in `system.toml`. Architecturally, the smart-host fork lives at the same point in the queue worker as the MX-resolution step (`architecture/04-queue-and-delivery.md` §Grouping). Provider-specific `system.toml` examples for SES, SendGrid, Mailgun, Gmail relay, and a generic corp-relay sit under `docs/manual/user/examples/system.toml.smarthost`.

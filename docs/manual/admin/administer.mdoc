@@ -530,9 +530,34 @@ herold alias list --domain example.com
 herold alias delete 42                         # numeric id from `alias list`.
 ```
 
-The REST surface (`/api/v1/aliases`) accepts one target per alias.
-Multi-target fan-out is achieved by creating multiple alias rows with
-the same `<addr>`; a wire-level multi-target DTO is not yet shipped.
+An alias has exactly one target: a local principal (id or canonical
+email) or an external address. Each `<addr>` can be defined once; adding
+it a second time is refused as a conflict.
+
+### Forwarding to an external address
+
+Mail for an alias with an external target is forwarded through the
+outbound queue with an SRS return path. Nothing is stored in a local
+mailbox.
+
+Spam is refused during the SMTP transaction: when every recipient of an
+inbound message is an external-target alias and the classifier says
+spam, herold answers `550 5.7.1 message refused as spam` and forwards
+nothing. The sending server informs the sender, so a wrongly classified
+sender learns that the message did not arrive.
+
+The message is forwarded when:
+
+- the verdict is suspect or unclassified, including when the classifier
+  fails, times out or is not configured;
+- the message also has a recipient of another kind, such as a local
+  mailbox, because SMTP gives one reply for all recipients. The local
+  copy is filed in Junk as usual.
+
+Each refusal appears in the log, in the audit log with the action
+`smtp.spam_refused`, and in the metric
+`herold_smtp_messages_rejected_total{reason="spam"}`. The classifier
+request names the alias as one of the recipient's own addresses.
 
 ## API keys
 

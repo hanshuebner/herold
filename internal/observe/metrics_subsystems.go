@@ -24,7 +24,7 @@ import (
 //   - listener: "relay_in" | "submission_starttls" | "submission_implicit_tls".
 //   - outcome (sessions_total): "ok" | "error" | "panic".
 //   - reason (messages_rejected_total): "size" | "policy" | "auth" |
-//     "spf" | "dmarc" | "sieve".
+//     "spf" | "dmarc" | "sieve" | "spam".
 //   - direction (data_bytes_total): "in" | "out".
 var (
 	smtpMetricsOnce sync.Once
