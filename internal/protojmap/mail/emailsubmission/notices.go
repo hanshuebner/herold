@@ -110,12 +110,23 @@ func (h *handlerSet) dispatchDueExternalRelay(ctx context.Context, row store.Ema
 		return h.deferDueExternalRelay(ctx, row, props, now, err)
 	}
 
-	claimed, err := h.store.Meta().ClaimExternalRelay(ctx, row.ID)
+	// During shutdown the row stays due for the next process.
+	attempt, done, ok := h.attempts.Begin(ctx, row.ID)
+	if !ok {
+		return false
+	}
+	// The claim marks the attempt in the same write, and races destroy.
+	marked := props
+	marked.Attempting = true
+	markedJSON, _ := json.Marshal(marked)
+	claimed, err := h.store.Meta().ConcludeExternalRelay(ctx, row.ID, true, row.UndoStatus, markedJSON)
 	if err != nil {
+		done()
 		return h.deferDueExternalRelay(ctx, row, props, now, fmt.Errorf("claim: %w", err))
 	}
 	h.dueDeferrals.Delete(row.ID)
 	if !claimed {
+		done()
 		// Lost the race to a concurrent destroy (or another scheduler
 		// tick); the row is either canceled or already being relayed.
 		return false
@@ -123,7 +134,8 @@ func (h *handlerSet) dispatchDueExternalRelay(ctx context.Context, row store.Ema
 
 	p := store.Principal{ID: row.PrincipalID}
 	h.goBackground(func() {
-		h.relayExternal(context.Background(), p, body, cfg, props.MailFrom, props.RcptTo, row.ID)
+		defer done()
+		h.relayExternal(attempt, p, body, cfg, props.MailFrom, props.RcptTo, row.ID)
 	})
 	return true
 }

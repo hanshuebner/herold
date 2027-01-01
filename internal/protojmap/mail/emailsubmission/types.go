@@ -206,7 +206,7 @@ func externalRowToJMAP(r store.EmailSubmissionRow) jmapEmailSubmission {
 			var ds jmapDeliveryStatus
 			ds.Displayed = "unknown"
 			switch {
-			case r.HeldForReauth && !props.NoticePending:
+			case r.HeldForReauth && !props.NoticePending && (!props.Attempting || props.ExtState != ""):
 				// Submission is parked waiting for the identity to recover.
 				// Expose queued/pending so clients know delivery is in progress
 				// rather than silently failed (re #70).

@@ -7985,6 +7985,40 @@ func testEmailSubmission_RelayHoldClaimAndCancel(t *testing.T, s store.Store) {
 	if err != nil || ok {
 		t.Fatalf("ClaimExternalRelay(nonexistent) = %v, %v; want false, nil", ok, err)
 	}
+
+	// ListUnmarkedExternalRelays returns pending External rows that carry
+	// neither hold flag.
+	insert("sub-unmarked", now, false, true)
+	insert("sub-local-pending", now, false, false)
+	if ok, err := s.Meta().ConcludeExternalRelay(ctx, "sub-unmarked", false, "pending", nil); err != nil || ok {
+		t.Fatalf("ConcludeExternalRelay on an unheld row: ok=%v err=%v", ok, err)
+	}
+	unmarked, err := s.Meta().ListUnmarkedExternalRelays(ctx)
+	if err != nil {
+		t.Fatalf("ListUnmarkedExternalRelays: %v", err)
+	}
+	found := map[string]bool{}
+	for _, r := range unmarked {
+		found[r.ID] = true
+		if !r.External || r.RelayHeld || r.HeldForReauth || r.UndoStatus != "pending" {
+			t.Errorf("ListUnmarkedExternalRelays returned %+v", r)
+		}
+	}
+	if !found["sub-unmarked"] || found["sub-local-pending"] {
+		t.Errorf("ListUnmarkedExternalRelays ids = %v", found)
+	}
+	if err := s.Meta().UpdateEmailSubmissionHeld(ctx, "sub-unmarked", true, "pending", nil); err != nil {
+		t.Fatalf("UpdateEmailSubmissionHeld: %v", err)
+	}
+	unmarked, err = s.Meta().ListUnmarkedExternalRelays(ctx)
+	if err != nil {
+		t.Fatalf("ListUnmarkedExternalRelays: %v", err)
+	}
+	for _, r := range unmarked {
+		if r.ID == "sub-unmarked" {
+			t.Errorf("a parked row is listed as unmarked")
+		}
+	}
 }
 
 func testJMAPIdentityInsertGetRoundtrip(t *testing.T, s store.Store) {

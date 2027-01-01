@@ -210,8 +210,9 @@ func submit(t *testing.T, st store.Store, during func(*abandonFixture), create m
 	f.sub = sub
 	f.retryer = &extsubmit.Retryer{
 		Meta: f.meta, Blobs: abandonBlobs{st}, Submit: sub, Now: f.clk.Now,
-		Logger: slog.New(slog.NewTextHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelInfo})),
-		Notify: AbandonNotifier(faultStore{st, f.meta}, f.clk),
+		Logger:   slog.New(slog.NewTextHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		Notify:   AbandonNotifier(faultStore{st, f.meta}, f.clk),
+		Attempts: &h.attempts,
 	}
 
 	object := map[string]any{"identityId": abandonIdentityID, "emailId": renderEmailID(mid)}

@@ -41,6 +41,8 @@ type handlerSet struct {
 	// dueDeferrals holds, per submission id, the dueDeferral of a due relay
 	// whose last dispatch attempt failed.
 	dueDeferrals sync.Map
+	// attempts tracks the running relay attempts; the Retryer shares it.
+	attempts extsubmit.Attempts
 
 	store          store.Store
 	queue          Submitter
@@ -1036,22 +1038,37 @@ func (h *handlerSet) processCreateExternal(
 
 	submissionID := renderSubmissionID(envID)
 
+	// scheduled is true when the caller asked for a future sendAt (the
+	// undo-send window or an explicit RFC 8621 sendAt): the relay must not
+	// see the message before that instant (re #478). sendAtUs == now.UnixMicro()
+	// for an immediate send (no sendAt in the request).
+	scheduled := sendAtUs > now.UnixMicro()
+
+	// An immediate send is registered ahead of the insert and the row carries
+	// the mark of the attempt from the start, so that a restart at any later
+	// point finds it (re #623). During shutdown the row is left due for the
+	// next process instead.
+	var attempt context.Context
+	done := func() {}
+	if !scheduled {
+		a, d, ok := h.attempts.Begin(ctx, submissionID)
+		if ok {
+			attempt, done = a, d
+		} else {
+			scheduled = true
+		}
+	}
+
 	// Build initial properties with the envelope so /get can render the
 	// submission immediately. extState is left empty to signal that the
 	// relay is in progress (externalRowToJMAP renders empty extState as
 	// delivered=queued while the goroutine is running, re #108).
 	initProps := externalSubmissionProperties{
-		RcptTo:   recipients,
-		MailFrom: mailFrom,
+		RcptTo:     recipients,
+		MailFrom:   mailFrom,
+		Attempting: !scheduled,
 	}
 	initPropsJSON, _ := json.Marshal(initProps)
-
-	// scheduled is true when the caller asked for a future sendAt (the
-	// undo-send window or an explicit RFC 8621 sendAt): the relay must not
-	// see the message before that instant (re #478). sendAtUs == now.UnixMicro()
-	// for an immediate send (no sendAt in the request), which keeps the
-	// pre-#478 fast path unchanged.
-	scheduled := sendAtUs > now.UnixMicro()
 
 	// Persist the row immediately with undoStatus=pending so the method
 	// can return within the JMAP deadline. HoldDeadlineUs is set now so
@@ -1069,11 +1086,12 @@ func (h *handlerSet) processCreateExternal(
 		UndoStatus:     string(undoStatusPending),
 		Properties:     initPropsJSON,
 		External:       true,
-		HeldForReauth:  false,
+		HeldForReauth:  !scheduled,
 		HoldDeadlineUs: now.Add(holdWindowDefault).UnixMicro(),
 		RelayHeld:      scheduled,
 	}
 	if err := h.store.Meta().InsertEmailSubmission(ctx, row); err != nil {
+		done()
 		return jmapEmailSubmission{}, &setError{Type: "serverFail",
 			Description: fmt.Sprintf("persist ext submission: %s", err)}
 	}
@@ -1091,11 +1109,12 @@ func (h *handlerSet) processCreateExternal(
 	})
 
 	if !scheduled {
-		// Run the external relay in the background. context.Background()
+		// Run the external relay in the background. The attempt context
 		// decouples the SMTP session from the JMAP method deadline (re #108).
 		// The row is updated with the final outcome by execExternalRelay.
 		h.goBackground(func() {
-			h.execExternalRelay(context.Background(), p, emailMsgID, cfg, mailFrom, recipients, submissionID)
+			defer done()
+			h.execExternalRelay(attempt, p, emailMsgID, cfg, mailFrom, recipients, submissionID)
 		})
 	}
 	// When scheduled, the relay scheduler dispatches once SendAtUs elapses
@@ -1184,6 +1203,8 @@ func (h *handlerSet) relayExternal(
 		CorrelationID: submissionID,
 	}
 	outcome := h.externalSubmit.Submit(ctx, cfg, env)
+	// The result is stored even when shutdown has cancelled the attempt.
+	ctx = context.WithoutCancel(ctx)
 
 	// Bump identity push state on auth/network failures so JMAP push
 	// clients observe the identity-state transition.
@@ -1245,7 +1266,13 @@ func (h *handlerSet) relayExternal(
 	if err != nil {
 		slog.ErrorContext(ctx, "emailsubmission: ext relay: update row",
 			"submission_id", submissionID, "err", err)
-	} else if _, serr := h.store.Meta().IncrementJMAPState(ctx, p.ID, store.JMAPStateKindEmailSubmission); serr != nil {
+		// The retry loop writes it later.
+		h.attempts.Keep(submissionID, extsubmit.Record{
+			Held: heldForReauth || props.NoticePending, UndoStatus: udoSt, Properties: propsJSON,
+		})
+		return
+	}
+	if _, serr := h.store.Meta().IncrementJMAPState(ctx, p.ID, store.JMAPStateKindEmailSubmission); serr != nil {
 		// Notify push clients of the state transition.
 		slog.WarnContext(ctx, "emailsubmission: ext relay: bump jmap state",
 			"submission_id", submissionID, "err", serr)
@@ -1324,6 +1351,15 @@ func (h *handlerSet) DispatchDueExternalRelays(ctx context.Context, now time.Tim
 // row left behind by a restart is picked up on the next poll.
 type RelayScheduler struct {
 	h *handlerSet
+}
+
+// Attempts returns the registry of running relay attempts, for the Retryer to
+// share and for shutdown to wait on. A nil receiver returns nil.
+func (r *RelayScheduler) Attempts() *extsubmit.Attempts {
+	if r == nil {
+		return nil
+	}
+	return &r.h.attempts
 }
 
 // DispatchDue claims and relays every due row as of now. A nil receiver

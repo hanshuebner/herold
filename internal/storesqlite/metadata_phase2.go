@@ -2175,6 +2175,27 @@ func (m *metadata) ListDueExternalRelays(ctx context.Context, before time.Time) 
 	return out, rows.Err()
 }
 
+func (m *metadata) ListUnmarkedExternalRelays(ctx context.Context) ([]store.EmailSubmissionRow, error) {
+	rows, err := m.s.db.QueryContext(ctx, `
+		SELECT `+emailSubmissionSelectColumns+`
+		  FROM jmap_email_submissions
+		 WHERE external = 1 AND relay_held = 0 AND held_for_reauth = 0 AND undo_status = 'pending'
+		 ORDER BY send_at_us ASC, id ASC`)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+	var out []store.EmailSubmissionRow
+	for rows.Next() {
+		r, err := scanEmailSubmission(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 func (m *metadata) ClaimExternalRelay(ctx context.Context, id string) (bool, error) {
 	var ok bool
 	err := m.runTx(ctx, func(tx *sql.Tx) error {

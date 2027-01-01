@@ -43,6 +43,19 @@ func (m *stubRetryMeta) ListEmailSubmissionsHeldForReauth(_ context.Context, ide
 	return out, nil
 }
 
+func (m *stubRetryMeta) GetEmailSubmission(_ context.Context, id string) (store.EmailSubmissionRow, error) {
+	for _, r := range m.rows {
+		if r.ID == id {
+			return r, nil
+		}
+	}
+	return store.EmailSubmissionRow{}, store.ErrNotFound
+}
+
+func (m *stubRetryMeta) ListUnmarkedExternalRelays(context.Context) ([]store.EmailSubmissionRow, error) {
+	return nil, nil
+}
+
 func (m *stubRetryMeta) ListIdentitiesWithHeldSubmissions(context.Context) ([]string, error) {
 	var out []string
 	for _, r := range m.rows {
@@ -363,6 +376,12 @@ func (m *lockedMeta) ListEmailSubmissionsHeldForReauth(ctx context.Context, id s
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.stubRetryMeta.ListEmailSubmissionsHeldForReauth(ctx, id)
+}
+
+func (m *lockedMeta) GetEmailSubmission(ctx context.Context, id string) (store.EmailSubmissionRow, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stubRetryMeta.GetEmailSubmission(ctx, id)
 }
 
 func (m *lockedMeta) UpdateEmailSubmissionHeld(ctx context.Context, id string, held bool, undo string, props []byte) error {

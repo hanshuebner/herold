@@ -1282,6 +1282,11 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 		return err
 	}
 	suiteSrvs := bundle.srvs
+	// The retry loop and the relay paths share the running attempts.
+	relayAttempts := suiteSrvs.extRelayScheduler.Attempts()
+	if extRetryer != nil {
+		extRetryer.Attempts = relayAttempts
+	}
 	defer func() {
 		// Best-effort cleanup if StartServer returns before the lifecycle
 		// goroutines wire these into the errgroup; the errgroup-side
@@ -1987,6 +1992,19 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 		}
 		shutCtx, cancelShut := context.WithTimeout(context.Background(), grace)
 		defer cancelShut()
+		// Wait for running external sending attempts. They are cancelled
+		// ahead of the end of the grace window, which leaves time to store
+		// their results.
+		attemptsDone := make(chan struct{})
+		go func() {
+			defer close(attemptsDone)
+			wait, cancel := context.WithTimeout(context.Background(), grace-min(grace/5, 5*time.Second))
+			defer cancel()
+			if err := relayAttempts.Shutdown(wait); err != nil {
+				logger.LogAttrs(context.Background(), slog.LevelWarn,
+					"shutdown: external submission", slog.String("err", err.Error()))
+			}
+		}()
 		_ = smtpServer.Close(shutCtx)
 		_ = imapServer.Close()
 		// Flip the metrics server into shutdown so its goroutine
@@ -2014,6 +2032,11 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 		for {
 			select {
 			case err := <-groupErr:
+				select {
+				case <-attemptsDone:
+				case <-deadlineCh:
+				case <-forceCh:
+				}
 				return err
 			case <-deadlineCh:
 				logger.LogAttrs(context.Background(), slog.LevelWarn,
