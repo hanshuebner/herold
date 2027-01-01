@@ -181,7 +181,15 @@ type CalendarError struct {
 	Kind    string
 	Message string
 	Err     error
+	// NotReady marks a call that reached no plugin because it is not
+	// registered or not healthy. Such an error matches ErrCalendarNotReady
+	// besides the sentinel of its Kind.
+	NotReady bool
 }
+
+// ErrCalendarNotReady matches the failure of a call made while the calendar
+// plugin cannot take calls: the request never left the server.
+var ErrCalendarNotReady = errors.New("calendar plugin: not ready")
 
 func (e *CalendarError) Error() string {
 	return fmt.Sprintf("calendar plugin: %s: %s", e.Kind, e.Message)
@@ -191,6 +199,9 @@ func (e *CalendarError) Unwrap() error { return e.Err }
 
 // Is reports whether target is the sentinel for e.Kind.
 func (e *CalendarError) Is(target error) bool {
+	if target == ErrCalendarNotReady {
+		return e.NotReady
+	}
 	switch e.Kind {
 	case CalendarKindUnauthorized:
 		return target == ErrCalendarUnauthorized
@@ -282,10 +293,10 @@ func (c *CalendarClient) ListChanges(ctx context.Context, in CalendarListChanges
 func (c *CalendarClient) call(ctx context.Context, method string, params, result any) error {
 	p := c.m.Get(c.name)
 	if p == nil {
-		return &CalendarError{Kind: CalendarKindTransient, Message: fmt.Sprintf("plugin %q not registered", c.name)}
+		return &CalendarError{Kind: CalendarKindTransient, Message: fmt.Sprintf("plugin %q not registered", c.name), NotReady: true}
 	}
 	if st := p.State(); st != StateHealthy {
-		return &CalendarError{Kind: CalendarKindTransient, Message: fmt.Sprintf("plugin %q in state %s", c.name, st)}
+		return &CalendarError{Kind: CalendarKindTransient, Message: fmt.Sprintf("plugin %q in state %s", c.name, st), NotReady: true}
 	}
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc

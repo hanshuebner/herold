@@ -2,10 +2,12 @@ package admin
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -15,8 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/protojmap"
 	"github.com/hanshuebner/herold/internal/store"
+	"github.com/hanshuebner/herold/internal/storepg"
 	"github.com/hanshuebner/herold/internal/sysconfig"
 	"github.com/hanshuebner/herold/internal/testfakes/fakegcal"
 )
@@ -25,6 +29,10 @@ import (
 // plugin, connects an account against fakegcal and watches the import worker
 // bring its events in (issue #596). The worker starts at the supervisor's next
 // reconcile, so the test takes about half a minute.
+//
+// The plugin is held back until an import cycle of the connected grant has
+// failed, so that cycle always meets a plugin that is still starting (issue
+// #600).
 func TestStartServer_ImportsGoogleCalendar(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test: builds a plugin binary")
@@ -32,6 +40,12 @@ func TestStartServer_ImportsGoogleCalendar(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("plugin supervisor uses POSIX signals")
 	}
+	for _, backend := range classifyMatrixBackends() {
+		t.Run(backend, func(t *testing.T) { testImportsGoogleCalendar(t, backend) })
+	}
+}
+
+func testImportsGoogleCalendar(t *testing.T, backend string) {
 	const clientID, clientSecret = "boot-gcal-client", "boot-gcal-secret"
 	fake := fakegcal.New(t, fakegcal.Options{ClientID: clientID, ClientSecret: clientSecret})
 	fake.PutEvent("primary", map[string]any{
@@ -44,13 +58,30 @@ func TestStartServer_ImportsGoogleCalendar(t *testing.T) {
 		t.Fatalf("go build plugin: %v\n%s", err, out)
 	}
 
+	// The configured plugin is a script that becomes the plugin once the gate
+	// file exists.
+	gate := filepath.Join(t.TempDir(), "gate")
+	held := filepath.Join(t.TempDir(), "held-plugin")
+	script := "#!/bin/sh\nwhile [ ! -e '" + gate + "' ]; do sleep 0.05; done\nexec '" + bin + "'\n"
+	if err := os.WriteFile(held, []byte(script), 0o700); err != nil {
+		t.Fatalf("write plugin script: %v", err)
+	}
+
 	t.Setenv("HEROLD_BOOT_GCAL_DATA_KEY", strings.Repeat("07", 32))
 	_, cfg := minimalConfigFixture(t)
 	cfg.Server.Secrets.DataKeyRef = "$HEROLD_BOOT_GCAL_DATA_KEY"
 	cfg.Plugin = append(cfg.Plugin, sysconfig.PluginConfig{
-		Name: "gcal", Path: bin, Type: "calendar", Lifecycle: "long-running",
+		Name: "gcal", Path: held, Type: "calendar", Lifecycle: "long-running",
 		Options: map[string]string{"api_base_url": fake.BaseURL()},
 	})
+	if backend == "postgres" {
+		dsn := os.Getenv("HEROLD_PG_DSN")
+		blobDir := t.TempDir()
+		truncatePostgres(t, dsn, blobDir)
+		cfg.Server.Storage.Backend = "postgres"
+		cfg.Server.Storage.Postgres.DSN = dsn
+		cfg.Server.Storage.Postgres.BlobDir = blobDir
+	}
 	addrs, done, cancel := startTestServerWithConfig(t, cfg)
 	t.Cleanup(func() {
 		cancel()
@@ -146,11 +177,51 @@ func TestStartServer_ImportsGoogleCalendar(t *testing.T) {
 		}
 		return names
 	}
+	// A cycle that has met the held plugin records its failure on the grant.
+	cycleFailed := func() bool {
+		t.Helper()
+		_, out := do(http.MethodGet, grants, nil)
+		var list []struct {
+			LastError string `json:"last_error"`
+		}
+		if err := json.Unmarshal(out, &list); err != nil {
+			t.Fatalf("grants: %v: %s", err, out)
+		}
+		return len(list) == 1 && list[0].LastError != ""
+	}
+	for until := time.Now().Add(time.Minute); !cycleFailed(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatalf("no import cycle ran while the plugin was held back")
+		}
+	}
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatalf("release plugin: %v", err)
+	}
+
 	deadline := time.Now().Add(2 * time.Minute)
 	for !slices.Equal(titles(), []string{"Dentist"}) {
 		if time.Now().After(deadline) {
 			t.Fatalf("events after 2 minutes = %q", titles())
 		}
 		time.Sleep(time.Second)
+	}
+}
+
+// truncatePostgres empties the database the boot tests share, so the server
+// starts without principals.
+func truncatePostgres(t *testing.T, dsn, blobDir string) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := storepg.Open(ctx, dsn, blobDir, discardLogger(), clock.NewReal())
+	if err != nil {
+		t.Fatalf("storepg.Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+	tr, ok := st.(interface{ TruncateAll(context.Context) error })
+	if !ok {
+		t.Fatalf("postgres store cannot truncate")
+	}
+	if err := tr.TruncateAll(ctx); err != nil {
+		t.Fatalf("TruncateAll: %v", err)
 	}
 }

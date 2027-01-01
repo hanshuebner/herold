@@ -2,6 +2,7 @@ package gimport
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -21,6 +22,10 @@ const (
 	// DefaultMaxBackoff caps the pause after consecutive failures.
 	DefaultMaxBackoff = 30 * time.Minute
 )
+
+// notReadyPause is the first pause after a cycle that met a calendar plugin
+// not ready to take calls.
+const notReadyPause = time.Second
 
 // Calendar is the read side of the calendar plugin;
 // *plugin.CalendarClient implements it.
@@ -190,22 +195,37 @@ func (s *Supervisor) Run(ctx context.Context) error {
 
 // runWorker imports one grant until ctx ends or the grant needs the user.
 // Consecutive failures double the pause up to MaxBackoff.
+//
+// A cycle that met a plugin not ready is repeated after notReadyPause, which
+// doubles up to PollInterval: a plugin that stays down is asked no more often
+// than a healthy one. These cycles leave the failure backoff as it is.
 func (s *Supervisor) runWorker(ctx context.Context, pid store.PrincipalID) {
 	wait := s.opts.PollInterval
 	wake := s.wakeChan(pid)
+	var notReady time.Duration
 	for {
 		err := s.SyncOnce(ctx, pid)
+		var pause time.Duration
 		switch {
 		case ctx.Err() != nil:
 			return
 		case err == nil:
-			wait = s.opts.PollInterval
+			wait, notReady = s.opts.PollInterval, 0
+			pause = wait
 		case stopsWorker(err):
 			s.opts.Logger.InfoContext(ctx, "gimport: import stopped, grant needs consent",
 				slog.Uint64("principal_id", uint64(pid)), slog.Any("err", err))
 			return
+		case errors.Is(err, plugin.ErrCalendarNotReady):
+			notReady = min(max(2*notReady, notReadyPause), s.opts.PollInterval)
+			pause = notReady
+			s.opts.Logger.InfoContext(ctx, "gimport: calendar plugin not ready",
+				slog.Uint64("principal_id", uint64(pid)),
+				slog.Duration("retry_in", pause), slog.Any("err", err))
 		default:
+			notReady = 0
 			wait = min(2*wait, s.opts.MaxBackoff)
+			pause = wait
 			s.opts.Logger.WarnContext(ctx, "gimport: import failed, backing off",
 				slog.Uint64("principal_id", uint64(pid)),
 				slog.Duration("retry_in", wait), slog.Any("err", err))
@@ -214,7 +234,7 @@ func (s *Supervisor) runWorker(ctx context.Context, pid store.PrincipalID) {
 		case <-ctx.Done():
 			return
 		case <-wake:
-		case <-s.opts.Clock.After(wait):
+		case <-s.opts.Clock.After(pause):
 		}
 	}
 }

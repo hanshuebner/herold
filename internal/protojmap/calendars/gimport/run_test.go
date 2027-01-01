@@ -137,3 +137,52 @@ func TestSupervisor_BackoffCap(t *testing.T) {
 		r.called("after " + pause.String())
 	}
 }
+
+// notReady is the failure of a call to a plugin that is still starting.
+var notReady = &plugin.CalendarError{Kind: plugin.CalendarKindTransient, Message: "plugin starting", NotReady: true}
+
+// pauses expects the next cycle after each of the given pauses and not before.
+func (r running) pauses(pauses ...time.Duration) {
+	r.t.Helper()
+	for _, pause := range pauses {
+		r.waiting(2)
+		r.clk.Advance(pause - time.Millisecond)
+		r.quiet("before " + pause.String())
+		r.clk.Advance(time.Millisecond)
+		r.called("after " + pause.String())
+	}
+}
+
+// TestSupervisor_PluginHealthyAfterFirstCycle: a cycle that meets a plugin
+// still starting is repeated after a second, and the import then runs at the
+// poll interval (issue #600).
+func TestSupervisor_PluginHealthyAfterFirstCycle(t *testing.T) {
+	st, clk, pid := newGrant(t, context.Background())
+	r := run(t, st, clk, needsConsentTokens{st: st},
+		gimport.Options{PollInterval: time.Minute, ReconcileInterval: 24 * time.Hour},
+		notReady)
+	r.called("first cycle")
+	r.pauses(time.Second)
+	r.waiting(2)
+	g, err := st.Meta().GetCalendarGrant(context.Background(), pid, store.CalendarProviderGoogle)
+	if err != nil || g.LastError != "" {
+		t.Fatalf("grant = %+v err=%v", g, err)
+	}
+	r.pauses(time.Minute)
+}
+
+// TestSupervisor_PluginNotReady: the pause of a plugin that stays unready
+// doubles up to the poll interval, and the waits leave the backoff of provider
+// failures where it is.
+func TestSupervisor_PluginNotReady(t *testing.T) {
+	st, clk, _ := newGrant(t, context.Background())
+	transient := &plugin.CalendarError{Kind: plugin.CalendarKindTransient, Message: "rate limit"}
+	r := run(t, st, clk, needsConsentTokens{st: st},
+		gimport.Options{PollInterval: time.Minute, ReconcileInterval: 24 * time.Hour},
+		notReady, notReady, notReady, notReady, notReady, notReady, notReady, notReady,
+		transient, notReady, transient)
+	r.called("first cycle")
+	s := time.Second
+	r.pauses(s, 2*s, 4*s, 8*s, 16*s, 32*s, 60*s, 60*s,
+		2*time.Minute, s, 4*time.Minute, time.Minute)
+}

@@ -43,7 +43,11 @@ func TestClassifyCalendarErr(t *testing.T) {
 func TestCalendarClient_UnknownPluginIsTransient(t *testing.T) {
 	m := NewManager(ManagerOptions{})
 	_, err := m.CalendarClient("nope").UpsertEvent(context.Background(), CalendarUpsertEventParams{})
-	if !errors.Is(err, ErrCalendarTransient) {
+	if !errors.Is(err, ErrCalendarTransient) || !errors.Is(err, ErrCalendarNotReady) {
 		t.Fatalf("err = %v", err)
+	}
+	// A failure the plugin answers with is a different one.
+	if errors.Is(classifyCalendarErr(errors.New("rate limit")), ErrCalendarNotReady) {
+		t.Fatalf("a failed call matches ErrCalendarNotReady")
 	}
 }
