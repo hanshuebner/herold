@@ -74,7 +74,7 @@ export function suite(p: Pipeline): Suite {
         // A separable identity, and a fake SMTP server that it submits to
         // (sub-account-external-submission.spec.ts); a fake OIDC provider the
         // sign-in page redirects to (oidc-auto-redirect.spec.ts). The fakes that
-          // refuse a sign-in serve external-accounts.spec.ts.
+        // refuse a sign-in serve external-accounts.spec.ts.
         const instance = new Deno.Command("bash", {
           args: ["-c", "exec scripts/dev-instance.sh start > report/instance.out 2> report/instance.log"],
           env: {
