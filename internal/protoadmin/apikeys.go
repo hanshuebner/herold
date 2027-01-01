@@ -145,6 +145,14 @@ func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusInternalServerError, "internal_error", "failed to encode scope", "")
 		return
 	}
+	var maker store.PrincipalID
+	if caller.ID != pid && !isSuperAdmin(caller) {
+		maker = caller.ID
+	}
+	key := store.APIKey{CreatedBy: maker, PrincipalID: pid, Name: req.Label, ScopeJSON: string(scopeJSON)}
+	if !s.boundByIssuer(w, r, scopes, &key) {
+		return
+	}
 	plaintext, hash, err := generateAPIKey()
 	if err != nil {
 		s.loggerFrom(r.Context()).Error("protoadmin.api_key.generate", "err", err)
@@ -152,17 +160,8 @@ func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 			"failed to generate key", "")
 		return
 	}
-	var maker store.PrincipalID
-	if caller.ID != pid && !isSuperAdmin(caller) {
-		maker = caller.ID
-	}
-	inserted, err := s.store.Meta().InsertAPIKey(r.Context(), store.APIKey{
-		CreatedBy:   maker,
-		PrincipalID: pid,
-		Hash:        hash,
-		Name:        req.Label,
-		ScopeJSON:   string(scopeJSON),
-	})
+	key.Hash = hash
+	inserted, err := s.store.Meta().InsertAPIKey(r.Context(), key)
 	if err != nil {
 		s.writeStoreError(w, r, err)
 		return
@@ -187,6 +186,39 @@ func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:   inserted.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
 		Scope:       scopeStrs,
 	})
+}
+
+// boundByIssuer holds a new key to the credential that asks for it. A key
+// made with a key has at most its scopes, its maker and its end (REQ-AUTH-
+// SCOPE-04, re #639); the admin scope covers every other one. It writes
+// the response of a refusal.
+func (s *Server) boundByIssuer(w http.ResponseWriter, r *http.Request, scopes []auth.Scope, key *store.APIKey) bool {
+	id, ok := authAPIKeyIDFrom(r.Context())
+	if !ok {
+		key.IssuedBySession = s.sessionIDFromRequest(r)
+		return true
+	}
+	issuer, err := s.store.Meta().GetAPIKeyByID(r.Context(), id)
+	if err != nil {
+		s.writeStoreError(w, r, err)
+		return false
+	}
+	held := parseAPIKeyScope(issuer.ScopeJSON)
+	if !held.Has(auth.ScopeAdmin) {
+		for _, sc := range scopes {
+			if !held.Has(sc) {
+				writeProblem(w, r, http.StatusForbidden, "forbidden",
+					"a key gets at most the scopes of the key that creates it", "")
+				return false
+			}
+		}
+	}
+	if issuer.CreatedBy != 0 {
+		key.CreatedBy = issuer.CreatedBy
+	}
+	key.ExpiresAt = issuer.ExpiresAt
+	key.IssuedByKey = issuer.ID
+	return true
 }
 
 // resolveAPIKeyScope validates the operator-supplied scope list per
