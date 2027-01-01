@@ -42,6 +42,7 @@ func TestSpamLog_ScopeDaysAndParameters(t *testing.T) {
 	}
 	type stats struct {
 		Since         string         `json:"since"`
+		Recording     *string        `json:"recording_since"`
 		RetentionDays int            `json:"retention_days"`
 		Totals        map[string]int `json:"totals"`
 		PerDay        []struct {
@@ -73,6 +74,25 @@ func TestSpamLog_ScopeDaysAndParameters(t *testing.T) {
 		t.Errorf("berlin stats = %+v", berlin)
 	}
 
+	// The oldest record lies outside the window.
+	if utc.Recording == nil || *utc.Recording != "2025-11-01T12:00:00Z" {
+		t.Errorf("recording_since = %v", utc.Recording)
+	}
+
+	// Figures carry no subject and leave no audit entry.
+	audited := func() int {
+		t.Helper()
+		entries, err := h.h.Store.Meta().ListAuditLog(ctx, store.AuditLogFilter{Action: "admin.spam_log.read"})
+		if err != nil {
+			t.Fatalf("ListAuditLog: %v", err)
+		}
+		return len(entries)
+	}
+	all, err := h.h.Store.Meta().ListAuditLog(ctx, store.AuditLogFilter{Action: "admin.spam_stats.read"})
+	if err != nil || len(all) != 0 || audited() != 0 {
+		t.Errorf("audit entries after figures = %d stats, %d log, %v", len(all), audited(), err)
+	}
+
 	// Newest first, paged by cursor.
 	var first, second page
 	get(adminKey, "/api/v1/admin/spam-log?limit=2", http.StatusOK, &first)
@@ -82,6 +102,23 @@ func TestSpamLog_ScopeDaysAndParameters(t *testing.T) {
 	get(adminKey, "/api/v1/admin/spam-log?limit=2&cursor="+*first.Next, http.StatusOK, &second)
 	if len(second.Items) != 1 || second.Items[0].Subject != "old" || second.Next != nil {
 		t.Errorf("second page = %+v", second)
+	}
+	if n := audited(); n != 2 {
+		t.Errorf("audit entries after two log pages with subjects = %d", n)
+	}
+	var activity struct {
+		Items []struct {
+			Action string `json:"action"`
+		} `json:"items"`
+	}
+	get(adminKey, "/api/v1/audit?limit=100&exclude_action=admin.spam_log.read", http.StatusOK, &activity)
+	for _, e := range activity.Items {
+		if e.Action == "admin.spam_log.read" {
+			t.Errorf("excluded action listed")
+		}
+	}
+	if len(activity.Items) == 0 {
+		t.Errorf("no other activity listed")
 	}
 	var window page
 	get(adminKey, "/api/v1/admin/spam-log?days=30", http.StatusOK, &window)
@@ -118,6 +155,11 @@ func TestSpamLog_ScopeDaysAndParameters(t *testing.T) {
 		if it.Subject != "" || len(it.Recipients) != 1 || it.Recipients[0] != "u@example.com" {
 			t.Errorf("operator item = %+v", it)
 		}
+	}
+	before := audited()
+	get(opKey, "/api/v1/admin/spam-log", http.StatusOK, nil)
+	if n := audited(); n != before {
+		t.Errorf("a read without subjects was audited")
 	}
 	var opStats stats
 	get(opKey, "/api/v1/admin/spam-log/stats", http.StatusOK, &opStats)

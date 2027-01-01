@@ -123,9 +123,9 @@ The audit log is the security/compliance record of *actor-initiated* actions. It
 
 ## Spam statistics and log
 
-- **REQ-ADM-330** `GET /api/v1/admin/spam-log/stats?days=7|30&tz=<IANA zone>` returns, over the spam log (REQ-FILT-150): totals per outcome and the refused share, counts per day, the ten most frequent sender domains and recipients of messages with a spam verdict, and the distribution of their scores in hundredths. Days are calendar days of `tz` (UTC without it); a window of N days is today and the N-1 days before it. Default 30 days.
+- **REQ-ADM-330** `GET /api/v1/admin/spam-log/stats?days=7|30&tz=<IANA zone>` returns, over the spam log (REQ-FILT-150): totals per outcome and the refused share, counts per day, the ten most frequent sender domains and recipients of messages with a spam verdict, and the distribution of their scores in hundredths. Days are calendar days of `tz` (UTC without it); a window of N days is today and the N-1 days before it. Default 30 days. `recording_since` is the time of the oldest record, whatever the window (null without one).
 - **REQ-ADM-331** `GET /api/v1/admin/spam-log` lists the records newest first, filtered by `outcome`, `verdict`, `sender_domain`, `recipient` (address or `@domain`) and optionally the `days`/`tz` window, paged by `limit` (default 50, max 500) and `cursor`.
-- **REQ-ADM-332** Both need an administrator and are audit-logged (REQ-ADM-300). A domain-scoped operator (REQ-ADM-307) sees the records with a recipient in a managed domain, only those recipients, figures computed over those records, and no subject lines (as in REQ-ADM-306). Only a super-admin sees subjects.
+- **REQ-ADM-332** Both need an administrator. A log read that returns subject lines is audit-logged (REQ-ADM-300) as `admin.spam_log.read`; the dashboard's recent activity leaves these entries out (`GET /api/v1/audit?exclude_action=`), and the audit log lists them. A domain-scoped operator (REQ-ADM-307) sees the records with a recipient in a managed domain, only those recipients, figures computed over those records, and no subject lines (as in REQ-ADM-306). Only a super-admin sees subjects.
 
 ## Bug reports
 

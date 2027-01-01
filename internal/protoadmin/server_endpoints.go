@@ -252,6 +252,10 @@ func (s *Server) handleServerConfigCheck(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+// maxExcludedAuditActions bounds the exclude_action parameter of the
+// audit log.
+const maxExcludedAuditActions = 16
+
 func (s *Server) handleAuditLog(w http.ResponseWriter, r *http.Request) {
 	caller, _ := principalFrom(r.Context())
 	if !requireAdmin(w, r, caller) {
@@ -262,7 +266,12 @@ func (s *Server) handleAuditLog(w http.ResponseWriter, r *http.Request) {
 
 	q := r.URL.Query()
 	filter := store.AuditLogFilter{
-		Action: q.Get("action"),
+		Action:         q.Get("action"),
+		ExcludeActions: q["exclude_action"],
+	}
+	if len(filter.ExcludeActions) > maxExcludedAuditActions {
+		writeProblem(w, r, http.StatusBadRequest, "invalid_param", "too many exclude_action values", "")
+		return
 	}
 
 	// Apply domain scope per REQ-ADM-307 (the per-domain slice of the Audit

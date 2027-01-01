@@ -134,6 +134,7 @@ func Run(t *testing.T, f Factory) {
 		{"ListOIDCProviders", testListOIDCProviders},
 		{"UnlinkOIDC_NotFoundWhenAbsent", testUnlinkOIDCNotFound},
 		{"AuditLog_AppendAndList", testAuditLogAppendAndList},
+		{"AuditLog_ExcludeActions", testAuditLogExcludeActions},
 		{"AuditLog_DomainFilter", testAuditLog_DomainFilter},
 		{"PrincipalFlagTOTPEnabled", testPrincipalFlagTOTPEnabled},
 		{"GetMailboxByName", testGetMailboxByName},
@@ -5248,6 +5249,24 @@ func testUnlinkOIDCNotFound(t *testing.T, s store.Store) {
 	// Now it's gone.
 	if _, err := s.Meta().LookupOIDCLink(ctx, "pv-unlink", "sub-u"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("link still present after unlink")
+	}
+}
+
+func testAuditLogExcludeActions(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	for _, action := range []string{"a.write", "b.read", "c.write", "d.read"} {
+		if err := s.Meta().AppendAuditLog(ctx, store.AuditLogEntry{
+			At: time.Now(), ActorKind: store.ActorSystem, ActorID: "system", Action: action,
+		}); err != nil {
+			t.Fatalf("AppendAuditLog: %v", err)
+		}
+	}
+	got, err := s.Meta().ListAuditLog(ctx, store.AuditLogFilter{ExcludeActions: []string{"b.read", "d.read"}, Limit: 2})
+	if err != nil {
+		t.Fatalf("ListAuditLog: %v", err)
+	}
+	if len(got) != 2 || got[0].Action != "c.write" || got[1].Action != "a.write" {
+		t.Errorf("entries = %+v, want c.write, a.write", got)
 	}
 }
 

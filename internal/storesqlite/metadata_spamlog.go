@@ -111,7 +111,18 @@ func (m *metadata) SpamLogStats(ctx context.Context, f store.SpamStatsFilter) (s
 		return mapErr(rows.Err())
 	}
 	d := spamlogsql.SQLite
-	q, args := spamlogsql.Buckets(d, f)
+	q, args := spamlogsql.Oldest(d, f)
+	if err := each(q, args, func(scan func(...any) error) error {
+		var at int64
+		if err := scan(&at); err != nil {
+			return err
+		}
+		out.Oldest = fromMicros(at)
+		return nil
+	}); err != nil {
+		return out, err
+	}
+	q, args = spamlogsql.Buckets(d, f)
 	if err := each(q, args, func(scan func(...any) error) error {
 		var bucket int64
 		var outcome string

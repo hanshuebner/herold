@@ -146,6 +146,13 @@ func Recipients(d Dialect, ids []int64, domains []string) (string, []any) {
 	return "SELECT log_id, address FROM spam_log_recipients" + q.where() + " ORDER BY log_id, address", q.args
 }
 
+// Oldest returns the row (at_us) of the oldest record, or no row.
+func Oldest(d Dialect, f store.SpamStatsFilter) (string, []any) {
+	q := &query{d: d, conds: []string{received}}
+	q.scope(f.Domains)
+	return "SELECT l.at_us FROM spam_log l" + q.where() + " ORDER BY l.at_us LIMIT 1", q.args
+}
+
 // Buckets returns rows (bucket number, outcome, count).
 func Buckets(d Dialect, f store.SpamStatsFilter) (string, []any) {
 	q := &query{d: d}

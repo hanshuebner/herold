@@ -1587,6 +1587,8 @@ type AuditLogFilter struct {
 	PrincipalID PrincipalID
 	// Action, when non-empty, matches the Action column exactly.
 	Action string
+	// ExcludeActions leaves out entries whose Action is one of these.
+	ExcludeActions []string
 	// Since, when non-zero, excludes rows with At < Since.
 	Since time.Time
 	// Until, when non-zero, excludes rows with At >= Until.

@@ -5557,6 +5557,10 @@ func (m *metadata) ListAuditLog(ctx context.Context, filter store.AuditLogFilter
 		where = append(where, "action = ?")
 		args = append(args, filter.Action)
 	}
+	for _, action := range filter.ExcludeActions {
+		where = append(where, "action <> ?")
+		args = append(args, action)
+	}
 	if !filter.Since.IsZero() {
 		where = append(where, "at_us >= ?")
 		args = append(args, usMicros(filter.Since))

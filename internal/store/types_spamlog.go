@@ -135,6 +135,9 @@ type SpamStatsFilter struct {
 
 // SpamStats is the aggregate over the selected records.
 type SpamStats struct {
+	// Oldest is the time of the oldest record visible under
+	// SpamStatsFilter.Domains, whatever Since says; zero without one.
+	Oldest time.Time
 	// Buckets counts records per time bucket and outcome.
 	Buckets []SpamBucketCount
 	// TopSenderDomains and TopRecipients count records with a spam

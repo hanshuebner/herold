@@ -5188,6 +5188,9 @@ func (m *metadata) ListAuditLog(ctx context.Context, filter store.AuditLogFilter
 	if filter.Action != "" {
 		add("action = ?", filter.Action)
 	}
+	for _, action := range filter.ExcludeActions {
+		add("action <> ?", action)
+	}
 	if !filter.Since.IsZero() {
 		add("at_us >= ?", usMicros(filter.Since))
 	}

@@ -1,7 +1,6 @@
 package protoadmin
 
 import (
-	"context"
 	"net/http"
 	"slices"
 	"strconv"
@@ -84,6 +83,7 @@ type spamStatsDTO struct {
 	Days              int                     `json:"days"`
 	Timezone          string                  `json:"timezone"`
 	Since             string                  `json:"since"`
+	RecordingSince    *string                 `json:"recording_since"`
 	RetentionDays     int                     `json:"retention_days"`
 	Totals            spamDayCounts           `json:"totals"`
 	RefusedShare      float64                 `json:"refused_share"`
@@ -169,10 +169,6 @@ func (s *Server) spamLogRetentionDays() int {
 	return spamlog.DefaultRetentionDays
 }
 
-func (s *Server) auditSpamLogRead(ctx context.Context, action string, meta map[string]string) {
-	s.appendAudit(ctx, action, "", store.OutcomeSuccess, "spam log query", meta)
-}
-
 // handleSpamLogStats serves GET /api/v1/admin/spam-log/stats.
 //
 // Query parameters: days (7 or 30, default 30), tz.
@@ -204,6 +200,10 @@ func (s *Server) handleSpamLogStats(w http.ResponseWriter, r *http.Request) {
 		TopSenderDomains:  []spamDomainCountDTO{},
 		TopRecipients:     []spamRecipientCountDTO{},
 		ScoreDistribution: []spamScoreCountDTO{},
+	}
+	if !st.Oldest.IsZero() {
+		oldest := st.Oldest.In(loc).Format(time.RFC3339)
+		out.RecordingSince = &oldest
 	}
 	dayIndex := make(map[string]int, days)
 	for i := range out.PerDay {
@@ -246,7 +246,6 @@ func (s *Server) handleSpamLogStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	s.auditSpamLogRead(r.Context(), "admin.spam_stats.read", map[string]string{"days": strconv.Itoa(days)})
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -343,10 +342,14 @@ func (s *Server) handleSpamLog(w http.ResponseWriter, r *http.Request) {
 		page.Items = append(page.Items, item)
 	}
 
-	s.auditSpamLogRead(r.Context(), "admin.spam_log.read", map[string]string{
-		"sender_domain": f.SenderDomain,
-		"recipient":     f.Recipient,
-		"outcome":       string(f.Outcome),
-	})
+	// Reading subject lines is audited (REQ-ADM-332).
+	if slices.ContainsFunc(page.Items, func(i spamLogItemDTO) bool { return i.Subject != "" }) {
+		s.appendAudit(r.Context(), "admin.spam_log.read", "", store.OutcomeSuccess, "spam log query",
+			map[string]string{
+				"sender_domain": f.SenderDomain,
+				"recipient":     f.Recipient,
+				"outcome":       string(f.Outcome),
+			})
+	}
 	writeJSON(w, http.StatusOK, page)
 }
