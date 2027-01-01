@@ -214,6 +214,26 @@ describe('ThreadInlineComposer and the thread of its draft (re #618)', () => {
     expect(composeStack.minimized.map((s) => s.body)).toContain('<p>typed in A</p>');
   });
 
+  it('opens inline under the second thread when the first reply is untouched', async () => {
+    compose.setBeforeOpenHook(() => composeStack.beforeOpenNew());
+    await replyInline('thread-a');
+
+    await replyInline('thread-b');
+
+    expect(compose.inlineThreadId).toBe('thread-b');
+    expect(composeStack.minimized).toEqual([]);
+  });
+
+  it('opens a new compose floating over an untouched inline reply', async () => {
+    compose.setBeforeOpenHook(() => composeStack.beforeOpenNew());
+    await replyInline('thread-a');
+
+    compose.openBlank();
+
+    expect(compose.isOpen).toBe(true);
+    expect(compose.inlineMode).toBe(false);
+  });
+
   it('shows the kept draft in the floating window when the tray is full', async () => {
     compose.setBeforeOpenHook(() => composeStack.beforeOpenNew());
     for (let i = 0; i < 3; i++) {

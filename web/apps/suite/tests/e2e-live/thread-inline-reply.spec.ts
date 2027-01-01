@@ -200,4 +200,45 @@ test.describe('inline reply and its thread (issue #618)', () => {
     await openThread(page, older);
     await expect(floating).toContainText('popped out');
   });
+
+  test('a recipient warning stays with its draft across the tray', async ({ page, request }) => {
+    const { older, newer } = await seed(page, request);
+    await openThread(page, newer);
+    await startReply(page, 'reply to newer');
+    await toInput(page).fill('half');
+
+    await openThread(page, older);
+    await replyBar(page).getByRole('button', { name: 'Reply', exact: true }).click();
+    const floating = page.locator('.ProseMirror');
+    await expect(floating).toContainText(`Body of ${older.subject}.`);
+
+    const warning = page.getByText('Not a valid email address: half');
+    const send = page.getByRole('button', { name: 'Send', exact: true });
+    const minimize = page.getByRole('button', { name: /minimi[sz]e/i }).first();
+    const restore = (subject: string) =>
+      page.getByRole('button', { name: 'Restore compose' }).filter({ hasText: subject }).click();
+    await page.keyboard.type('reply to older');
+    await minimize.click();
+    await restore('Re: Newer');
+    await expect(warning).toBeVisible();
+    await expect(send).toBeDisabled();
+    await minimize.click();
+    await restore('Re: Older');
+    await expect(floating).toContainText('reply to older');
+    await expect(warning).toHaveCount(0);
+    await expect(send).toBeEnabled();
+    if (SCREENSHOT_DIR) await page.screenshot({ path: `${SCREENSHOT_DIR}/618-other-draft.png` });
+  });
+
+  test('Reply elsewhere after an untouched inline reply opens inline', async ({ page, request }) => {
+    const { older, newer } = await seed(page, request);
+    await openThread(page, newer);
+    await replyBar(page).getByRole('button', { name: 'Reply', exact: true }).click();
+    await expect(composer(page)).toBeVisible();
+
+    await openThread(page, older);
+    await replyBar(page).getByRole('button', { name: 'Reply', exact: true }).click();
+    await expect(editor(page)).toContainText(`Body of ${older.subject}.`);
+    await expect(page.getByRole('button', { name: 'Restore compose' })).toHaveCount(0);
+  });
 });

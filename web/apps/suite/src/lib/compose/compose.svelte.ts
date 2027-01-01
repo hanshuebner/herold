@@ -227,7 +227,21 @@ class ComposeStore {
    * reply; reset by close() so subsequent opens default to floating.
    * re #38.
    */
-  inlineMode = $state(false);
+  get inlineMode(): boolean {
+    return this.#inlineMode;
+  }
+  set inlineMode(inline: boolean) {
+    this.#inlineMode = inline;
+    this.#inlineRequested = inline;
+  }
+  #inlineMode = $state(false);
+  /** A reply entry point asked for inline and its open has not run yet. */
+  #inlineRequested = false;
+  /**
+   * Counts the drafts put into this store. The composers key per-draft view
+   * state, such as recipient warnings, on it.
+   */
+  draftSeq = $state(0);
   /** Thread whose reader shows the inline composer, or null. */
   get inlineThreadId(): string | null {
     return this.isOpen && this.inlineMode ? this.replyContext.threadId : null;
@@ -397,10 +411,16 @@ class ComposeStore {
     this.#beforeOpenHook = fn;
   }
   #runBeforeOpen(): boolean {
+    const requested = this.#inlineRequested;
+    this.#inlineRequested = false;
+    const untouched = this.isOpen && !this.hasContent;
     const proceed = this.#beforeOpenHook ? this.#beforeOpenHook() : true;
     // A refused open keeps the current draft; the floating window shows it
     // wherever the user is.
     if (!proceed) this.inlineMode = false;
+    // The hook closes an untouched draft, which resets the display mode; a
+    // reply that asked for inline still opens inline.
+    else if (requested && untouched) this.#inlineMode = true;
     return proceed;
   }
 
@@ -423,6 +443,7 @@ class ComposeStore {
     this.attachments = [];
     this.shares = [];
     this.selectedIdentity = null;
+    this.draftSeq += 1;
     this.status = 'editing';
     this.#ensureAccountReady();
   }
@@ -499,6 +520,7 @@ class ComposeStore {
     this.editingDraftId = args.draftId ?? null;
     this.attachments = args.attachments ?? [];
     this.shares = [];
+    this.draftSeq += 1;
     this.status = 'editing';
     this.#snapshot = {
       to: this.to,

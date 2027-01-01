@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   /**
    * Chip-based recipient input field (REQ-MAIL-11a..d).
    *
@@ -217,6 +217,8 @@
   function onBlur(): void {
     // Defer so a click on a suggestion registers first.
     setTimeout(() => {
+      // The field is gone; `text` may belong to another draft by now.
+      if (destroyed) return;
       isOpen = false;
       // REQ-MAIL-11d (clarified): commit the buffer to a chip when it
       // parses as a structurally complete address. The user moving
@@ -295,6 +297,13 @@
     if (!text.trim()) return;
     if (isStructurallyComplete(text) && commitBuffer()) return;
     checkWarning();
+  });
+
+  // The warning describes this field's text, so it goes with the field.
+  let destroyed = false;
+  onDestroy(() => {
+    destroyed = true;
+    onWarning(null);
   });
 
   /** Add a chip from the autocomplete dropdown. */
