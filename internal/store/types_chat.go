@@ -435,6 +435,10 @@ const (
 	// EmailBulkJob/get without per-message churn. The underlying column is
 	// jmap_states.email_bulk_job_state.
 	JMAPStateKindEmailBulkJob
+	// JMAPStateKindExternalAccount moves on every change between ok and
+	// refused of an external account (re #607), surfaced over push as the
+	// ExternalAccount type. The column is jmap_states.external_account_state.
+	JMAPStateKindExternalAccount
 )
 
 // Chat-side server-enforced caps. CHECK constraints in SQL would

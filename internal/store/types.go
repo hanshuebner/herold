@@ -980,6 +980,9 @@ const (
 	// underlying state value the SPA reads is
 	// jmap_states.internalize_status_state, surfaced via collectStateMap.
 	EntityKindInternalizeStatus EntityKind = "internalize_status"
+	// EntityKindExternalAccount is the synthetic kind that arms the push
+	// flush when an external account moves between ok and refused (re #607).
+	EntityKindExternalAccount EntityKind = "external_account"
 	// EntityKindSeenAddress is a `SeenAddress` row (REQ-MAIL-11e..m).
 	// The feed carries (Kind, EntityID = SeenAddressID, ParentEntityID = 0, Op).
 	// Clients that watch SeenAddress via EventSource observe their own

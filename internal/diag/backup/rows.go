@@ -685,6 +685,8 @@ type JMAPStateRow struct {
 	FileShareState        int64 `json:"file_share_state,omitempty"`
 	IMAPImportState       int64 `json:"imap_import_state,omitempty"`
 	EmailBulkJobState     int64 `json:"email_bulk_job_state,omitempty"`
+	// migration 0129 (re #607).
+	ExternalAccountState int64 `json:"external_account_state,omitempty"`
 }
 
 type JMAPEmailSubmissionRow struct {
@@ -1285,6 +1287,8 @@ type IMAPImportAccountRow struct {
 	AddressesLearnedAt *int64 `json:"addresses_learned_at,omitempty"`
 	CreatedAt          int64  `json:"created_at"`
 	UpdatedAt          int64  `json:"updated_at"`
+	// migration 0129 (re #607).
+	RefusedSinceUs int64 `json:"refused_since_us"`
 }
 
 // IMAPImportFolderMapRow mirrors one row of the imapimport_folder_map
@@ -1408,6 +1412,8 @@ type IdentitySubmissionRow struct {
 	StateAtUs           int64   `json:"state_at_us"`
 	CreatedAtUs         int64   `json:"created_at_us"`
 	UpdatedAtUs         int64   `json:"updated_at_us"`
+	// migration 0129 (re #607).
+	RefusedSinceUs int64 `json:"refused_since_us"`
 }
 
 // JMAPIdentityAliasRow mirrors the jmap_identity_aliases table
@@ -1564,6 +1570,8 @@ type CalendarGrantRow struct {
 	ConnectedAtUs      int64  `json:"connected_at_us"`
 	UpdatedAtUs        int64  `json:"updated_at_us"`
 	LastError          string `json:"last_error"`
+	// migration 0129 (re #607).
+	RefusedSinceUs int64 `json:"refused_since_us"`
 }
 
 // CalendarEventLinkRow mirrors one row of calendar_event_links (issue

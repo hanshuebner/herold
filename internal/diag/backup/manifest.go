@@ -1020,7 +1020,14 @@ const CurrentBackupVersion = 1
 //
 //	(conversions of stored data that have completed), so a restored
 //	bundle does not run them again. New table; DataConversionRow.
-const CurrentSchemaVersion = 128
+//
+// 129 — 0129_external_account_refused.sql (issue #607). Adds
+//
+//	refused_since_us to calendar_grants, identity_submission and
+//	imapimport_account (when the sign-in began to be refused, 0 = not) and
+//	jmap_states.external_account_state. No new table; the four row types
+//	gain one field each.
+const CurrentSchemaVersion = 129
 
 // Manifest is the metadata block written to <bundle>/manifest.json. It
 // summarises the backup so operators (and the verify subcommand) can

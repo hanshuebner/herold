@@ -21,7 +21,7 @@ const imapImportAccountSelectCols = `
 	credential_ct, state, last_success_at, last_error,
 	delete_propagates, provenance_mailbox_id, debug_log,
 	excluded_folders_json, own_addresses_json, learned_addresses_json,
-	addresses_learned_at, created_at, updated_at`
+	addresses_learned_at, created_at, updated_at, refused_since_us`
 
 // imapImportMessageStateSelectCols is shared by every message_state read
 // site so the copied_message_id column (migration 0104, issue #227)
@@ -45,6 +45,7 @@ func scanIMAPImportAccount(row rowLike) (store.IMAPImportAccount, error) {
 		learnedAddressesJSON                                                   sql.NullString
 		addressesLearnedAtUs                                                   sql.NullInt64
 		createdUs, updatedUs                                                   int64
+		refusedUs                                                              int64
 	)
 	err := row.Scan(
 		&id, &identityID, &pid, &accountName, &host, &port, &tlsMode,
@@ -52,7 +53,7 @@ func scanIMAPImportAccount(row rowLike) (store.IMAPImportAccount, error) {
 		&credentialCT, &state, &lastSuccessUs, &lastError,
 		&deletePropagates, &provenanceMailboxID, &debugLog,
 		&excludedFoldersJSON, &ownAddressesJSON, &learnedAddressesJSON,
-		&addressesLearnedAtUs, &createdUs, &updatedUs,
+		&addressesLearnedAtUs, &createdUs, &updatedUs, &refusedUs,
 	)
 	if err != nil {
 		return store.IMAPImportAccount{}, mapErr(err)
@@ -102,6 +103,9 @@ func scanIMAPImportAccount(row rowLike) (store.IMAPImportAccount, error) {
 		LearnedAddresses:    learnedAddresses,
 		CreatedAt:           fromMicros(createdUs),
 		UpdatedAt:           fromMicros(updatedUs),
+	}
+	if refusedUs != 0 {
+		acc.RefusedSince = fromMicros(refusedUs)
 	}
 	if backfillFloorUs.Valid {
 		t := fromMicros(backfillFloorUs.Int64)
@@ -336,6 +340,19 @@ func scanIMAPImportAccountRows(rows *sql.Rows) ([]store.IMAPImportAccount, error
 
 func (m *metadata) DeleteIMAPImportAccount(ctx context.Context, principalID store.PrincipalID, id string) error {
 	return m.runTx(ctx, func(tx *sql.Tx) error {
+		// The refusal is keyed by id alone, so check the owner first.
+		var owner int64
+		if err := tx.QueryRowContext(ctx, `SELECT principal_id FROM imapimport_account WHERE id = ?`, id).Scan(&owner); err != nil {
+			return mapErr(err)
+		}
+		if owner != int64(principalID) {
+			return store.ErrNotFound
+		}
+		if err := forgetExternalRefusedTx(ctx, tx,
+			store.ExternalAccountRef{Kind: store.ExternalAccountIMAP, ID: id},
+			m.s.clock.Now().UTC()); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
 			`DELETE FROM imapimport_account WHERE id = ? AND principal_id = ?`,
 			id, int64(principalID))

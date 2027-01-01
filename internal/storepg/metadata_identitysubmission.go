@@ -21,7 +21,7 @@ const identitySubmissionSelectColsPG = `
 	password_ct, oauth_access_ct, oauth_refresh_ct,
 	oauth_token_endpoint, oauth_client_id, oauth_client_secret_ct,
 	oauth_expires_at_us, refresh_due_us,
-	state, state_at_us, created_at_us, updated_at_us`
+	state, state_at_us, created_at_us, updated_at_us, refused_since_us`
 
 func scanIdentitySubmissionPG(row pgx.Row) (store.IdentitySubmission, error) {
 	var (
@@ -34,6 +34,7 @@ func scanIdentitySubmissionPG(row pgx.Row) (store.IdentitySubmission, error) {
 		expiresUs, refreshDueUs                *int64
 		state                                  string
 		stateAtUs, createdUs, updatedUs        int64
+		refusedUs                              int64
 	)
 	err := row.Scan(
 		&identityID, &host, &port, &security, &authMethod,
@@ -41,7 +42,7 @@ func scanIdentitySubmissionPG(row pgx.Row) (store.IdentitySubmission, error) {
 		&passwordCT, &accessCT, &refreshCT,
 		&tokenEndpoint, &clientID, &clientSecretCT,
 		&expiresUs, &refreshDueUs,
-		&state, &stateAtUs, &createdUs, &updatedUs,
+		&state, &stateAtUs, &createdUs, &updatedUs, &refusedUs,
 	)
 	if err != nil {
 		return store.IdentitySubmission{}, mapErr(err)
@@ -61,6 +62,9 @@ func scanIdentitySubmissionPG(row pgx.Row) (store.IdentitySubmission, error) {
 		StateAt:             fromMicros(stateAtUs),
 		CreatedAt:           fromMicros(createdUs),
 		UpdatedAt:           fromMicros(updatedUs),
+	}
+	if refusedUs != 0 {
+		sub.RefusedSince = fromMicros(refusedUs)
 	}
 	if tokenEndpoint != nil {
 		sub.OAuthTokenEndpoint = *tokenEndpoint
@@ -148,7 +152,18 @@ func (m *metadata) UpsertIdentitySubmission(ctx context.Context, sub store.Ident
 			string(sub.State), usMicros(sub.StateAt),
 			usMicros(sub.CreatedAt), nowUs,
 		)
-		return mapErr(err)
+		if err != nil {
+			return mapErr(err)
+		}
+		// An unreachable server says nothing about the credentials, so
+		// that state leaves the refusal as it is.
+		if sub.State == store.IdentitySubmissionStateUnreachable {
+			return nil
+		}
+		_, err = setExternalRefusedTx(ctx, tx,
+			store.ExternalAccountRef{Kind: store.ExternalAccountSMTP, ID: sub.IdentityID},
+			sub.State == store.IdentitySubmissionStateAuthFailed, now)
+		return err
 	})
 }
 
@@ -246,6 +261,11 @@ func (m *metadata) GetIdentitySubmission(ctx context.Context, identityID string)
 
 func (m *metadata) DeleteIdentitySubmission(ctx context.Context, identityID string) error {
 	return m.runTx(ctx, func(tx pgx.Tx) error {
+		if err := forgetExternalRefusedTx(ctx, tx,
+			store.ExternalAccountRef{Kind: store.ExternalAccountSMTP, ID: identityID},
+			m.s.clock.Now().UTC()); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx,
 			`DELETE FROM identity_submission WHERE identity_id = $1`, identityID)
 		if err != nil {

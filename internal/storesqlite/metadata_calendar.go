@@ -92,21 +92,25 @@ func (m *metadata) DeleteCalendarOAuthClient(ctx context.Context, provider strin
 }
 
 const calendarGrantCols = `principal_id, provider, refresh_token_sealed, status,
-	scope, account_email, connected_at_us, updated_at_us, last_error`
+	scope, account_email, connected_at_us, updated_at_us, last_error, refused_since_us`
 
 func scanCalendarGrant(row rowLike) (store.CalendarGrant, error) {
 	var (
 		g                      store.CalendarGrant
 		pid                    int64
 		connectedUs, updatedUs int64
+		refusedUs              int64
 	)
 	if err := row.Scan(&pid, &g.Provider, &g.RefreshTokenSealed, &g.Status,
-		&g.Scope, &g.AccountEmail, &connectedUs, &updatedUs, &g.LastError); err != nil {
+		&g.Scope, &g.AccountEmail, &connectedUs, &updatedUs, &g.LastError, &refusedUs); err != nil {
 		return store.CalendarGrant{}, mapErr(err)
 	}
 	g.PrincipalID = store.PrincipalID(pid)
 	g.ConnectedAt = fromMicros(connectedUs)
 	g.UpdatedAt = fromMicros(updatedUs)
+	if refusedUs != 0 {
+		g.RefusedSince = fromMicros(refusedUs)
+	}
 	return g, nil
 }
 
@@ -208,6 +212,11 @@ func (m *metadata) SetCalendarGrantError(ctx context.Context, pid store.Principa
 
 func (m *metadata) DeleteCalendarGrant(ctx context.Context, pid store.PrincipalID, provider string) error {
 	return m.runTx(ctx, func(tx *sql.Tx) error {
+		if err := forgetExternalRefusedTx(ctx, tx, store.ExternalAccountRef{
+			Kind: store.ExternalAccountCalendar, PrincipalID: pid, ID: provider,
+		}, m.s.clock.Now().UTC()); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
 			`DELETE FROM calendar_grants WHERE principal_id = ? AND provider = ?`,
 			int64(pid), provider)

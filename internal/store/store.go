@@ -2142,6 +2142,13 @@ type Metadata interface {
 	// orphan submission rows from their identities at import time.
 	MaterializeDefaultIdentity(ctx context.Context, principalID PrincipalID) (string, error)
 
+	// SetExternalAccountRefused records (refused) or clears the refused
+	// sign-in of one external account. Only a transition writes: it sets or
+	// clears RefusedSince, advances the ExternalAccount state and appends an
+	// EntityKindExternalAccount change, and reports changed = true. A missing
+	// account is (false, nil).
+	SetExternalAccountRefused(ctx context.Context, ref ExternalAccountRef, refused bool) (changed bool, err error)
+
 	// UpsertIdentitySubmission creates or replaces the submission config
 	// for sub.IdentityID. The IdentityID must already exist in
 	// jmap_identities (either as an overlay row or after

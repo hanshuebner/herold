@@ -371,7 +371,7 @@ func (s *Server) collectStateMap(ctx context.Context, p store.Principal, types m
 	// urn:netzhansa:params:jmap:internalize-status session capability.
 	// FileShare joins the same row-based set (REQ-SHARE-40): its state
 	// counter is bumped on every FileShare/set mutation.
-	rowTypes := []string{"Calendar", "CalendarEvent", "Identity", "EmailSubmission", "VacationResponse", "InternalizeStatus", "FileShare", "EmailBulkJob"}
+	rowTypes := []string{"Calendar", "CalendarEvent", "Identity", "EmailSubmission", "VacationResponse", "InternalizeStatus", "FileShare", "EmailBulkJob", "ExternalAccount"}
 	rowNeeded := false
 	for _, t := range rowTypes {
 		if matchesEventSourceTypeName(types, t) {
@@ -407,6 +407,9 @@ func (s *Server) collectStateMap(ctx context.Context, p store.Principal, types m
 		}
 		if matchesEventSourceTypeName(types, "EmailBulkJob") {
 			out["EmailBulkJob"] = strconv.FormatInt(st.EmailBulkJob, 10)
+		}
+		if matchesEventSourceTypeName(types, "ExternalAccount") {
+			out["ExternalAccount"] = strconv.FormatInt(st.ExternalAccount, 10)
 		}
 	}
 	return out, nil
@@ -495,6 +498,8 @@ func entityKindToJMAPType(k store.EntityKind) string {
 		return "CalendarEvent"
 	case store.EntityKindInternalizeStatus:
 		return "InternalizeStatus"
+	case store.EntityKindExternalAccount:
+		return "ExternalAccount"
 	default:
 		return ""
 	}

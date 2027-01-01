@@ -1,0 +1,97 @@
+package storepg
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/hanshuebner/herold/internal/store"
+)
+
+// externalAccountQueries returns the statement reading (principal_id,
+// refused_since_us) of the account and the one writing refused_since_us, with
+// the arguments that key the row.
+func externalAccountQueries(ref store.ExternalAccountRef) (read, write string, key []any, err error) {
+	switch ref.Kind {
+	case store.ExternalAccountCalendar:
+		return `SELECT principal_id, refused_since_us FROM calendar_grants WHERE principal_id = $1 AND provider = $2 FOR UPDATE`,
+			`UPDATE calendar_grants SET refused_since_us = $1 WHERE principal_id = $2 AND provider = $3`,
+			[]any{int64(ref.PrincipalID), ref.ID}, nil
+	case store.ExternalAccountSMTP:
+		return `SELECT i.principal_id, s.refused_since_us FROM identity_submission s
+			  JOIN jmap_identities i ON i.id = s.identity_id WHERE s.identity_id = $1 FOR UPDATE OF s`,
+			`UPDATE identity_submission SET refused_since_us = $1 WHERE identity_id = $2`,
+			[]any{ref.ID}, nil
+	case store.ExternalAccountIMAP:
+		return `SELECT principal_id, refused_since_us FROM imapimport_account WHERE id = $1 FOR UPDATE`,
+			`UPDATE imapimport_account SET refused_since_us = $1 WHERE id = $2`,
+			[]any{ref.ID}, nil
+	}
+	return "", "", nil, fmt.Errorf("%w: external account kind %q", store.ErrInvalidArgument, ref.Kind)
+}
+
+// setExternalRefusedTx records or clears the refusal of one account inside tx.
+// Only a transition writes: a repeated refusal keeps the first time. A missing
+// account is a no-op.
+func setExternalRefusedTx(ctx context.Context, tx pgx.Tx, ref store.ExternalAccountRef, refused bool, now time.Time) (bool, error) {
+	read, write, key, err := externalAccountQueries(ref)
+	if err != nil {
+		return false, err
+	}
+	var pid, since int64
+	if err := tx.QueryRow(ctx, read, key...).Scan(&pid, &since); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, mapErr(err)
+	}
+	if (since != 0) == refused {
+		return false, nil
+	}
+	var next int64
+	if refused {
+		next = usMicros(now)
+	}
+	if _, err := tx.Exec(ctx, write, append([]any{next}, key...)...); err != nil {
+		return false, mapErr(err)
+	}
+	return true, bumpExternalAccountStateTx(ctx, tx, store.PrincipalID(pid), now)
+}
+
+// bumpExternalAccountStateTx advances the ExternalAccount JMAP state and
+// appends the change-feed row that arms the push flush.
+func bumpExternalAccountStateTx(ctx context.Context, tx pgx.Tx, pid store.PrincipalID, now time.Time) error {
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO jmap_states (principal_id, external_account_state, updated_at_us)
+		VALUES ($1, 1, $2)
+		ON CONFLICT (principal_id) DO UPDATE SET
+		  external_account_state = jmap_states.external_account_state + 1,
+		  updated_at_us = excluded.updated_at_us`,
+		int64(pid), usMicros(now)); err != nil {
+		return mapErr(err)
+	}
+	return appendStateChange(ctx, tx, pid, store.EntityKindExternalAccount, 0, 0, store.ChangeOpUpdated, now)
+}
+
+// forgetExternalRefusedTx clears the refusal of an account that is about to be
+// deleted, so its disappearance advances the state.
+func forgetExternalRefusedTx(ctx context.Context, tx pgx.Tx, ref store.ExternalAccountRef, now time.Time) error {
+	_, err := setExternalRefusedTx(ctx, tx, ref, false, now)
+	return err
+}
+
+func (m *metadata) SetExternalAccountRefused(ctx context.Context, ref store.ExternalAccountRef, refused bool) (bool, error) {
+	var changed bool
+	err := m.runTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		changed, err = setExternalRefusedTx(ctx, tx, ref, refused, m.s.clock.Now().UTC())
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	return changed, nil
+}

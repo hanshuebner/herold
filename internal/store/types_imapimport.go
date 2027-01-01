@@ -186,6 +186,10 @@ type IMAPImportAccount struct {
 	// CreatedAt / UpdatedAt are the row lifecycle timestamps.
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	// RefusedSince is when the upstream or OAuth provider began refusing the
+	// sign-in; zero otherwise. Independent of State. Read-only: written by
+	// SetExternalAccountRefused.
+	RefusedSince time.Time
 }
 
 // OwnAddressesComplete reports whether this account's own-address set is

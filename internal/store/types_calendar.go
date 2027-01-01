@@ -54,6 +54,9 @@ type CalendarGrant struct {
 	LastError   string
 	ConnectedAt time.Time
 	UpdatedAt   time.Time
+	// RefusedSince is when the provider began refusing the grant; zero
+	// otherwise. Read-only: written by SetExternalAccountRefused.
+	RefusedSince time.Time
 }
 
 // CalendarEventLink maps an iCalendar UID to the provider's event id for

@@ -1592,6 +1592,7 @@ func (m *metadata) GetJMAPStates(ctx context.Context, pid store.PrincipalID) (st
 			pushSub, coach, catSettings, managedRule           int64
 			seenAddr, internalizeStatus, fileShare, imapImport int64
 			emailBulkJob                                       int64
+			externalAccount                                    int64
 			updatedUs                                          int64
 		)
 		err := tx.QueryRow(ctx, `
@@ -1607,11 +1608,12 @@ func (m *metadata) GetJMAPStates(ctx context.Context, pid store.PrincipalID) (st
 			       file_share_state,
 			       imap_import_state,
 			       email_bulk_job_state,
+			       external_account_state,
 			       updated_at_us
 			  FROM jmap_states WHERE principal_id = $1`, int64(pid)).Scan(
 			&ppid, &mb, &em, &th, &ide, &es, &vr, &sv, &ab, &ct, &cal, &ce,
 			&conv, &msgChat, &memb, &pushSub, &coach, &catSettings, &managedRule,
-			&seenAddr, &internalizeStatus, &fileShare, &imapImport, &emailBulkJob, &updatedUs)
+			&seenAddr, &internalizeStatus, &fileShare, &imapImport, &emailBulkJob, &externalAccount, &updatedUs)
 		if err != nil {
 			return mapErr(err)
 		}
@@ -1640,6 +1642,7 @@ func (m *metadata) GetJMAPStates(ctx context.Context, pid store.PrincipalID) (st
 			FileShare:         fileShare,
 			IMAPImport:        imapImport,
 			EmailBulkJob:      emailBulkJob,
+			ExternalAccount:   externalAccount,
 			UpdatedAt:         fromMicros(updatedUs),
 		}
 		return nil
@@ -1726,6 +1729,8 @@ func jmapStateColumnPG(kind store.JMAPStateKind) (string, error) {
 		return "imap_import_state", nil
 	case store.JMAPStateKindEmailBulkJob:
 		return "email_bulk_job_state", nil
+	case store.JMAPStateKindExternalAccount:
+		return "external_account_state", nil
 	default:
 		return "", fmt.Errorf("storepg: unknown JMAPStateKind %d", kind)
 	}

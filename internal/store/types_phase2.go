@@ -1164,6 +1164,8 @@ type JMAPStates struct {
 	// bulk mutation). Bumped once per processed batch by the background
 	// worker.
 	EmailBulkJob int64
+	// ExternalAccount is the state of the ExternalAccount push type.
+	ExternalAccount int64
 	// UpdatedAt is the instant of the most recent increment.
 	UpdatedAt time.Time
 }
@@ -1714,6 +1716,10 @@ type IdentitySubmission struct {
 	CreatedAt time.Time
 	// UpdatedAt is the instant of the most recent write.
 	UpdatedAt time.Time
+	// RefusedSince is when the server or OAuth provider began refusing the
+	// credentials; zero otherwise. Read-only: UpsertIdentitySubmission
+	// derives it from State.
+	RefusedSince time.Time
 }
 
 // -- Tagged addresses (REQ-TAG-10..11, REQ-TAG-30..32) ----------------

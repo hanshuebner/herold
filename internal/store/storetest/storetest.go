@@ -397,6 +397,7 @@ func Run(t *testing.T, f Factory) {
 		{"LLMClassification_Signals_NilByDefault", testLLMClassificationSignalsNilByDefault},
 		// -- Wave 2.7 JMAP for Calendars (REQ-PROTO-54) -----------
 		{"DataConversion_Record", testDataConversionRecord},
+		{"ExternalAccount_Refusal", testExternalAccountRefusal},
 		{"Calendar_InsertGet_Roundtrip", testCalendarInsertGetRoundtrip},
 		{"Calendar_List_FilterAndPagination", testCalendarListFilterAndPagination},
 		{"Calendar_Update_BumpsModSeqAndAppendsStateChange", testCalendarUpdateBumpsModSeq},
