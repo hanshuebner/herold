@@ -272,7 +272,7 @@ func (sess *session) finishMessageWithBlob(
 			// processor, which verifies the token and classifies the
 			// failure.
 			sess.expandMailingListBounce(ctx, rc, finalBytes)
-			sess.spamDelivery.Delivered = true
+			sess.spamDelivery.AddCause(store.SpamCauseMailingList)
 			anyOK = true
 			continue
 		}
@@ -287,7 +287,7 @@ func (sess *session) finishMessageWithBlob(
 			// the queue's loopback deliverer, where their own Sieve
 			// applies to their own copy).
 			sess.expandMailingList(ctx, rc, msg, finalBytes, authResults)
-			sess.spamDelivery.Delivered = true
+			sess.spamDelivery.AddCause(store.SpamCauseMailingList)
 			anyOK = true
 			continue
 		}
@@ -312,7 +312,7 @@ func (sess *session) finishMessageWithBlob(
 			}
 			sess.auditAttPolPassed(ctx, rc, msg)
 			sess.dispatchSynthetic(ctx, rc, msg, finalBytes, blobRef)
-			sess.spamDelivery.Delivered = true
+			sess.spamDelivery.AddCause(store.SpamCauseWebhook)
 			anyOK = true
 			continue
 		}
@@ -887,7 +887,7 @@ func (sess *session) markFiled(disposition store.MessageDeliveryDisposition) {
 	if disposition == store.DeliveryDispositionJunk {
 		sess.spamDelivery.Junk = true
 	} else {
-		sess.spamDelivery.Delivered = true
+		sess.spamDelivery.AddCause(store.SpamCauseFilter)
 	}
 }
 

@@ -34,6 +34,7 @@ type spamDayCounts struct {
 	Refused       int `json:"refused"`
 	Junk          int `json:"junk"`
 	Delivered     int `json:"delivered"`
+	DeliveredSpam int `json:"delivered_spam"`
 	Forwarded     int `json:"forwarded"`
 	Discarded     int `json:"discarded"`
 	NotClassified int `json:"not_classified"`
@@ -48,6 +49,8 @@ func (c *spamDayCounts) add(o store.SpamOutcome, n int) {
 		c.Junk += n
 	case store.SpamOutcomeDelivered:
 		c.Delivered += n
+	case store.SpamOutcomeDeliveredSpam:
+		c.DeliveredSpam += n
 	case store.SpamOutcomeForwarded:
 		c.Forwarded += n
 	case store.SpamOutcomeDiscarded:
@@ -99,6 +102,7 @@ type spamLogItemDTO struct {
 	Outcome          string   `json:"outcome"`
 	Reason           string   `json:"reason"`
 	DeliveryOverride string   `json:"delivery_override,omitempty"`
+	DeliveryCause    string   `json:"delivery_cause,omitempty"`
 	Sender           string   `json:"sender"`
 	SenderDomain     string   `json:"sender_domain"`
 	Recipients       []string `json:"recipients"`
@@ -323,6 +327,7 @@ func (s *Server) handleSpamLog(w http.ResponseWriter, r *http.Request) {
 			Outcome:          string(e.Outcome),
 			Reason:           e.Reason,
 			DeliveryOverride: e.DeliveryOverride,
+			DeliveryCause:    string(e.DeliveryCause),
 			Sender:           e.Sender,
 			SenderDomain:     e.SenderDomain,
 			Recipients:       e.Recipients,

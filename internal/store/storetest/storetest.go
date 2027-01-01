@@ -615,6 +615,7 @@ func Run(t *testing.T, f Factory) {
 		{"SpamLog_Stats", testSpamLog_Stats},
 		{"SpamLog_Retention", testSpamLog_Retention},
 		{"SpamLog_ReceivedOnly", testSpamLog_ReceivedOnly},
+		{"SpamLog_DeliveredSpam", testSpamLog_DeliveredSpam},
 		{"SystemEvents_AppendList", testSystemEvents_AppendList},
 		{"SystemEvents_NewestFirst", testSystemEvents_NewestFirst},
 		{"SystemEvents_EvictByCap", testSystemEvents_EvictByCap},

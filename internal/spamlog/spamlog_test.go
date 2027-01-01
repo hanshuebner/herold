@@ -35,6 +35,30 @@ func TestOutcome(t *testing.T) {
 	}
 }
 
+func TestEntry_DeliveryCause(t *testing.T) {
+	var d spamlog.Delivery
+	d.AddCause(store.SpamCauseFilter)
+	d.AddCause(store.SpamCauseWebhook)
+	d.AddCause("")
+	for _, tc := range []struct {
+		verdict spam.Verdict
+		rule    string
+		want    store.SpamDeliveryCause
+	}{
+		{spam.Spam, "", store.SpamCauseWebhook},
+		{spam.Spam, "Newsletter", ""},
+		{spam.Ham, "", ""},
+	} {
+		e := spamlog.Entry(spamlog.Message{
+			Class:    spam.Classification{Verdict: tc.verdict, DeliveryOverride: tc.rule},
+			Delivery: d,
+		}, time.Unix(1, 0))
+		if e.DeliveryCause != tc.want {
+			t.Errorf("cause(%s, %q) = %q, want %q", tc.verdict, tc.rule, e.DeliveryCause, tc.want)
+		}
+	}
+}
+
 func TestEntry_SanitisesAndCaps(t *testing.T) {
 	var msg mailparse.Message
 	msg.Envelope.Subject = "a\x00b\xff" + strings.Repeat("c", 600)

@@ -28,9 +28,12 @@ var (
 	Postgres = Dialect{Numbered: true, ScoreBucket: "CAST(FLOOR(l.score * 100 + 0.000001) AS BIGINT)", True: "TRUE"}
 )
 
+// outcome is the reported outcome of a row (store.SpamOutcomeDeliveredSpam).
+const outcome = "CASE WHEN l.outcome = 'delivered' AND l.verdict = 'spam' THEN 'delivered_spam' ELSE l.outcome END"
+
 // Columns is the select list of List, in scan order.
-const Columns = `l.id, l.at_us, l.source, l.verdict, l.score, l.outcome, l.reason,
- l.delivery_override, l.sender, l.sender_domain, l.subject, l.message_id_header`
+const Columns = `l.id, l.at_us, l.source, l.verdict, l.score, ` + outcome + `, l.reason,
+ l.delivery_override, l.delivery_cause, l.sender, l.sender_domain, l.subject, l.message_id_header`
 
 // received selects the rows (alias l) of received mail
 // (store.SpamLogReceived).
@@ -99,7 +102,13 @@ func List(d Dialect, f store.SpamLogFilter) (string, []any) {
 		}
 		q.scope(f.Domains)
 	}
-	if f.Outcome != "" {
+	switch f.Outcome {
+	case "":
+	case store.SpamOutcomeDeliveredSpam:
+		q.conds = append(q.conds, "l.outcome = 'delivered'", "l.verdict = 'spam'")
+	case store.SpamOutcomeDelivered:
+		q.conds = append(q.conds, "l.outcome = 'delivered'", "l.verdict <> 'spam'")
+	default:
 		q.conds = append(q.conds, "l.outcome = "+q.arg(string(f.Outcome)))
 	}
 	if f.Verdict != "" {
@@ -143,7 +152,7 @@ func Buckets(d Dialect, f store.SpamStatsFilter) (string, []any) {
 	q.conds = []string{received, "l.at_us >= " + q.arg(f.Since.UnixMicro())}
 	q.scope(f.Domains)
 	width := strconv.FormatInt(int64(store.SpamStatsBucket/time.Microsecond), 10)
-	return "SELECT l.at_us / " + width + ", l.outcome, COUNT(*) FROM spam_log l" +
+	return "SELECT l.at_us / " + width + ", " + outcome + ", COUNT(*) FROM spam_log l" +
 		q.where() + " GROUP BY 1, 2", q.args
 }
 

@@ -106,15 +106,16 @@ type spamLogStatsResp struct {
 
 type spamLogPageResp struct {
 	Items []struct {
-		Source     string   `json:"source"`
-		Verdict    string   `json:"verdict"`
-		Score      *float64 `json:"score"`
-		Outcome    string   `json:"outcome"`
-		Reason     string   `json:"reason"`
-		Sender     string   `json:"sender"`
-		Recipients []string `json:"recipients"`
-		Subject    string   `json:"subject"`
-		MessageID  string   `json:"message_id"`
+		Source        string   `json:"source"`
+		Verdict       string   `json:"verdict"`
+		Score         *float64 `json:"score"`
+		Outcome       string   `json:"outcome"`
+		DeliveryCause string   `json:"delivery_cause"`
+		Reason        string   `json:"reason"`
+		Sender        string   `json:"sender"`
+		Recipients    []string `json:"recipients"`
+		Subject       string   `json:"subject"`
+		MessageID     string   `json:"message_id"`
 	} `json:"items"`
 	Next *string `json:"next"`
 }
@@ -212,6 +213,7 @@ func runSpamLogE2E(t *testing.T, backend string) {
 		{"[spam] alias", sales, 550},
 		{"[fail] outage", alice, 250},
 		{"list post", "news@" + h.domain, 250},
+		{"[spam] list post", "news@" + h.domain, 250},
 		{"redirected", "carol@" + h.domain, 250},
 	} {
 		if got := spamLogSend(t, h.smtpAddr, m.subject, m.rcpt); got != m.want {
@@ -268,8 +270,14 @@ func runSpamLogE2E(t *testing.T, backend string) {
 
 	var page spamLogPageResp
 	spamLogGet(t, h, apiKey, "/api/v1/admin/spam-log", &page)
-	if len(page.Items) != 6 {
-		t.Fatalf("log holds %d records, want 6: %+v", len(page.Items), page.Items)
+	if len(page.Items) != 7 {
+		t.Fatalf("log holds %d records, want 7: %+v", len(page.Items), page.Items)
+	}
+
+	var despite spamLogPageResp
+	spamLogGet(t, h, apiKey, "/api/v1/admin/spam-log?outcome=delivered_spam", &despite)
+	if len(despite.Items) != 1 || despite.Items[0].DeliveryCause != "mailing_list" {
+		t.Errorf("delivered despite spam = %+v, want the list post", despite.Items)
 	}
 
 	type row struct{ verdict, outcome, sender, rcpts string }
@@ -292,12 +300,13 @@ func runSpamLogE2E(t *testing.T, backend string) {
 	}
 	ext := "bob@external.example"
 	want := map[string]row{
-		"ham":            {"ham", "delivered", ext, alice},
-		"[spam] account": {"spam", "junk", ext, alice},
-		"[spam] alias":   {"spam", "refused", ext, sales},
-		"[fail] outage":  {"unclassified", "not_classified", ext, alice},
-		"list post":      {"ham", "delivered", ext, "news@" + h.domain},
-		"redirected":     {"ham", "forwarded", ext, "carol@" + h.domain},
+		"ham":              {"ham", "delivered", ext, alice},
+		"[spam] account":   {"spam", "junk", ext, alice},
+		"[spam] alias":     {"spam", "refused", ext, sales},
+		"[fail] outage":    {"unclassified", "not_classified", ext, alice},
+		"list post":        {"ham", "delivered", ext, "news@" + h.domain},
+		"[spam] list post": {"spam", "delivered_spam", ext, "news@" + h.domain},
+		"redirected":       {"ham", "forwarded", ext, "carol@" + h.domain},
 	}
 	for subject, w := range want {
 		if got[subject] != w {
@@ -306,7 +315,7 @@ func runSpamLogE2E(t *testing.T, backend string) {
 	}
 
 	wantTotals := map[string]int{
-		"classified": 6, "refused": 1, "junk": 1, "delivered": 2,
+		"classified": 7, "refused": 1, "junk": 1, "delivered": 2, "delivered_spam": 1,
 		"forwarded": 1, "discarded": 0, "not_classified": 1,
 	}
 	checkStats := func(when string) {
@@ -326,20 +335,20 @@ func runSpamLogE2E(t *testing.T, backend string) {
 			for _, d := range s.PerDay {
 				sum += d.Classified
 			}
-			if sum != 6 || s.RefusedShare != 1.0/6 {
+			if sum != 7 || s.RefusedShare != 1.0/7 {
 				t.Errorf("%s: per_day sum %d, refused_share %v", when, sum, s.RefusedShare)
 			}
-			if len(s.TopSenderDomains) != 1 || s.TopSenderDomains[0].Domain != "external.example" || s.TopSenderDomains[0].Count != 2 {
+			if len(s.TopSenderDomains) != 1 || s.TopSenderDomains[0].Domain != "external.example" || s.TopSenderDomains[0].Count != 3 {
 				t.Errorf("%s: top sender domains = %+v", when, s.TopSenderDomains)
 			}
 			var rcpts []string
 			for _, r := range s.TopRecipients {
 				rcpts = append(rcpts, r.Address)
 			}
-			if !slices.Equal(rcpts, []string{alice, sales}) {
+			if !slices.Equal(rcpts, []string{alice, "news@" + h.domain, sales}) {
 				t.Errorf("%s: top recipients = %+v", when, s.TopRecipients)
 			}
-			if len(s.ScoreDistribution) != 1 || s.ScoreDistribution[0].Score != 0.97 || s.ScoreDistribution[0].Count != 2 {
+			if len(s.ScoreDistribution) != 1 || s.ScoreDistribution[0].Score != 0.97 || s.ScoreDistribution[0].Count != 3 {
 				t.Errorf("%s: score distribution = %+v", when, s.ScoreDistribution)
 			}
 		}
@@ -351,9 +360,14 @@ func runSpamLogE2E(t *testing.T, backend string) {
 	if err != nil {
 		t.Fatalf("Junk: %v", err)
 	}
-	msgs, err := st.Meta().ListMessages(ctx, junk.ID, store.MessageFilter{Limit: 10})
-	if err != nil || len(msgs) != 1 {
-		t.Fatalf("Junk holds %d messages (%v), want 1", len(msgs), err)
+	// Alice's Junk also holds her copy of the spam list post.
+	all, err := st.Meta().ListMessages(ctx, junk.ID, store.MessageFilter{Limit: 10, WithEnvelope: true})
+	if err != nil {
+		t.Fatalf("list Junk: %v", err)
+	}
+	msgs := slices.DeleteFunc(all, func(m store.Message) bool { return m.Envelope.Subject != "[spam] account" })
+	if len(msgs) != 1 {
+		t.Fatalf("Junk holds %d copies of the spam message, want 1", len(msgs))
 	}
 	fb, _ := http.NewRequest(http.MethodPost, "http://"+h.publicAddr+"/api/v1/spam-feedback",
 		strings.NewReader(`{"emailId":"`+strconv.FormatUint(uint64(msgs[0].ID), 10)+`","kind":"ham"}`))

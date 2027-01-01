@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hanshuebner/herold/internal/protosmtp"
+	"github.com/hanshuebner/herold/internal/sieve"
 	"github.com/hanshuebner/herold/internal/store"
 )
 
@@ -66,6 +68,7 @@ func testSpamLogDelivery(t *testing.T, factory func(*testing.T) store.Store) {
 		code    int
 		outcome store.SpamOutcome
 		sieve   string
+		cause   store.SpamDeliveryCause
 	}{
 		{name: "ham forwarded", rcpts: []string{"sales@example.test"}, verdict: `{"verdict":"ham","score":0.1}`,
 			code: 250, outcome: store.SpamOutcomeForwarded},
@@ -80,7 +83,7 @@ func testSpamLogDelivery(t *testing.T, factory func(*testing.T) store.Store) {
 		{name: "sieve discard", rcpts: []string{"alice@example.test"}, verdict: spamVerdictJSON,
 			code: 250, outcome: store.SpamOutcomeDiscarded, sieve: "discard;\r\n"},
 		{name: "sieve keep of spam", rcpts: []string{"alice@example.test"}, verdict: spamVerdictJSON,
-			code: 250, outcome: store.SpamOutcomeDelivered, sieve: "keep;\r\n"},
+			code: 250, outcome: store.SpamOutcomeDeliveredSpam, cause: store.SpamCauseFilter, sieve: "keep;\r\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newExtSpamFixture(t, factory(t), relayIn, tc.verdict, tc.err)
@@ -99,12 +102,41 @@ func testSpamLogDelivery(t *testing.T, factory func(*testing.T) store.Store) {
 			e := got[0]
 			want := slices.Clone(tc.rcpts)
 			slices.Sort(want)
+			if e.DeliveryCause != tc.cause {
+				t.Errorf("cause = %q, want %q", e.DeliveryCause, tc.cause)
+			}
 			if e.Outcome != tc.outcome || e.Source != "smtp" || e.Sender != "customer@sender.test" ||
 				e.SenderDomain != "sender.test" || e.Subject != "offer" || !slices.Equal(e.Recipients, want) {
 				t.Errorf("record = %+v, want outcome %s recipients %v", e, tc.outcome, want)
 			}
 		})
 	}
+
+	t.Run("never-spam rule", func(t *testing.T) {
+		f := newExtSpamFixture(t, factory(t), relayIn, spamVerdictJSON, nil)
+		ctx := context.Background()
+		rule, err := f.ha.Store.Meta().InsertManagedRule(ctx, store.ManagedRule{
+			PrincipalID: f.principal, Name: "Trusted senders", Enabled: true,
+			Conditions: []store.RuleCondition{{Field: "from", Op: "contains", Value: "@sender.test"}},
+			Actions:    []store.RuleAction{{Kind: "never-spam"}},
+		})
+		if err != nil {
+			t.Fatalf("InsertManagedRule: %v", err)
+		}
+		preamble, err := sieve.CompileRules([]store.ManagedRule{rule})
+		if err != nil {
+			t.Fatalf("CompileRules: %v", err)
+		}
+		if err := f.ha.Store.Meta().SetSieveScript(ctx, f.principal, sieve.EffectiveScript(preamble, "")); err != nil {
+			t.Fatalf("SetSieveScript: %v", err)
+		}
+		relayQuit(t, f, []string{"alice@example.test"}, headers)
+		got := spamLog(t, f)
+		if len(got) != 1 || got[0].Outcome != store.SpamOutcomeDeliveredSpam || got[0].DeliveryCause != "" ||
+			!strings.Contains(got[0].DeliveryOverride, "Trusted senders") {
+			t.Errorf("records = %+v, want delivered despite spam naming the rule", got)
+		}
+	})
 
 	t.Run("no classifier configured records nothing", func(t *testing.T) {
 		fo := relayIn

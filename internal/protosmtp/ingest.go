@@ -323,6 +323,7 @@ func (s *Server) IngestBytes(ctx context.Context, req IngestRequest) error {
 		spamDelivery.Junk = spamDelivery.Junk || fakeSess.spamDelivery.Junk
 		spamDelivery.Delivered = spamDelivery.Delivered || fakeSess.spamDelivery.Delivered
 		spamDelivery.Forwarded = spamDelivery.Forwarded || fakeSess.spamDelivery.Forwarded
+		spamDelivery.AddCause(fakeSess.spamDelivery.Cause)
 		if fakeSess.spamOverride != "" {
 			spamOverride = fakeSess.spamOverride
 		}

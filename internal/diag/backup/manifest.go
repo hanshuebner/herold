@@ -1054,7 +1054,12 @@ const CurrentBackupVersion = 1
 //
 //	grants, claim-mapping rules and DKIM keys whose domain is not in
 //	domains. No schema change.
-const CurrentSchemaVersion = 134
+//
+// 135 — 0135_spam_log_delivery_cause.sql (issue #626). Adds
+//
+//	spam_log.delivery_cause and drops idx_spam_log_message. No new table;
+//	SpamLogRow gains the field.
+const CurrentSchemaVersion = 135
 
 // Manifest is the metadata block written to <bundle>/manifest.json. It
 // summarises the backup so operators (and the verify subcommand) can

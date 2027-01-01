@@ -1603,7 +1603,8 @@ type DataConversionRow struct {
 	CompletedAtUs int64  `json:"completed_at_us"`
 }
 
-// SpamLogRow mirrors one row of spam_log (issue #626, migration 0132).
+// SpamLogRow mirrors one row of spam_log (issue #626, migrations 0132 and
+// 0135).
 type SpamLogRow struct {
 	ID               int64    `json:"id"`
 	AtUs             int64    `json:"at_us"`
@@ -1613,6 +1614,7 @@ type SpamLogRow struct {
 	Outcome          string   `json:"outcome"`
 	Reason           string   `json:"reason"`
 	DeliveryOverride string   `json:"delivery_override"`
+	DeliveryCause    string   `json:"delivery_cause"`
 	Sender           string   `json:"sender"`
 	SenderDomain     string   `json:"sender_domain"`
 	Subject          string   `json:"subject"`

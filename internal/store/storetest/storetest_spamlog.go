@@ -216,3 +216,49 @@ func testSpamLog_ReceivedOnly(t *testing.T, s store.Store) {
 		t.Errorf("stats = %+v", st)
 	}
 }
+
+// A delivery despite a spam verdict reads as its own outcome, with the
+// rule or the cause that made it.
+func testSpamLog_DeliveredSpam(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	m := s.Meta()
+	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	add := func(at time.Time, verdict, rule string, cause store.SpamDeliveryCause) {
+		t.Helper()
+		e := spamEntry(at, verdict, store.SpamOutcomeDelivered, "a.test", "a@one.test")
+		e.Subject, e.DeliveryOverride, e.DeliveryCause = verdict+rule+string(cause), rule, cause
+		if err := m.InsertSpamLog(ctx, e); err != nil {
+			t.Fatalf("InsertSpamLog: %v", err)
+		}
+	}
+	add(base, "ham", "", "")
+	add(base.Add(time.Minute), "spam", "Newsletter", "")
+	add(base.Add(2*time.Minute), "spam", "", store.SpamCauseMailingList)
+
+	got, err := m.ListSpamLog(ctx, store.SpamLogFilter{Outcome: store.SpamOutcomeDeliveredSpam, Limit: 10})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("delivered despite spam = %+v, %v; want 2", got, err)
+	}
+	if got[0].Outcome != store.SpamOutcomeDeliveredSpam || got[0].DeliveryCause != store.SpamCauseMailingList ||
+		got[0].DeliveryOverride != "" {
+		t.Errorf("list record = %+v", got[0])
+	}
+	if got[1].DeliveryOverride != "Newsletter" || got[1].DeliveryCause != "" {
+		t.Errorf("rule record = %+v", got[1])
+	}
+	got, err = m.ListSpamLog(ctx, store.SpamLogFilter{Outcome: store.SpamOutcomeDelivered, Limit: 10})
+	if err != nil || len(got) != 1 || got[0].Verdict != "ham" {
+		t.Errorf("delivered = %+v, %v; want the ham record", got, err)
+	}
+	st, err := m.SpamLogStats(ctx, store.SpamStatsFilter{Since: base.Add(-time.Hour)})
+	if err != nil {
+		t.Fatalf("SpamLogStats: %v", err)
+	}
+	counts := map[store.SpamOutcome]int{}
+	for _, b := range st.Buckets {
+		counts[b.Outcome] += b.Count
+	}
+	if counts[store.SpamOutcomeDelivered] != 1 || counts[store.SpamOutcomeDeliveredSpam] != 2 {
+		t.Errorf("counts = %v", counts)
+	}
+}

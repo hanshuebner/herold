@@ -27,6 +27,27 @@ type Delivery struct {
 	Junk      bool
 	Delivered bool
 	Forwarded bool
+	// Cause says why a copy was delivered outside Junk; see AddCause.
+	Cause store.SpamDeliveryCause
+}
+
+// causeRank orders the causes of one message's deliveries; the highest is
+// reported.
+var causeRank = map[store.SpamDeliveryCause]int{
+	store.SpamCauseFilter:      1,
+	store.SpamCauseWebhook:     2,
+	store.SpamCauseMailingList: 3,
+}
+
+// AddCause notes a delivery outside Junk and what made it.
+func (d *Delivery) AddCause(c store.SpamDeliveryCause) {
+	if c == "" {
+		return
+	}
+	d.Delivered = true
+	if causeRank[c] > causeRank[d.Cause] {
+		d.Cause = c
+	}
 }
 
 // Outcome derives the message's outcome. A failed classification is
@@ -76,6 +97,9 @@ func Entry(m Message, at time.Time) store.SpamLogEntry {
 		Sender:           sender,
 		Subject:          clean(m.Parsed.Envelope.Subject, maxSubjectRunes),
 		MessageID:        clean(m.Parsed.Envelope.MessageID, maxFieldRunes),
+	}
+	if m.Class.Verdict == spam.Spam && e.Outcome == store.SpamOutcomeDelivered && e.DeliveryOverride == "" {
+		e.DeliveryCause = m.Delivery.Cause
 	}
 	if i := strings.LastIndexByte(sender, '@'); i >= 0 {
 		e.SenderDomain = sender[i+1:]

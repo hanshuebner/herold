@@ -16,8 +16,12 @@ const (
 	// SpamOutcomeJunk: filed into a Junk mailbox for a recipient.
 	SpamOutcomeJunk SpamOutcome = "junk"
 	// SpamOutcomeDelivered: delivered outside Junk (a mailbox, a mailing
-	// list, or a webhook recipient).
+	// list, or a webhook recipient) with a verdict other than spam.
 	SpamOutcomeDelivered SpamOutcome = "delivered"
+	// SpamOutcomeDeliveredSpam: delivered outside Junk although the
+	// verdict was spam. The row stores SpamOutcomeDelivered next to the
+	// spam verdict; reads report this outcome.
+	SpamOutcomeDeliveredSpam SpamOutcome = "delivered_spam"
 	// SpamOutcomeForwarded: relayed to an address, with no local copy.
 	SpamOutcomeForwarded SpamOutcome = "forwarded"
 	// SpamOutcomeDiscarded: accepted and neither delivered nor relayed
@@ -30,9 +34,23 @@ const (
 
 // SpamOutcomes lists every outcome.
 var SpamOutcomes = []SpamOutcome{
-	SpamOutcomeRefused, SpamOutcomeJunk, SpamOutcomeDelivered,
+	SpamOutcomeRefused, SpamOutcomeJunk, SpamOutcomeDelivered, SpamOutcomeDeliveredSpam,
 	SpamOutcomeForwarded, SpamOutcomeDiscarded, SpamOutcomeNotClassified,
 }
+
+// SpamDeliveryCause says why a message with a spam verdict was delivered
+// outside Junk, when no never-spam rule (SpamLogEntry.DeliveryOverride)
+// did it.
+type SpamDeliveryCause string
+
+const (
+	// SpamCauseMailingList: the recipient is a hosted mailing list.
+	SpamCauseMailingList SpamDeliveryCause = "mailing_list"
+	// SpamCauseWebhook: the recipient is a webhook.
+	SpamCauseWebhook SpamDeliveryCause = "webhook"
+	// SpamCauseFilter: the recipient's own filter filed the message.
+	SpamCauseFilter SpamDeliveryCause = "filter"
+)
 
 // SpamLogReceived reports whether a record of source stands for received
 // mail, which is what the spam log covers (REQ-FILT-150). "submission" is
@@ -67,6 +85,9 @@ type SpamLogEntry struct {
 	// DeliveryOverride names the filter that kept a spam verdict out of
 	// Junk; empty otherwise.
 	DeliveryOverride string
+	// DeliveryCause is set with SpamOutcomeDeliveredSpam when no rule
+	// is named and the cause is known.
+	DeliveryCause SpamDeliveryCause
 	// Sender is the From header address (envelope sender when the header
 	// has none), lower-cased.
 	Sender       string

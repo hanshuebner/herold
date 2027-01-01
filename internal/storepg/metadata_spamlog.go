@@ -16,10 +16,10 @@ func (m *metadata) InsertSpamLog(ctx context.Context, e store.SpamLogEntry) erro
 		var id int64
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO spam_log (at_us, source, verdict, score, outcome, reason,
-			  delivery_override, sender, sender_domain, subject, message_id_header)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+			  delivery_override, delivery_cause, sender, sender_domain, subject, message_id_header)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
 			usMicros(e.At), e.Source, e.Verdict, e.Score, string(e.Outcome), e.Reason,
-			e.DeliveryOverride, e.Sender, e.SenderDomain, e.Subject, e.MessageID).
+			e.DeliveryOverride, string(e.DeliveryCause), e.Sender, e.SenderDomain, e.Subject, e.MessageID).
 			Scan(&id); err != nil {
 			return fmt.Errorf("storepg: InsertSpamLog: %w", mapErr(err))
 		}
@@ -55,12 +55,13 @@ func (m *metadata) ListSpamLog(ctx context.Context, f store.SpamLogFilter) ([]st
 	for rows.Next() {
 		var e store.SpamLogEntry
 		var atUs int64
-		var outcome string
+		var outcome, cause string
 		if err := rows.Scan(&e.ID, &atUs, &e.Source, &e.Verdict, &e.Score, &outcome, &e.Reason,
-			&e.DeliveryOverride, &e.Sender, &e.SenderDomain, &e.Subject, &e.MessageID); err != nil {
+			&e.DeliveryOverride, &cause, &e.Sender, &e.SenderDomain, &e.Subject, &e.MessageID); err != nil {
 			return nil, fmt.Errorf("storepg: ListSpamLog: scan: %w", mapErr(err))
 		}
 		e.At, e.Outcome = fromMicros(atUs), store.SpamOutcome(outcome)
+		e.DeliveryCause = store.SpamDeliveryCause(cause)
 		index[e.ID] = len(out)
 		ids = append(ids, e.ID)
 		out = append(out, e)
