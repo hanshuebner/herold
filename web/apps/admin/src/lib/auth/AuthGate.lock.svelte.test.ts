@@ -66,6 +66,7 @@ describe('elevation lock', () => {
   it('hides the kept views and portalled content, and gives them back', async () => {
     const { auth, input, queryByTestId } = await enter();
     const portal = document.body.appendChild(document.createElement('div'));
+    input.focus();
 
     auth.status = 'step_up_pending';
     await tick();
@@ -83,6 +84,8 @@ describe('elevation lock', () => {
     expect(input.value).toBe('unsaved');
     expect(views.inert).toBe(false);
     expect(portal.inert).toBe(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(document.activeElement).toBe(input);
   });
 
   it('discards the views when another account confirms', async () => {

@@ -11,12 +11,17 @@
 
   let views = $state<HTMLDivElement | null>(null);
 
+  // Where the focus was before the lock took it.
+  let focused: HTMLElement | null = null;
+  $effect.pre(() => {
+    if (auth.locked) focused = document.activeElement as HTMLElement | null;
+  });
+
   // While locked, what dialogs have put next to the application in the body
   // is hidden and out of reach as well. Focus comes back afterwards.
   $effect(() => {
     if (!auth.locked || !views) return;
     const own = views;
-    const focused = document.activeElement as HTMLElement | null;
     const hidden = new Set<HTMLElement>();
     const hide = (): void => {
       for (const el of document.body.children) {
@@ -35,9 +40,10 @@
         el.inert = false;
         el.removeAttribute('data-app-hidden');
       }
+      const back = focused;
       // After the views are reachable again.
       setTimeout(() => {
-        if (focused?.isConnected) focused.focus();
+        if (back?.isConnected) back.focus();
       });
     };
   });

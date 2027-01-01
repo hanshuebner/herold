@@ -14,6 +14,7 @@ import App from './App.svelte';
 import { auth } from './lib/auth/auth.svelte';
 import { keyboard } from './lib/keyboard/engine.svelte';
 import './app.css';
+import { settings } from './lib/settings/settings.svelte';
 
 // ---------------------------------------------------------------------------
 // 1. Install the clientlog wrapper before any other SPA code.
@@ -75,6 +76,10 @@ if (!target) {
 // The result of a step-up that went through the full page (REQ-AS-29),
 // read before the app is up.
 receiveStepUpReturn();
+
+// The sign-in page speaks the browser's language; App.svelte hydrates again
+// for the signed-in principal.
+settings.hydrate();
 
 // One global keydown listener for the whole admin shell.
 keyboard.init();
