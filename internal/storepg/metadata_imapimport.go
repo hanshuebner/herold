@@ -22,7 +22,7 @@ const imapImportAccountSelectColsPG = `
 	credential_ct, state, last_success_at, last_error,
 	delete_propagates, provenance_mailbox_id, debug_log,
 	excluded_folders_json, own_addresses_json, learned_addresses_json,
-	addresses_learned_at, created_at, updated_at, refused_since_us, oauth_provider`
+	addresses_learned_at, created_at, updated_at, refused_since_us, oauth_provider, errored_migrating`
 
 // imapImportMessageStateSelectColsPG is shared by every message_state
 // read site so the copied_message_id column (migration 0104, issue
@@ -48,6 +48,7 @@ func scanIMAPImportAccountPG(row pgx.Row) (store.IMAPImportAccount, error) {
 		createdUs, updatedUs                                                   int64
 		refusedUs                                                              int64
 		oauthProvider                                                          string
+		erroredMigrating                                                       bool
 	)
 	err := row.Scan(
 		&id, &identityID, &pid, &accountName, &host, &port, &tlsMode,
@@ -55,7 +56,7 @@ func scanIMAPImportAccountPG(row pgx.Row) (store.IMAPImportAccount, error) {
 		&credentialCT, &state, &lastSuccessUs, &lastError,
 		&deletePropagates, &provenanceMailboxID, &debugLog,
 		&excludedFoldersJSON, &ownAddressesJSON, &learnedAddressesJSON,
-		&addressesLearnedAtUs, &createdUs, &updatedUs, &refusedUs, &oauthProvider,
+		&addressesLearnedAtUs, &createdUs, &updatedUs, &refusedUs, &oauthProvider, &erroredMigrating,
 	)
 	if err != nil {
 		return store.IMAPImportAccount{}, mapErr(err)
@@ -95,6 +96,7 @@ func scanIMAPImportAccountPG(row pgx.Row) (store.IMAPImportAccount, error) {
 		AuthMethod:          store.IMAPImportAuthMethod(authMethod),
 		CredentialCT:        nilSafeBytes(credentialCT),
 		OAuthProvider:       oauthProvider,
+		ErroredMigrating:    erroredMigrating,
 		State:               store.IMAPImportAccountState(state),
 		LastError:           lastError,
 		DeletePropagates:    deletePropagates,
@@ -251,7 +253,8 @@ func (m *metadata) UpdateIMAPImportAccount(ctx context.Context, update store.IMA
 			  backfill_floor_date = $7,
 			  state = $8, delete_propagates = $9, updated_at = $10,
 			  identity_id = $11, excluded_folders_json = $12,
-			  own_addresses_json = $13`
+			  own_addresses_json = $13,
+			  errored_migrating = (errored_migrating AND $8::text = 'errored')`
 		n := 13 // count of args so far
 		// A new upstream host or a static credential detaches the row from
 		// the consent client that issued its token. The right-hand side
@@ -369,6 +372,10 @@ func (m *metadata) SetIMAPImportAccountState(ctx context.Context, id string, sta
 		tag, err := tx.Exec(ctx, `
 			UPDATE imapimport_account SET
 			  state = $1, last_error = $2,
+			  errored_migrating = CASE WHEN $1::text <> 'errored' THEN FALSE
+			                           WHEN state = 'migrating' THEN TRUE
+			                           WHEN state = 'errored' THEN errored_migrating
+			                           ELSE FALSE END,
 			  last_success_at = COALESCE($3, last_success_at),
 			  updated_at = $4
 			WHERE id = $5`,
@@ -398,7 +405,9 @@ func (m *metadata) SetIMAPImportOAuthCredential(ctx context.Context, principalID
 			UPDATE imapimport_account SET
 			  credential_ct = $1, auth_method = 'xoauth2', oauth_provider = $2,
 			  last_error = CASE WHEN state = 'errored' THEN '' ELSE last_error END,
-			  state = CASE WHEN state = 'errored' THEN 'enabled' ELSE state END,
+			  state = CASE WHEN state <> 'errored' THEN state
+			               WHEN errored_migrating THEN 'migrating' ELSE 'enabled' END,
+			  errored_migrating = FALSE,
 			  updated_at = $3
 			WHERE id = $4 AND principal_id = $5`,
 			credentialCT, provider, usMicros(now), id, int64(principalID))

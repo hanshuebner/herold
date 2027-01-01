@@ -54,6 +54,8 @@ type imapOAuthEnv struct {
 	cfg  sysconfig.IMAPImportConfig
 	pid  store.PrincipalID
 	key  string
+	// cookies is the jar of the browser that starts the flows.
+	cookies map[string]*http.Cookie
 }
 
 func newIMAPOAuthEnv(t *testing.T, b submissionBackend) *imapOAuthEnv {
@@ -90,7 +92,7 @@ func newIMAPOAuthEnv(t *testing.T, b submissionBackend) *imapOAuthEnv {
 		o.RequestsPerMinutePerKey = 1000
 	})
 	pid, key := h.bootstrap("owner@example.test")
-	return &imapOAuthEnv{h: h, idp: idp, imap: srv, cfg: cfg, pid: store.PrincipalID(pid), key: key}
+	return &imapOAuthEnv{h: h, idp: idp, imap: srv, cfg: cfg, pid: store.PrincipalID(pid), key: key, cookies: map[string]*http.Cookie{}}
 }
 
 func (e *imapOAuthEnv) createImport(t *testing.T, user, refreshToken string) store.IMAPImportAccount {
@@ -135,7 +137,8 @@ func (e *imapOAuthEnv) credential(t *testing.T, id string) string {
 
 func startPath(id string) string { return "/api/v1/me/imap-imports/" + id + "/oauth/start" }
 
-// start runs the start endpoint and returns the authorisation URL.
+// start runs the start endpoint and returns the authorisation URL. The flow
+// cookie lands in the env's browser jar.
 func (e *imapOAuthEnv) start(t *testing.T, id string) *url.URL {
 	t.Helper()
 	req, err := http.NewRequest("POST", e.h.baseURL+startPath(id),
@@ -151,6 +154,12 @@ func (e *imapOAuthEnv) start(t *testing.T, id string) *url.URL {
 		t.Fatalf("start: %v", err)
 	}
 	defer res.Body.Close()
+	for _, c := range res.Cookies() {
+		if !c.HttpOnly || c.SameSite != http.SameSiteLaxMode || c.Path != "/api/v1/oauth/imap-import/callback" || c.MaxAge <= 0 {
+			t.Fatalf("flow cookie = %+v", c)
+		}
+		e.cookies[c.Name] = c
+	}
 	var out struct {
 		AuthURL string `json:"auth_url"`
 	}
@@ -184,7 +193,27 @@ func consent(t *testing.T, authURL *url.URL) string {
 
 func (e *imapOAuthEnv) callback(t *testing.T, path string) string {
 	t.Helper()
-	res, _ := e.h.doRequestRaw(noRedirect, "GET", path)
+	return e.callbackFrom(t, path, e.cookies)
+}
+
+// callbackFrom delivers the callback from a browser holding cookies.
+func (e *imapOAuthEnv) callbackFrom(t *testing.T, path string, cookies map[string]*http.Cookie) string {
+	t.Helper()
+	req, err := http.NewRequest("GET", e.h.baseURL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cookies {
+		req.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
+	}
+	client := *e.h.client
+	client.CheckRedirect = noRedirect.CheckRedirect
+	client.Jar = nil
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("callback: %v", err)
+	}
+	res.Body.Close()
 	if res.StatusCode != http.StatusFound {
 		t.Fatalf("callback = %d", res.StatusCode)
 	}
@@ -354,6 +383,46 @@ func TestIMAPImportOAuth_Failures(t *testing.T) {
 			}
 			if _, err := e.h.h.Store.Meta().GetIMAPImportAccount(context.Background(), acc.ID); err == nil {
 				t.Fatal("removed import reappeared")
+			}
+		})
+	}
+}
+
+// The state works only in the browser that started the flow: another browser
+// (no cookie, or the cookie of another flow) stores nothing and leaves the
+// flow usable. Two flows started in parallel in one browser both complete.
+func TestIMAPImportOAuth_BoundToStartingBrowser(t *testing.T) {
+	for _, b := range openSubmissionBackends(t) {
+		t.Run(b.name, func(t *testing.T) {
+			e := newIMAPOAuthEnv(t, b)
+			first := e.createImport(t, imapOAuthUser, "refresh-old")
+			second := e.createImport(t, imapOAuthUser, "refresh-old")
+			cb1 := consent(t, e.start(t, first.ID))
+			cb2 := consent(t, e.start(t, second.ID))
+			if len(e.cookies) != 2 {
+				t.Fatalf("flow cookies = %d, want 2", len(e.cookies))
+			}
+
+			forged := map[string]*http.Cookie{}
+			for name := range e.cookies {
+				forged[name] = &http.Cookie{Name: name, Value: "another-browser"}
+			}
+			for _, jar := range []map[string]*http.Cookie{nil, forged} {
+				if loc := e.callbackFrom(t, cb1, jar); loc != "/#/settings?imap_oauth=expired" {
+					t.Fatalf("other browser = %q", loc)
+				}
+				if got := e.credential(t, first.ID); got != "refresh-old" {
+					t.Fatalf("other browser stored %q", got)
+				}
+			}
+
+			for id, cb := range map[string]string{first.ID: cb1, second.ID: cb2} {
+				if loc := e.callback(t, cb); loc != "/#/mail?imap_oauth=connected" {
+					t.Fatalf("starting browser = %q", loc)
+				}
+				if got := e.credential(t, id); got == "refresh-old" {
+					t.Fatal("credential unchanged")
+				}
 			}
 		})
 	}

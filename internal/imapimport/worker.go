@@ -271,6 +271,15 @@ func (w *accountWorker) run(ctx context.Context) {
 // M consecutive failures (REQ-IMAP-IMP-25), and otherwise sleeps the backoff.
 // Returns true when the worker should stop (errored or ctx cancelled).
 func (w *accountWorker) handleAttemptFailure(ctx context.Context, err error) (stop bool) {
+	// Connection settings saved while the attempt ran make its failure a
+	// statement about replaced settings: nothing is recorded, and the next
+	// attempt starts counting afresh with the saved ones.
+	if cur, rerr := w.opts.store.Meta().GetIMAPImportAccount(ctx, w.opts.account.ID); rerr == nil &&
+		connectionSettingsChanged(w.opts.account, cur) {
+		w.consecutive = 0
+		return false
+	}
+
 	// Classify the error kind for metrics — without revealing credential
 	// content in any label value.
 	kind := classifyErrorKind(err)

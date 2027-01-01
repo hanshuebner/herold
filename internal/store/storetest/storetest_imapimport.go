@@ -1689,6 +1689,41 @@ func testIMAPImport_OAuthCredential(t *testing.T, s store.Store) {
 	if got := update("imap.other.example", store.IMAPImportAuthMethodPassword); got.OAuthProvider != "" {
 		t.Fatalf("password provider = %q", got.OAuthProvider)
 	}
+	// An account that errored during the cutover resumes the cutover.
+	setState := func(state store.IMAPImportAccountState) {
+		t.Helper()
+		if err := s.Meta().SetIMAPImportAccountState(ctx, acc.ID, state, "boom", nil); err != nil {
+			t.Fatalf("state %s: %v", state, err)
+		}
+	}
+	consent := func() store.IMAPImportAccountState {
+		t.Helper()
+		if err := s.Meta().SetIMAPImportOAuthCredential(ctx, p.ID, acc.ID, "google", []byte("v1:rt3")); err != nil {
+			t.Fatalf("consent: %v", err)
+		}
+		return get().State
+	}
+	setState(store.IMAPImportAccountStateMigrating)
+	setState(store.IMAPImportAccountStateErrored)
+	setState(store.IMAPImportAccountStateErrored)
+	// An edit that keeps the account errored keeps the interrupted cutover.
+	if _, err := s.Meta().UpdateIMAPImportAccount(ctx, store.IMAPImportAccountUpdate{
+		ID: acc.ID, PrincipalID: p.ID, AccountName: "Edited", Host: "imap.other.example", Port: 993,
+		TLSMode: store.IMAPImportTLSModeImplicit, Username: "u", AuthMethod: store.IMAPImportAuthMethodXOAuth2,
+		State: store.IMAPImportAccountStateErrored,
+	}); err != nil {
+		t.Fatalf("edit: %v", err)
+	}
+	if got := consent(); got != store.IMAPImportAccountStateMigrating {
+		t.Fatalf("errored cutover after consent = %q", got)
+	}
+	// An account re-enabled and errored while mirroring resumes mirroring.
+	setState(store.IMAPImportAccountStateErrored)
+	setState(store.IMAPImportAccountStateEnabled)
+	setState(store.IMAPImportAccountStateErrored)
+	if got := consent(); got != store.IMAPImportAccountStateEnabled {
+		t.Fatalf("errored mirror after consent = %q", got)
+	}
 	if err := s.Meta().DeleteIMAPImportAccount(ctx, p.ID, acc.ID); err != nil {
 		t.Fatalf("delete: %v", err)
 	}

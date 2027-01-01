@@ -9,7 +9,8 @@ package protoadmin
 //  2. The provider redirects to GET /api/v1/oauth/imap-import/callback. The
 //     opaque state token (CSPRNG, single use, 10-minute TTL, in memory) binds
 //     the redirect to the import and its owner, so the callback needs no
-//     session cookie.
+//     session cookie; the flow cookie of oauth_binding.go binds it to the
+//     browser that started the flow.
 //  3. The callback redeems the code, signs in to the upstream with the new
 //     access token, stores the sealed refresh token on the existing row and
 //     redirects to return_url with imap_oauth=<outcome>.
@@ -48,6 +49,8 @@ type imapOAuthState struct {
 	accountID string
 	provider  string
 	verifier  string
+	// binding is the secret of the starting browser's flow cookie.
+	binding   string
 	returnURL string
 	expires   time.Time
 }
@@ -73,14 +76,17 @@ func putIMAPOAuthState(tok string, st imapOAuthState, now time.Time) {
 	imapOAuthStates.m[tok] = st
 }
 
-func takeIMAPOAuthState(tok string, now time.Time) (imapOAuthState, bool) {
+// takeIMAPOAuthState consumes the flow of tok when it is current and bound
+// reports that the caller is the browser that started it. A caller that is not
+// leaves the flow in place.
+func takeIMAPOAuthState(tok string, now time.Time, bound func(secret string) bool) (imapOAuthState, bool) {
 	imapOAuthStates.mu.Lock()
 	defer imapOAuthStates.mu.Unlock()
 	st, ok := imapOAuthStates.m[tok]
-	delete(imapOAuthStates.m, tok)
-	if !ok || now.After(st.expires) {
+	if !ok || now.After(st.expires) || !bound(st.binding) {
 		return imapOAuthState{}, false
 	}
+	delete(imapOAuthStates.m, tok)
 	return st, true
 }
 
@@ -144,10 +150,15 @@ func (s *Server) handleIMAPImportOAuthStart(w http.ResponseWriter, r *http.Reque
 		writeProblem(w, r, http.StatusInternalServerError, "internal_error", "failed to generate state token", "")
 		return
 	}
+	binding, err := s.setOAuthBindingCookie(w, stateTok, imapOAuthCallbackPath, imapOAuthStateTTL)
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal_error", "failed to generate state token", "")
+		return
+	}
 	now := s.clk.Now()
 	putIMAPOAuthState(stateTok, imapOAuthState{
 		pid: account.PrincipalID, accountID: account.ID, provider: name,
-		verifier: verifier, returnURL: req.ReturnURL, expires: now.Add(imapOAuthStateTTL),
+		verifier: verifier, binding: binding, returnURL: req.ReturnURL, expires: now.Add(imapOAuthStateTTL),
 	}, now)
 
 	q := authURL.Query()
@@ -191,11 +202,15 @@ func (s *Server) imapConsentProvider(a store.IMAPImportAccount) (string, sysconf
 // principal that started it.
 func (s *Server) handleIMAPImportOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	st, ok := takeIMAPOAuthState(q.Get("state"), s.clk.Now())
+	state := q.Get("state")
+	st, ok := takeIMAPOAuthState(state, s.clk.Now(), func(secret string) bool {
+		return s.oauthBindingMatches(r, state, secret)
+	})
 	if !ok {
 		http.Redirect(w, r, withOutcome(imapOAuthLanding, "imap_oauth", "expired"), http.StatusFound)
 		return
 	}
+	s.clearOAuthBindingCookie(w, state, imapOAuthCallbackPath)
 	returnURL := st.returnURL
 	if returnURL == "" {
 		returnURL = imapOAuthLanding

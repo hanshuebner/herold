@@ -21,7 +21,7 @@ const imapImportAccountSelectCols = `
 	credential_ct, state, last_success_at, last_error,
 	delete_propagates, provenance_mailbox_id, debug_log,
 	excluded_folders_json, own_addresses_json, learned_addresses_json,
-	addresses_learned_at, created_at, updated_at, refused_since_us, oauth_provider`
+	addresses_learned_at, created_at, updated_at, refused_since_us, oauth_provider, errored_migrating`
 
 // imapImportMessageStateSelectCols is shared by every message_state read
 // site so the copied_message_id column (migration 0104, issue #227)
@@ -47,6 +47,7 @@ func scanIMAPImportAccount(row rowLike) (store.IMAPImportAccount, error) {
 		createdUs, updatedUs                                                   int64
 		refusedUs                                                              int64
 		oauthProvider                                                          string
+		erroredMigrating                                                       int64
 	)
 	err := row.Scan(
 		&id, &identityID, &pid, &accountName, &host, &port, &tlsMode,
@@ -54,7 +55,7 @@ func scanIMAPImportAccount(row rowLike) (store.IMAPImportAccount, error) {
 		&credentialCT, &state, &lastSuccessUs, &lastError,
 		&deletePropagates, &provenanceMailboxID, &debugLog,
 		&excludedFoldersJSON, &ownAddressesJSON, &learnedAddressesJSON,
-		&addressesLearnedAtUs, &createdUs, &updatedUs, &refusedUs, &oauthProvider,
+		&addressesLearnedAtUs, &createdUs, &updatedUs, &refusedUs, &oauthProvider, &erroredMigrating,
 	)
 	if err != nil {
 		return store.IMAPImportAccount{}, mapErr(err)
@@ -96,6 +97,7 @@ func scanIMAPImportAccount(row rowLike) (store.IMAPImportAccount, error) {
 		AuthMethod:          store.IMAPImportAuthMethod(authMethod),
 		CredentialCT:        nullableBytes(credentialCT),
 		OAuthProvider:       oauthProvider,
+		ErroredMigrating:    erroredMigrating != 0,
 		State:               store.IMAPImportAccountState(state),
 		LastError:           lastError,
 		DeletePropagates:    deletePropagates != 0,
@@ -265,7 +267,7 @@ func (m *metadata) UpdateIMAPImportAccount(ctx context.Context, update store.IMA
 			args = append(args, v)
 		}
 		args = append(args,
-			string(update.State), deletePropagates, nowUs,
+			string(update.State), deletePropagates, nowUs, string(update.State),
 			update.ID, int64(update.PrincipalID),
 		)
 		res, err := tx.ExecContext(ctx, `
@@ -280,7 +282,8 @@ func (m *metadata) UpdateIMAPImportAccount(ctx context.Context, update store.IMA
 			  -- right-hand side reads the row's previous values.
 			  oauth_provider = CASE WHEN host = ? AND ? = 'xoauth2' THEN oauth_provider ELSE '' END,
 			  `+credExpr+debugLogExpr+`
-			  state = ?, delete_propagates = ?, updated_at = ?
+			  state = ?, delete_propagates = ?, updated_at = ?,
+			  errored_migrating = (errored_migrating <> 0 AND ? = 'errored')
 			WHERE id = ? AND principal_id = ?`,
 			args...,
 		)
@@ -388,10 +391,14 @@ func (m *metadata) SetIMAPImportAccountState(ctx context.Context, id string, sta
 		res, err := tx.ExecContext(ctx, `
 			UPDATE imapimport_account SET
 			  state = ?, last_error = ?,
+			  errored_migrating = CASE WHEN ? <> 'errored' THEN 0
+			                           WHEN state = 'migrating' THEN 1
+			                           WHEN state = 'errored' THEN errored_migrating
+			                           ELSE 0 END,
 			  last_success_at = COALESCE(?, last_success_at),
 			  updated_at = ?
 			WHERE id = ?`,
-			string(state), lastError, lastSuccessUs, usMicros(now), id)
+			string(state), lastError, string(state), lastSuccessUs, usMicros(now), id)
 		if err != nil {
 			return mapErr(err)
 		}
@@ -419,7 +426,9 @@ func (m *metadata) SetIMAPImportOAuthCredential(ctx context.Context, principalID
 			UPDATE imapimport_account SET
 			  credential_ct = ?, auth_method = 'xoauth2', oauth_provider = ?,
 			  last_error = CASE WHEN state = 'errored' THEN '' ELSE last_error END,
-			  state = CASE WHEN state = 'errored' THEN 'enabled' ELSE state END,
+			  state = CASE WHEN state <> 'errored' THEN state
+			               WHEN errored_migrating <> 0 THEN 'migrating' ELSE 'enabled' END,
+			  errored_migrating = 0,
 			  updated_at = ?
 			WHERE id = ? AND principal_id = ?`,
 			credentialCT, provider, usMicros(now), id, int64(principalID))

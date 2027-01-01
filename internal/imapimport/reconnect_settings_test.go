@@ -3,6 +3,7 @@ package imapimport
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -116,4 +117,74 @@ func TestRetryUsesSavedConnectionSettings(t *testing.T) {
 	}
 	// Three rechecks are far less than the capped wait.
 	waitFor(stateRecheckInterval, 3, "new-password", "imap2.example.test", "ivy2")
+}
+
+// savingDialer saves a new credential while its first attempt is under way and
+// then refuses that attempt; the second attempt ends the run.
+type savingDialer struct {
+	save   func()
+	stop   context.CancelFunc
+	passes []string
+}
+
+func (d *savingDialer) Dial(ctx context.Context, p dialParams) (Conn, error) {
+	d.passes = append(d.passes, p.CredentialPlaintext)
+	if len(d.passes) == 1 {
+		d.save()
+		return nil, fmt.Errorf("authenticate: %w", errSignInRefused)
+	}
+	d.stop()
+	return nil, ctx.Err()
+}
+
+// The failure of an attempt made with settings that have been replaced in the
+// meantime is recorded nowhere: the repaired account stays enabled and not
+// refused (re #602).
+func TestFailureOfReplacedSettingsIsNotRecorded(t *testing.T) {
+	ha, _ := testharness.Start(t, testharness.Options{})
+	acc := makeAccount(t, ha.Store, accountCfg{
+		email:               "jo@example.test",
+		host:                "imap.example.test",
+		port:                993,
+		tlsMode:             store.IMAPImportTLSModeImplicit,
+		username:            "jo",
+		authMethod:          store.IMAPImportAuthMethodPassword,
+		credentialPlaintext: "old-password",
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dialer := &savingDialer{stop: cancel}
+	dialer.save = func() {
+		if _, err := ha.Store.Meta().UpdateIMAPImportAccount(context.Background(), store.IMAPImportAccountUpdate{
+			ID: acc.ID, PrincipalID: acc.PrincipalID, AccountName: acc.AccountName,
+			Host: acc.Host, Port: acc.Port, TLSMode: acc.TLSMode, Username: acc.Username,
+			AuthMethod: acc.AuthMethod, CredentialCT: sealCred(t, "new-password"), State: acc.State,
+		}); err != nil {
+			t.Errorf("UpdateIMAPImportAccount: %v", err)
+		}
+	}
+	w := newAccountWorker(accountWorkerOpts{
+		account:                acc,
+		store:                  ha.Store,
+		dataKey:                testDataKey(t),
+		cfg:                    sysconfig.IMAPImportConfig{},
+		log:                    newTestLogger(t),
+		clk:                    clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
+		dialer:                 dialer,
+		categoriser:            noopCategoriser{},
+		maxConsecutiveFailures: 1,
+	})
+	w.run(ctx)
+
+	got, err := ha.Store.Meta().GetIMAPImportAccount(context.Background(), acc.ID)
+	if err != nil {
+		t.Fatalf("GetIMAPImportAccount: %v", err)
+	}
+	if got.State != store.IMAPImportAccountStateEnabled || got.LastError != "" || !got.RefusedSince.IsZero() {
+		t.Fatalf("state %q, last error %q, refused since %v; want an untouched enabled account",
+			got.State, got.LastError, got.RefusedSince)
+	}
+	if len(dialer.passes) != 2 || dialer.passes[1] != "new-password" {
+		t.Fatalf("attempts used %q; want the new password on the second", dialer.passes)
+	}
 }

@@ -126,6 +126,9 @@ type IMAPImportAccount struct {
 	// consent flow issued the refresh token in CredentialCT. Empty when no
 	// consent flow has run for this account.
 	OAuthProvider string
+	// ErroredMigrating marks an errored account that was migrating when it
+	// errored. Maintained by the store's state writes.
+	ErroredMigrating bool
 	// State is the worker lifecycle state.
 	State IMAPImportAccountState
 	// LastSuccessAt is the most recent instant the worker completed a

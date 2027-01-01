@@ -32,6 +32,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/hanshuebner/herold/internal/calendargrant"
 	"github.com/hanshuebner/herold/internal/observe"
@@ -418,7 +419,7 @@ type beginCalendarGrantResponse struct {
 // safeReturnURL accepts only a same-origin absolute path.
 func safeReturnURL(raw string) bool {
 	return strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") && !strings.Contains(raw, "\\") &&
-		!strings.ContainsAny(raw, "\r\n")
+		strings.IndexFunc(raw, unicode.IsControl) < 0
 }
 
 func (s *Server) handleBeginCalendarGrant(w http.ResponseWriter, r *http.Request) {

@@ -1031,7 +1031,8 @@ const CurrentBackupVersion = 1
 // 130 — 0130_imapimport_oauth_provider.sql (issue #602). Adds
 //
 //	imapimport_account.oauth_provider (the consent client that issued the
-//	refresh token). No new table; IMAPImportAccountRow gains one field.
+//	refresh token) and errored_migrating (the account errored during the
+//	cutover). No new table; IMAPImportAccountRow gains two fields.
 const CurrentSchemaVersion = 130
 
 // Manifest is the metadata block written to <bundle>/manifest.json. It
