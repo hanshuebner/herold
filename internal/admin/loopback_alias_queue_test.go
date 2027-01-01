@@ -90,6 +90,14 @@ type aliasFixture struct {
 // alice. wrap, when non-nil, decorates the address resolver.
 func newAliasFixture(t *testing.T, st store.Store, wrap func(addressResolver) addressResolver) *aliasFixture {
 	t.Helper()
+	return newAliasFixtureMeta(t, st, st.Meta(), wrap)
+}
+
+// newAliasFixtureMeta is newAliasFixture with meta as the metadata store of
+// the loopback deliverer and the locality checker. The queue and the
+// directory use st.
+func newAliasFixtureMeta(t *testing.T, st store.Store, meta store.Metadata, wrap func(addressResolver) addressResolver) *aliasFixture {
+	t.Helper()
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := st.Meta().InsertDomain(ctx, store.Domain{Name: "example.local", IsLocal: true}); err != nil {
@@ -108,10 +116,10 @@ func newAliasFixture(t *testing.T, st store.Store, wrap func(addressResolver) ad
 	f.q = queue.New(queue.Options{
 		Store: st,
 		Deliverer: loopbackDeliverer{
-			inner: f.out, smtp: f.ing, meta: st.Meta(), dir: res, clk: clk, log: discardLog(),
+			inner: f.out, smtp: f.ing, meta: meta, dir: res, clk: clk, log: discardLog(),
 		},
 		Signer:                prefixSigner{},
-		LocalRecipientChecker: localityChecker{meta: st.Meta(), dir: res, clk: clk},
+		LocalRecipientChecker: localityChecker{meta: meta, dir: res, clk: clk},
 		Logger:                discardLog(),
 		Clock:                 clk,
 		Concurrency:           4,
@@ -358,6 +366,74 @@ func (failingExternalLookup) ResolveExternalAlias(context.Context, string, strin
 	return "", errors.New("store unavailable")
 }
 
+// requireDeferred asserts the row is rescheduled with the lookup error and
+// the message went nowhere.
+func (f *aliasFixture) requireDeferred(row store.QueueItem, cause string) {
+	f.t.Helper()
+	if row.State != store.QueueStateDeferred || !strings.Contains(row.LastError, cause) {
+		f.t.Errorf("row state = %s (%q), want deferred: %s", row.State, row.LastError, cause)
+	}
+	if reqs, _ := f.out.sent(); len(reqs) != 0 {
+		f.t.Errorf("outbound = %+v, want none", reqs)
+	}
+	if ing := f.ing.ingested(); len(ing) != 0 {
+		f.t.Errorf("ingest = %+v, want none", ing)
+	}
+}
+
+type failingAddressLookup struct{ addressResolver }
+
+func (failingAddressLookup) ResolveAddress(context.Context, string, string) (directory.PrincipalID, error) {
+	return 0, errors.New("store unavailable")
+}
+
+func runAliasTransientAddress(t *testing.T, st store.Store) {
+	f := newAliasFixture(t, st, func(r addressResolver) addressResolver {
+		return failingAddressLookup{r}
+	})
+	f.requireDeferred(f.send(fromAlice("alice@example.local")), "store unavailable")
+}
+
+type failingDomainLookup struct{ store.Metadata }
+
+func (failingDomainLookup) GetDomain(context.Context, string) (store.Domain, error) {
+	return store.Domain{}, errors.New("store unavailable")
+}
+
+func runAliasTransientDomain(t *testing.T, st store.Store) {
+	f := newAliasFixtureMeta(t, st, failingDomainLookup{st.Meta()}, nil)
+	f.alias("fwd", "someone@example.net")
+	f.requireDeferred(f.send(fromAlice("fwd@example.local")), "store unavailable")
+}
+
+type failingSRSSecrets struct{ store.Metadata }
+
+func (failingSRSSecrets) ListSRSSecrets(context.Context) ([]store.SRSSecret, error) {
+	return nil, errors.New("store unavailable")
+}
+
+// A sender that needs SRS rewriting waits until the secret loads.
+func runAliasTransientSRSSecret(t *testing.T, st store.Store) {
+	f := newAliasFixtureMeta(t, st, failingSRSSecrets{st.Meta()}, nil)
+	f.alias("fwd", "someone@example.net")
+	sub := fromAlice("fwd@example.local")
+	sub.MailFrom = "bob@example.org"
+	f.requireDeferred(f.send(sub), "store unavailable")
+}
+
+// A message for an SRS return-path waits until the secret loads.
+func runAliasTransientSRSRecipient(t *testing.T, st store.Store) {
+	f := newAliasFixtureMeta(t, st, failingSRSSecrets{st.Meta()}, nil)
+	secret, _, err := srs.Secrets(f.ctx, st.Meta(), strings.NewReader(strings.Repeat("s", 64)))
+	if err != nil {
+		t.Fatalf("Secrets: %v", err)
+	}
+	rcpt := srs.EncodeSRS0(secret, f.clk.Now(), "Jane", "example.org") + "@example.local"
+	f.requireDeferred(f.send(queue.Submission{
+		Recipients: []string{rcpt}, DSNNotify: store.DSNNotifyNever,
+	}), "store unavailable")
+}
+
 func runAliasTransient(t *testing.T, st store.Store) {
 	f := newAliasFixture(t, st, func(r addressResolver) addressResolver {
 		return failingExternalLookup{r}
@@ -418,6 +494,10 @@ func TestQueueAlias(t *testing.T) {
 		"unknown":              runAliasUnknown,
 		"transient":            runAliasTransient,
 		"srs_recipient":        runAliasSRSRecipient,
+		"transient_address":    runAliasTransientAddress,
+		"transient_domain":     runAliasTransientDomain,
+		"transient_srs_secret": runAliasTransientSRSSecret,
+		"transient_srs_rcpt":   runAliasTransientSRSRecipient,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Run("sqlite", func(t *testing.T) { run(t, openSQLiteStore(t)) })
