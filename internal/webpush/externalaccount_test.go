@@ -158,6 +158,12 @@ func (e *extEnv) tick() {
 	e.t.Helper()
 	// Past the coalescing window of any earlier send.
 	e.clk.Advance(time.Minute)
+	e.poll()
+}
+
+// poll reads the feed and attempts the due notices at the current time.
+func (e *extEnv) poll() {
+	e.t.Helper()
 	for {
 		n, err := e.disp.tick(context.Background())
 		if err != nil {
@@ -446,5 +452,246 @@ func TestExternalAccountPush_SMTPAndIMAP_Payload(t *testing.T) {
 		}
 		e.tick()
 		e.expect(2)
+	})
+}
+
+// failFirst lets the gateway answer status to its first n requests.
+func failFirst(g *fakeGateway, n, status int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.respond = func(*http.Request) (int, []byte) {
+		if len(g.Calls()) <= n {
+			return status, nil
+		}
+		return http.StatusCreated, nil
+	}
+}
+
+func (e *extEnv) expectCalls(web, up, fcmCalls int) {
+	e.t.Helper()
+	if w, u, f := len(e.web.Calls()), len(e.up.Calls()), len(e.fcm.Calls()); w != web || u != up || f != fcmCalls {
+		e.t.Fatalf("pushes: web %d, unifiedpush %d, fcm %d; want %d, %d, %d", w, u, f, web, up, fcmCalls)
+	}
+}
+
+func (e *extEnv) subscriptionIDs() []store.PushSubscriptionID {
+	e.t.Helper()
+	subs, err := e.st.Meta().ListPushSubscriptionsByPrincipal(context.Background(), e.pid)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var ids []store.PushSubscriptionID
+	for _, s := range subs {
+		ids = append(ids, s.ID)
+	}
+	return ids
+}
+
+func TestExternalAccountPush_ResendsAfterTransientGatewayFailure(t *testing.T) {
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusTooManyRequests} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			forBothBackends(t, func(t *testing.T, e *extEnv) {
+				e.subscribe("")
+				failFirst(e.web, 1, status)
+				e.fcm.mu.Lock()
+				e.fcm.status = status
+				e.fcm.mu.Unlock()
+				e.connect()
+				e.refuse()
+				e.poll()
+				e.expectCalls(1, 1, 1)
+				e.fcm.mu.Lock()
+				e.fcm.status = http.StatusOK
+				e.fcm.mu.Unlock()
+				e.tick()
+				e.expectCalls(2, 1, 2)
+				e.tick()
+				e.expectCalls(2, 1, 2)
+				if n := len(e.subscriptionIDs()); n != 3 {
+					t.Fatalf("subscriptions = %d, want 3", n)
+				}
+			})
+		})
+	}
+}
+
+func TestExternalAccountPush_ResendIsBoundedAndEndsOnGone(t *testing.T) {
+	forBothBackends(t, func(t *testing.T, e *extEnv) {
+		e.subscribe("")
+		failFirst(e.web, 100, http.StatusServiceUnavailable)
+		failFirst(e.up, 100, http.StatusGone)
+		e.connect()
+		e.refuse()
+		for range 10 {
+			e.clk.Advance(5 * time.Minute)
+			e.poll()
+		}
+		e.expectCalls(DefaultMaxAttempts5xx, 1, 1)
+	})
+}
+
+func TestExternalAccountPush_WaitsOutRetryBackoff(t *testing.T) {
+	forBothBackends(t, func(t *testing.T, e *extEnv) {
+		e.subscribe("")
+		e.connect()
+		e.refuse()
+		for _, id := range e.subscriptionIDs() {
+			for range 4 { // 64 s of backoff
+				e.disp.scheduleRetry(store.PushSubscription{ID: id}, true)
+			}
+		}
+		e.poll()
+		e.expect(0)
+		e.tick()
+		e.expect(0)
+		e.tick()
+		e.expect(1)
+	})
+}
+
+func TestExternalAccountPush_ExemptFromRateLimit(t *testing.T) {
+	forBothBackends(t, func(t *testing.T, e *extEnv) {
+		e.subscribe("")
+		e.connect()
+		e.refuse()
+		for _, id := range e.subscriptionIDs() {
+			for {
+				if out, _ := e.disp.rl.Allow(id); out != rateOK {
+					break
+				}
+			}
+		}
+		e.poll()
+		e.expect(1)
+	})
+}
+
+// failingStore fails the named Metadata reads.
+type failingStore struct {
+	store.Store
+	meta *failingMeta
+}
+
+func (s failingStore) Meta() store.Metadata { return s.meta }
+
+type failingMeta struct {
+	store.Metadata
+	subscriptions, grants bool
+}
+
+func (m *failingMeta) ListPushSubscriptionsByPrincipal(ctx context.Context, pid store.PrincipalID) ([]store.PushSubscription, error) {
+	if m.subscriptions {
+		return nil, errors.New("injected")
+	}
+	return m.Metadata.ListPushSubscriptionsByPrincipal(ctx, pid)
+}
+
+func (m *failingMeta) ListCalendarGrants(ctx context.Context, pid store.PrincipalID) ([]store.CalendarGrant, error) {
+	if m.grants {
+		return nil, errors.New("injected")
+	}
+	return m.Metadata.ListCalendarGrants(ctx, pid)
+}
+
+func TestExternalAccountPush_StoreErrorKeepsTheRow(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail func(*failingMeta, bool)
+	}{
+		{"subscriptions", func(m *failingMeta, v bool) { m.subscriptions = v }},
+		{"accounts", func(m *failingMeta, v bool) { m.grants = v }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			forBothBackends(t, func(t *testing.T, e *extEnv) {
+				e.subscribe("")
+				e.connect()
+				e.refuse()
+				meta := &failingMeta{Metadata: e.st.Meta()}
+				tc.fail(meta, true)
+				e.disp.store = failingStore{e.st, meta}
+				for range 3 {
+					if _, err := e.disp.tick(context.Background()); err == nil {
+						break // rows ahead of the refusal are read first
+					}
+				}
+				if _, err := e.disp.tick(context.Background()); err == nil {
+					t.Fatal("tick succeeded, want the store error")
+				}
+				e.expect(0)
+				e.restart()
+				e.tick()
+				e.expect(1)
+			})
+		})
+	}
+}
+
+func TestExternalAccountPush_RepairCancelsResend(t *testing.T) {
+	forBothBackends(t, func(t *testing.T, e *extEnv) {
+		e.subscribe("")
+		failFirst(e.web, 1, http.StatusServiceUnavailable)
+		e.connect()
+		e.refuse()
+		e.poll()
+		e.expectCalls(1, 1, 1)
+		e.connect()
+		e.tick()
+		e.expectCalls(1, 1, 1)
+	})
+}
+
+func TestExternalAccountPush_CoalescingWindow(t *testing.T) {
+	forBothBackends(t, func(t *testing.T, e *extEnv) {
+		e.subscribe("")
+		e.connect()
+		e.refuse()
+		e.poll()
+		e.expect(1)
+
+		// A new breakage inside the window is held, and a repair cancels it.
+		e.connect()
+		e.refuse()
+		e.poll()
+		e.expect(1)
+		e.connect()
+		e.tick()
+		e.expect(1)
+
+		e.refuse()
+		e.poll()
+		e.expect(2)
+		e.connect()
+		e.refuse()
+		e.poll()
+		e.expect(2)
+		e.tick()
+		e.expect(3)
+	})
+}
+
+type panickingDoer struct{}
+
+func (panickingDoer) Do(*http.Request) (*http.Response, error) { panic("process stops") }
+
+// TestExternalAccountPush_CursorDurableBeforeSend stops the dispatcher between
+// persisting the cursor and the POST.
+func TestExternalAccountPush_CursorDurableBeforeSend(t *testing.T) {
+	forBothBackends(t, func(t *testing.T, e *extEnv) {
+		e.subscribe("")
+		e.connect()
+		e.refuse()
+		e.disp.doer = panickingDoer{}
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("no POST attempted")
+				}
+			}()
+			e.poll()
+		}()
+		sent := len(e.fcm.Calls()) // FCM has its own HTTP client
+		e.restart()
+		e.tick()
+		e.expectCalls(0, 0, sent)
 	})
 }

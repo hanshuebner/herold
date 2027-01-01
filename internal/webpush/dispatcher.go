@@ -130,6 +130,10 @@ type Dispatcher struct {
 
 	cursor atomic.Uint64
 
+	// notices holds the external-account refusal notices that await
+	// delivery. Only tick touches it.
+	notices map[noticeKey]*pendingNotice
+
 	// retryMu guards the in-flight retry map. attemptState tracks the
 	// per-subscription attempt count + next-attempt instant so the
 	// dispatcher can honour exponential backoff without persistent
@@ -253,6 +257,7 @@ func New(opts Options) (*Dispatcher, error) {
 		rl: newRateLimiter(opts.Clock,
 			opts.RateLimitPerMinute, opts.RateLimitPerDay, opts.CooldownDuration),
 		dismiss:  NewDismissTracker(),
+		notices:  make(map[noticeKey]*pendingNotice),
 		attempt:  make(map[store.PushSubscriptionID]*subAttempt),
 		coalesce: make(map[store.PushSubscriptionID]map[string]*coalesceState),
 		kickCh:   make(chan struct{}, 1),
@@ -347,6 +352,7 @@ func (d *Dispatcher) Close(ctx context.Context) error {
 // kinds out to push subscriptions, and returns the number of changes
 // inspected so the Run loop can decide whether to drain or sleep.
 func (d *Dispatcher) tick(ctx context.Context) (int, error) {
+	d.flushNotices(ctx)
 	changes, err := d.store.FTS().ReadChangeFeedForFTS(ctx, d.cursor.Load(), DefaultBatchSize)
 	if err != nil {
 		return 0, fmt.Errorf("webpush: read change feed: %w", err)
@@ -356,31 +362,48 @@ func (d *Dispatcher) tick(ctx context.Context) (int, error) {
 	}
 	var maxSeq uint64
 	for _, c := range changes {
+		if c.Kind == store.EntityKindExternalAccount {
+			notices, err := d.prepareNotices(ctx, c)
+			if err != nil {
+				// The cursor stays before this row, so the next tick
+				// reads it again.
+				d.persistCursor(ctx, maxSeq)
+				return 0, err
+			}
+			// The cursor is durable past the row before the send, so a
+			// restart does not repeat a notice.
+			if err := d.store.Meta().SetFTSCursor(ctx, d.cursorKey, c.Seq); err != nil {
+				d.persistCursor(ctx, maxSeq)
+				return 0, fmt.Errorf("webpush: persist cursor: %w", err)
+			}
+			d.cursor.Store(c.Seq)
+			maxSeq = c.Seq
+			d.queueNotices(notices)
+			d.flushNotices(ctx)
+			continue
+		}
 		if c.Seq > maxSeq {
 			maxSeq = c.Seq
 		}
 		if !isPushable(c.Kind) {
 			continue
 		}
-		if c.Kind == store.EntityKindExternalAccount {
-			// A refusal notice is sent at most once: the cursor is
-			// durable past the row before the send, so a process that
-			// dies mid-batch does not repeat it.
-			if err := d.store.Meta().SetFTSCursor(ctx, d.cursorKey, c.Seq); err != nil {
-				return 0, fmt.Errorf("webpush: persist cursor: %w", err)
-			}
-			d.cursor.Store(c.Seq)
-		}
 		d.processChange(ctx, c)
 	}
-	if maxSeq > 0 {
-		d.cursor.Store(maxSeq)
-		if err := d.store.Meta().SetFTSCursor(ctx, d.cursorKey, maxSeq); err != nil {
-			d.logger.LogAttrs(ctx, slog.LevelWarn, "webpush: persist cursor",
-				slog.String("err", err.Error()))
-		}
-	}
+	d.persistCursor(ctx, maxSeq)
 	return len(changes), nil
+}
+
+// persistCursor advances the cursor to seq; zero leaves it.
+func (d *Dispatcher) persistCursor(ctx context.Context, seq uint64) {
+	if seq == 0 {
+		return
+	}
+	d.cursor.Store(seq)
+	if err := d.store.Meta().SetFTSCursor(ctx, d.cursorKey, seq); err != nil {
+		d.logger.LogAttrs(ctx, slog.LevelWarn, "webpush: persist cursor",
+			slog.String("err", err.Error()))
+	}
 }
 
 // isPushable reports whether the change-feed kind is one the 3.8b
@@ -414,15 +437,7 @@ func (d *Dispatcher) processChange(ctx context.Context, ch store.FTSChange) {
 	// Promote the StateChange into the typed shape BuildPayload
 	// consumes. (We feed FTSChange's id-set here; the two structs
 	// are byte-compatible on the relevant fields.)
-	ev := store.StateChange{
-		Seq:            store.ChangeSeq(ch.Seq),
-		PrincipalID:    ch.PrincipalID,
-		Kind:           ch.Kind,
-		EntityID:       ch.EntityID,
-		ParentEntityID: ch.ParentEntityID,
-		Op:             ch.Op,
-		ProducedAt:     ch.ProducedAt,
-	}
+	ev := stateChangeOf(ch)
 
 	// Mail-dismiss classification (re #481, REQ-PUSH-101) runs
 	// independently of whether the principal currently has any
@@ -687,7 +702,7 @@ func (d *Dispatcher) retryBackoffActive(id store.PushSubscriptionID) bool {
 func (d *Dispatcher) sendPayload(ctx context.Context, sub store.PushSubscription, payload buildPayloadResult, urgency string) {
 	if payload.CoalesceTag == "" {
 		// No tag => no coalescing window applies. Push immediately.
-		d.dispatchDeliver(ctx, sub, payload.JSON, payload.CoalesceTag, urgency)
+		d.dispatchDeliver(ctx, sub, payload.JSON, payload.CoalesceTag, urgency, false)
 		return
 	}
 	if d.tryCoalesce(ctx, sub, payload.JSON, payload.CoalesceTag, urgency) {
@@ -698,10 +713,12 @@ func (d *Dispatcher) sendPayload(ctx context.Context, sub store.PushSubscription
 	// Window elapsed (or first event for this tag): emit now and
 	// record lastSentAt so subsequent events within the window
 	// defer.
-	d.dispatchDeliver(ctx, sub, payload.JSON, payload.CoalesceTag, urgency)
+	d.dispatchDeliver(ctx, sub, payload.JSON, payload.CoalesceTag, urgency, false)
 }
 
-// dispatchDeliver routes to the transport-specific delivery path
+// dispatchDeliver routes to the transport-specific delivery path and
+// reports whether the attempt failed in a way a later one may overcome (a
+// network error or 5xx, and 429 when retry429 is set). It is the
 // (re #200, #236). Every subscription reaches here having already
 // passed the shared rule-evaluation, rate-limit, and coalescing gates
 // in sendOne / flushCoalesced — only the low-level "how do I actually
@@ -718,14 +735,15 @@ func (d *Dispatcher) dispatchDeliver(
 	sub store.PushSubscription,
 	payload []byte,
 	coalesceTag, urgency string,
-) {
+	retry429 bool,
+) (retryable bool) {
 	switch sub.Transport.Normalized() {
 	case store.PushTransportFCM:
-		d.deliverFCM(ctx, sub, payload, coalesceTag, urgency)
+		return d.deliverFCM(ctx, sub, payload, coalesceTag, urgency, retry429)
 	case store.PushTransportUnifiedPush:
-		d.deliver(ctx, sub, payload, coalesceTag, urgency, true)
+		return d.deliver(ctx, sub, payload, coalesceTag, urgency, true, retry429)
 	case store.PushTransportWebPush:
-		d.deliver(ctx, sub, payload, coalesceTag, urgency, false)
+		return d.deliver(ctx, sub, payload, coalesceTag, urgency, false, retry429)
 	default:
 		// An unrecognised transport value is a logged rejection, never
 		// a silent Web Push delivery (re #236) -- a row whose transport
@@ -737,6 +755,7 @@ func (d *Dispatcher) dispatchDeliver(
 			slog.Uint64("subscription", uint64(sub.ID)),
 			slog.String("transport", string(sub.Transport)))
 		observe.WebPushDeliveriesTotal.WithLabelValues("rejected", "unknown").Inc()
+		return false
 	}
 }
 
@@ -848,7 +867,7 @@ func (d *Dispatcher) flushCoalesced(
 	st.pendingTimer = nil
 	st.lastSentAt = d.clock.Now()
 	d.coalesceMu.Unlock()
-	d.dispatchDeliver(ctx, sub, payload, tag, urgency)
+	d.dispatchDeliver(ctx, sub, payload, tag, urgency, false)
 }
 
 // markCoalesceSent records a successful (or attempted) send for
@@ -1059,7 +1078,8 @@ func (d *Dispatcher) deliver(
 	coalesceTag string,
 	urgency string,
 	suppressAuth bool,
-) {
+	retry429 bool,
+) (retryable bool) {
 	transport := string(sub.Transport.Normalized())
 	// Same keys-optional split as SendVerificationPing: encrypt only
 	// when the client provided Web Push (RFC 8291) keys. Without keys
@@ -1074,7 +1094,7 @@ func (d *Dispatcher) deliver(
 				slog.Uint64("subscription", uint64(sub.ID)),
 				slog.String("err", err.Error()))
 			observe.WebPushDeliveriesTotal.WithLabelValues("rejected", transport).Inc()
-			return
+			return false
 		}
 	}
 	startedAt := d.clock.Now()
@@ -1085,7 +1105,7 @@ func (d *Dispatcher) deliver(
 			slog.String("err", err.Error()))
 		observe.WebPushDeliveriesTotal.WithLabelValues("rejected", transport).Inc()
 		d.scheduleRetry(sub, true)
-		return
+		return true
 	}
 	defer resp.Body.Close()
 	observe.WebPushDeliverySeconds.Observe(d.clock.Now().Sub(startedAt).Seconds())
@@ -1107,9 +1127,10 @@ func (d *Dispatcher) deliver(
 		d.clearRetry(sub.ID)
 		d.dropCoalesce(sub.ID)
 		d.rl.Forget(sub.ID)
-	case resp.StatusCode >= 500:
+	case resp.StatusCode >= 500 || (retry429 && resp.StatusCode == http.StatusTooManyRequests):
 		observe.WebPushDeliveriesTotal.WithLabelValues("retry", transport).Inc()
 		d.scheduleRetry(sub, true)
+		return true
 	case resp.StatusCode >= 400:
 		// 4xx other than 410/404: bounded retry, then destroy.
 		exhausted := d.scheduleRetry(sub, false)
@@ -1126,6 +1147,7 @@ func (d *Dispatcher) deliver(
 		// 1xx / 3xx: unexpected. Log and treat as non-success.
 		observe.WebPushDeliveriesTotal.WithLabelValues("rejected", transport).Inc()
 	}
+	return false
 }
 
 // deliverFCM sends payload to sub via the FCM HTTP v1 transport
@@ -1158,13 +1180,14 @@ func (d *Dispatcher) deliverFCM(
 	sub store.PushSubscription,
 	payload []byte,
 	coalesceTag, urgency string,
-) {
+	retry429 bool,
+) (retryable bool) {
 	if d.fcm == nil {
 		d.logger.LogAttrs(ctx, slog.LevelWarn,
 			"webpush: FCM transport not configured; dropping FCM subscription's push",
 			slog.Uint64("subscription", uint64(sub.ID)))
 		observe.WebPushDeliveriesTotal.WithLabelValues("fcm_not_configured", "fcm").Inc()
-		return
+		return false
 	}
 	startedAt := d.clock.Now()
 	status, body, err := d.fcm.Send(ctx, fcm.Message{
@@ -1178,7 +1201,7 @@ func (d *Dispatcher) deliverFCM(
 			slog.String("err", err.Error()))
 		observe.WebPushDeliveriesTotal.WithLabelValues("fcm_rejected", "fcm").Inc()
 		d.scheduleRetry(sub, true)
-		return
+		return true
 	}
 	observe.WebPushDeliverySeconds.Observe(d.clock.Now().Sub(startedAt).Seconds())
 
@@ -1194,9 +1217,10 @@ func (d *Dispatcher) deliverFCM(
 		d.clearRetry(sub.ID)
 		d.dropCoalesce(sub.ID)
 		d.rl.Forget(sub.ID)
-	case status >= 500:
+	case status >= 500 || (retry429 && status == http.StatusTooManyRequests):
 		observe.WebPushDeliveriesTotal.WithLabelValues("fcm_retry", "fcm").Inc()
 		d.scheduleRetry(sub, true)
+		return true
 	case status >= 400:
 		exhausted := d.scheduleRetry(sub, false)
 		if exhausted {
@@ -1215,6 +1239,7 @@ func (d *Dispatcher) deliverFCM(
 			slog.Int("status", status),
 			slog.String("body", string(body)))
 	}
+	return false
 }
 
 // post builds and sends one outbound HTTP request. Unless suppressAuth
@@ -1339,13 +1364,18 @@ func (d *Dispatcher) scheduleRetry(sub store.PushSubscription, is5xx bool) (exha
 	if at.count >= limit {
 		return true
 	}
-	// Backoff: 4^(count-1) seconds. count=1 -> 1s; count=2 -> 4s; etc.
-	delaySec := 1
-	for i := 1; i < at.count; i++ {
-		delaySec *= 4
-	}
-	at.nextAttempt = d.clock.Now().Add(time.Duration(delaySec) * time.Second)
+	at.nextAttempt = d.clock.Now().Add(backoffDelay(at.count))
 	return false
+}
+
+// backoffDelay is the wait after the count-th failed attempt: 4^(count-1)
+// seconds.
+func backoffDelay(count int) time.Duration {
+	delay := time.Second
+	for i := 1; i < count; i++ {
+		delay *= 4
+	}
+	return delay
 }
 
 // clearRetry forgets the in-memory retry state for sub. Called on
