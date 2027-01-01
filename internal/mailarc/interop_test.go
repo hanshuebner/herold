@@ -72,6 +72,16 @@ type arcHop struct{ aar, ams, as signedField }
 // darn= tag after b=, as Gmail's does.
 func sealByRFC(t *testing.T, key *rsa.PrivateKey, i int, cTag, canonBody string, fields []signedField, prior []arcHop) arcHop {
 	t.Helper()
+	cv := "none"
+	if i > 1 {
+		cv = "pass"
+	}
+	return sealByRFCWithCV(t, key, i, cv, cTag, canonBody, fields, prior)
+}
+
+// sealByRFCWithCV is sealByRFC with the seal's cv= value chosen by the test.
+func sealByRFCWithCV(t *testing.T, key *rsa.PrivateKey, i int, cv, cTag, canonBody string, fields []signedField, prior []arcHop) arcHop {
+	t.Helper()
 	inst := strconv.Itoa(i)
 	headerCanon, _, _ := strings.Cut(cTag, "/")
 
@@ -105,10 +115,6 @@ func sealByRFC(t *testing.T, key *rsa.PrivateKey, i int, cTag, canonBody string,
 	hop.aar = signedField{
 		"ARC-Authentication-Results: i=" + inst + "; mx.example.com;\r\n\tspf=pass",
 		"arc-authentication-results:i=" + inst + "; mx.example.com; spf=pass",
-	}
-	cv := "none"
-	if i > 1 {
-		cv = "pass"
 	}
 	var seal strings.Builder
 	for _, p := range prior {

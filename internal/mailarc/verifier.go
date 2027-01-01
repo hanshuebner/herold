@@ -100,67 +100,19 @@ func (v *Verifier) Verify(ctx context.Context, r io.Reader) (mailauth.ARCResult,
 		}, nil
 	}
 
-	// Verify instance indexes form a contiguous 1..N sequence; the spec
-	// forbids gaps and duplicates (RFC 8617 §5.1.1).
+	// RFC 8617 section 5.2: the sets are numbered 1..N without gaps and
+	// each holds exactly one AAR, AMS and AS. These checks and the cv=
+	// ones need no DNS lookups, so they run before any signature work.
 	sort.Slice(sets, func(i, j int) bool { return sets[i].instance < sets[j].instance })
-	for i, s := range sets {
-		want := i + 1
-		if s.instance != want {
-			_, _ = io.Copy(io.Discard, bodyReader)
-			return mailauth.ARCResult{
-				Status: mailauth.AuthFail,
-				Chain:  len(sets),
-				Reason: fmt.Sprintf("missing or duplicate instance %d", want),
-			}, nil
-		}
-		if !s.hasSeal || !s.hasMsgSig || !s.hasAAR {
-			_, _ = io.Copy(io.Discard, bodyReader)
-			return mailauth.ARCResult{
-				Status: mailauth.AuthFail,
-				Chain:  len(sets),
-				Reason: fmt.Sprintf("instance %d: incomplete set", s.instance),
-			}, nil
-		}
+	if reason := checkChainStructure(sets); reason != "" {
+		_, _ = io.Copy(io.Discard, bodyReader)
+		return mailauth.ARCResult{
+			Status: mailauth.AuthFail,
+			Chain:  len(sets),
+			Reason: reason,
+		}, nil
 	}
-
-	// RFC 8617 §5.1.1: the latest ARC-Seal carries the cv= tag that
-	// summarises the chain's cumulative status. cv=fail on any hop
-	// taints the whole chain. Structural cv= rules are enforced FIRST;
-	// only after a structural pass do we perform per-set cryptographic
-	// verification, so the (cheap) structural failures do not require
-	// any DNS lookups.
 	last := sets[len(sets)-1]
-	cv := strings.ToLower(last.cv)
-	switch cv {
-	case "pass":
-		// Continue to crypto-verify below.
-	case "none":
-		if last.instance != 1 {
-			_, _ = io.Copy(io.Discard, bodyReader)
-			return mailauth.ARCResult{
-				Status: mailauth.AuthFail,
-				Chain:  len(sets),
-				Reason: "cv=none at i>1",
-			}, nil
-		}
-		// Continue to crypto-verify below.
-	case "fail":
-		// RFC 8617 §5.1.1: cv=fail is permanent; no need to crypto-
-		// verify the chain — the seal's own author declared it broken.
-		_, _ = io.Copy(io.Discard, bodyReader)
-		return mailauth.ARCResult{
-			Status: mailauth.AuthFail,
-			Chain:  len(sets),
-			Reason: "cv=fail",
-		}, nil
-	default:
-		_, _ = io.Copy(io.Discard, bodyReader)
-		return mailauth.ARCResult{
-			Status: mailauth.AuthFail,
-			Chain:  len(sets),
-			Reason: fmt.Sprintf("unknown cv=%q", last.cv),
-		}, nil
-	}
 
 	// Hash the body by streaming it, in the canonicalisation the newest
 	// AMS declares; that is the only set whose body hash is checked.
@@ -194,6 +146,39 @@ func (v *Verifier) Verify(ctx context.Context, r io.Reader) (mailauth.ARCResult,
 
 	// All structural and cryptographic checks pass.
 	return mailauth.ARCResult{Status: mailauth.AuthPass, Chain: len(sets)}, nil
+}
+
+// checkChainStructure applies RFC 8617 section 5.2 to sets sorted by
+// instance: contiguous numbering from 1, one AAR, AMS and AS per set, and
+// cv=none on the first seal with cv=pass on every later one. It returns ""
+// for a well-formed chain, otherwise why the chain fails.
+func checkChainStructure(sets []arcSet) string {
+	for i, s := range sets {
+		if s.instance != i+1 {
+			return fmt.Sprintf("missing instance %d", i+1)
+		}
+		if s.duplicate != "" {
+			return fmt.Sprintf("instance %d: duplicate %s", s.instance, s.duplicate)
+		}
+		if !s.hasSeal || !s.hasMsgSig || !s.hasAAR {
+			return fmt.Sprintf("instance %d: incomplete set", s.instance)
+		}
+	}
+	for _, s := range sets {
+		want := "pass"
+		if s.instance == 1 {
+			want = "none"
+		}
+		cv := strings.ToLower(s.cv)
+		if cv == "fail" {
+			// The sealer of this set declared the chain broken.
+			return "cv=fail"
+		}
+		if cv != want {
+			return fmt.Sprintf("AS i=%d: cv=%q, want %s", s.instance, cv, want)
+		}
+	}
+	return ""
 }
 
 // readARCHeaderBlock reads from r until the RFC 5322 header/body separator
@@ -570,6 +555,10 @@ type arcSet struct {
 	hasMsgSig bool
 	hasAAR    bool
 
+	// duplicate names a header that appears more than once for this
+	// instance, or is empty.
+	duplicate string
+
 	sealLine   string
 	msgSigLine string
 	aarLine    string
@@ -597,6 +586,9 @@ func extractARCSets(raw []byte) ([]arcSet, error) {
 				return nil, fmt.Errorf("%s: %w", HeaderARCSeal, err)
 			}
 			s := getOrCreate(sets, i)
+			if s.hasSeal {
+				s.duplicate = HeaderARCSeal
+			}
 			s.hasSeal = true
 			s.cv = cv
 			s.sealLine = line
@@ -607,6 +599,9 @@ func extractARCSets(raw []byte) ([]arcSet, error) {
 				return nil, fmt.Errorf("%s: %w", HeaderARCMessageSignature, err)
 			}
 			s := getOrCreate(sets, i)
+			if s.hasMsgSig {
+				s.duplicate = HeaderARCMessageSignature
+			}
 			s.hasMsgSig = true
 			s.msgSigLine = line
 			s.msgSigParams = parseAllTags(value)
@@ -616,6 +611,9 @@ func extractARCSets(raw []byte) ([]arcSet, error) {
 				return nil, fmt.Errorf("%s: %w", HeaderARCAuthenticationResults, err)
 			}
 			s := getOrCreate(sets, i)
+			if s.hasAAR {
+				s.duplicate = HeaderARCAuthenticationResults
+			}
 			s.hasAAR = true
 			s.aarLine = line
 		}

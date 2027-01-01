@@ -254,10 +254,14 @@ func buildAMS(instance int, key store.DKIMKey, signer crypto.Signer, algoTag str
 // buildAS assembles the ARC-Seal. Per RFC 8617 §5.1.1 the seal covers,
 // in order, every prior set's AAR, AMS, AS (in instance order) followed
 // by the freshly built AAR and AMS for this instance, and finally the
-// AS skeleton (with its own b= empty). No body is covered.
+// AS skeleton (with its own b= empty). A cv=fail seal covers only this
+// instance's set (section 5.1.2). No body is covered.
 func buildAS(instance int, key store.DKIMKey, signer crypto.Signer, algoTag, cv string, header []byte, aar, ams string) (string, error) {
 	// Collect prior ARC headers in instance order.
-	priorLines := orderedPriorARCHeaders(header)
+	var priorLines []string
+	if cv != "fail" {
+		priorLines = orderedPriorARCHeaders(header)
+	}
 
 	hasher := sha256.New()
 	for _, line := range priorLines {
