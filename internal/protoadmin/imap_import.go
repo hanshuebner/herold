@@ -788,8 +788,9 @@ type imapImportMyStatusDTO struct {
 }
 
 // handleIMAPImportMyStatus handles GET /api/v1/me/imap-imports/status.
-// Returns the live status of the authenticated caller's own IMAP import
-// workers. Scoped so a principal can never read another principal's status.
+// Returns the live status of the IMAP import workers of the authenticated
+// caller and of the caller's sub-accounts (REQ-SUBACCT-04), and of no other
+// principal.
 // REQ-IMAP-IMP-65, re #138.
 func (s *Server) handleIMAPImportMyStatus(w http.ResponseWriter, r *http.Request) {
 	caller, ok := principalFrom(r.Context())
@@ -806,12 +807,20 @@ func (s *Server) handleIMAPImportMyStatus(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Filter the pool snapshot to only the caller's accounts.
-	callerPIDStr := fmt.Sprint(uint64(caller.ID))
+	// Filter the pool snapshot to the caller's and their sub-accounts' imports.
+	subs, err := s.store.Meta().ListSubPrincipals(r.Context(), caller.ID)
+	if err != nil {
+		s.writeStoreError(w, r, err)
+		return
+	}
+	own := map[string]bool{fmt.Sprint(uint64(caller.ID)): true}
+	for _, sp := range subs {
+		own[fmt.Sprint(uint64(sp.ID))] = true
+	}
 	snap := provider.Snapshot()
 	items := make([]imapImportMyStatusDTO, 0)
 	for _, s := range snap {
-		if s.PrincipalID != callerPIDStr {
+		if !own[s.PrincipalID] {
 			continue
 		}
 		item := imapImportMyStatusDTO{

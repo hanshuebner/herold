@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -560,5 +561,58 @@ func testSubAccountRefusals(t *testing.T, open externalStore) {
 	}
 	if res, buf := s.doRequest("GET", base, s.key, nil); res.StatusCode != http.StatusOK {
 		t.Fatalf("parent = %d: %s", res.StatusCode, buf)
+	}
+}
+
+// TestExternalAccounts_SubAccountImportStatus: the live worker status of a
+// sub-account's import reaches its parent and no other principal.
+func TestExternalAccounts_SubAccountImportStatus(t *testing.T) {
+	eachExternalBackend(t, testSubAccountImportStatus)
+}
+
+func testSubAccountImportStatus(t *testing.T, open externalStore) {
+	provider := &fakeStatusProvider{}
+	s := newSubAccountEnv(t, open, protoadmin.Options{IMAPImportStatus: provider})
+	s.sub = s.separate(s.pid, s.identityID)
+	otherKey, otherPID := s.newUser("other@example.test")
+	otherSub := s.separate(otherPID, s.newIdentity(otherPID, "other-side@example.test"))
+	row := func(account string, pid store.PrincipalID) protoadmin.IMAPImportWorkerStatus {
+		return protoadmin.IMAPImportWorkerStatus{
+			AccountID: account, PrincipalID: strconv.FormatUint(uint64(pid), 10),
+			AccountName: account, Phase: "idle", Connected: true,
+		}
+	}
+	provider.snap = []protoadmin.IMAPImportWorkerStatus{
+		row("own", s.pid), row("sub", s.sub), row("other", otherPID), row("other-sub", otherSub),
+	}
+	for _, tc := range []struct {
+		name, key string
+		want      []string
+	}{
+		{"parent", s.key, []string{"own", "sub"}},
+		{"another parent", otherKey, []string{"other", "other-sub"}},
+		{"admin", s.adminKey, []string{}},
+	} {
+		res, buf := s.doRequest("GET", "/api/v1/me/imap-imports/status", tc.key, nil)
+		var out struct {
+			Items []struct {
+				AccountID string `json:"account_id"`
+				Phase     string `json:"phase"`
+				Connected bool   `json:"connected"`
+			} `json:"items"`
+		}
+		if res.StatusCode != http.StatusOK || json.Unmarshal(buf, &out) != nil {
+			t.Fatalf("%s: status = %d: %s", tc.name, res.StatusCode, buf)
+		}
+		got := []string{}
+		for _, it := range out.Items {
+			if it.Phase != "idle" || !it.Connected {
+				t.Fatalf("%s: row = %+v", tc.name, it)
+			}
+			got = append(got, it.AccountID)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Fatalf("%s sees %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
