@@ -114,7 +114,10 @@ async function seed(page: Page, request: APIRequestContext) {
   await sendSmtp(SMTP_ADDR!, subjects.older);
   await page.waitForTimeout(1100);
   await sendSmtp(SMTP_ADDR!, subjects.newer);
-  await expect.poll(async () => (await emails(page, request)).length, { timeout: 20_000 }).toBe(2);
+  // The draft of an earlier test may still be saved after its clean-up.
+  await expect
+    .poll(async () => (await emails(page, request)).map((r) => r.subject), { timeout: 20_000 })
+    .toEqual(expect.arrayContaining([subjects.older, subjects.newer]));
   const rows = await emails(page, request);
   const thread = (subject: string) => rows.find((r) => r.subject === subject)!;
   await page.reload();
