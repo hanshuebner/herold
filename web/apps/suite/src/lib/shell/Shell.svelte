@@ -17,6 +17,7 @@
   import NewChatPicker from '../chat/NewChatPicker.svelte';
   import RecipientHoverCard from '../mail/RecipientHoverCard.svelte';
   import ConnectionTestDialog from '../dialog/ConnectionTestDialog.svelte';
+  import ExternalAccountNotice from '../external-accounts/ExternalAccountNotice.svelte';
 
   interface Props {
     /** When false, hide the overlay host (capability gate). */
@@ -42,6 +43,7 @@
     </aside>
 
     <main class="content">
+      <ExternalAccountNotice />
       <div class="content-body">
         {@render children?.()}
       </div>

@@ -1041,3 +1041,29 @@ describe('IdentitySubmissionSection changed elsewhere (re #611)', () => {
     expect(screen.getByLabelText('Host')).toHaveValue('');
   });
 });
+
+describe('IdentitySubmissionSection password focus (re #602)', () => {
+  it('focuses the password field when the notice asks for it', async () => {
+    const mod = (await import('../../lib/identities/identity-submission.svelte')) as unknown as {
+      _mockHandle: { data: Record<string, unknown> };
+    };
+    const before = mod._mockHandle.data;
+    mod._mockHandle.data = {
+      configured: true,
+      submit_auth_method: 'password',
+      submit_host: 'smtp.foreign.example',
+      submit_port: 587,
+      submit_security: 'starttls',
+      domain_authoritative: false,
+      available_oauth_providers: [],
+    };
+    const onfocused = vi.fn();
+    const identity = { id: 'id1', name: 'A', email: 'a@foreign.example' };
+    const { container } = render(IdentitySubmissionSection, {
+      props: { identity: identity as never, focusPassword: true, onfocused },
+    });
+    await vi.waitFor(() => expect(onfocused).toHaveBeenCalled());
+    expect(container.querySelector('input[type="password"]')).toHaveFocus();
+    mod._mockHandle.data = before;
+  });
+});

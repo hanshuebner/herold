@@ -247,6 +247,8 @@ export async function testSubmission(
 export async function startOAuth(
   identityId: string,
   provider: OAuthProvider,
+  /** `announce: false` leaves out the confirmation the settings view shows. */
+  { announce = true }: { announce?: boolean } = {},
 ): Promise<void> {
   const returnUrl = encodeURIComponent(window.location.href);
   const url = `/api/v1/identities/${identityId}/submission/oauth/start?provider=${encodeURIComponent(provider)}&return_url=${returnUrl}`;
@@ -259,7 +261,7 @@ export async function startOAuth(
   // cleared by the toast handler; any stale value from an aborted
   // flow is also harmless because the identityId check filters it.
   try {
-    sessionStorage.setItem(OAUTH_PENDING_KEY, JSON.stringify({ identityId, provider }));
+    if (announce) sessionStorage.setItem(OAUTH_PENDING_KEY, JSON.stringify({ identityId, provider }));
   } catch {
     // sessionStorage unavailable (e.g. private-browsing quota); skip.
   }

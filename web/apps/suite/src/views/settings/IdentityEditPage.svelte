@@ -28,6 +28,8 @@
    */
 
   import { onDestroy } from 'svelte';
+  import { router } from '../../lib/router/router.svelte';
+  import { REPAIR_PARAM } from '../../lib/external-accounts/repair';
   import { hasExternalSubmission, hasIMAPImport, hasSubAccounts } from '../../lib/auth/capabilities';
   import { submissionStore } from '../../lib/identities/identity-submission.svelte';
   import { canSeparate, separationOf } from '../../lib/identities/identity-separation';
@@ -95,6 +97,15 @@
   $effect(() => {
     if (importHandle) void importHandle.load();
   });
+
+  /**
+   * The credential the refused sign-in notice asks for (re #602): the
+   * section concerned scrolls to it and focuses it, then clears the request.
+   */
+  let repairing = $derived(router.getParam(REPAIR_PARAM));
+  function repairShown(): void {
+    router.replace(router.current.split('?')[0] ?? router.current);
+  }
 
   // ── Remove identity (REQ-SET-IDENT-12) ──────────────────────────────────
 
@@ -485,16 +496,22 @@
       <IdentitySubmissionSection
         {identity}
         onchange={onSubmissionChange}
+        focusPassword={repairing === 'smtp'}
+        onfocused={repairShown}
       />
     </div>
   {/if}
 
-  <!-- Receiving (IMAP import) section. Shown only for external-domain
-       identities (submission configured + ok) when the capability is
-       present and the identity is verified (REQ-SET-IMAPIMP-01,
-       REQ-SET-IDENT-13). -->
-  {#if showImport && verified && isExternalConfigured}
-    <IdentityImportSection {identity} />
+  <!-- Receiving (IMAP import) section. Shown for external-domain
+       identities (submission configured + ok) and for identities that have
+       an import, when the capability is present and the identity is verified
+       (REQ-SET-IMAPIMP-01, REQ-SET-IDENT-13). -->
+  {#if showImport && verified && (isExternalConfigured || importHandle?.account)}
+    <IdentityImportSection
+      {identity}
+      focusCredential={repairing === 'imap'}
+      onfocused={repairShown}
+    />
   {/if}
 
   <!-- Separate this identity into its own sub-account (issue #212,

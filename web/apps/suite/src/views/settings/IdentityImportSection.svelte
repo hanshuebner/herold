@@ -40,9 +40,15 @@
     identity: Identity;
     /** Called after a successful save or removal so the parent can refresh. */
     onchange?: () => void;
+    /** Open the edit form and focus the credential field (re #602). */
+    focusCredential?: boolean;
+    /** Called once the field has the focus. */
+    onfocused?: () => void;
   }
 
-  let { identity, onchange }: Props = $props();
+  let { identity, onchange, focusCredential = false, onfocused }: Props = $props();
+
+  let credentialInput = $state<HTMLInputElement | null>(null);
 
   // ── Store handle ──────────────────────────────────────────────────────────
 
@@ -181,6 +187,18 @@
     validationErrors = {};
   }
 
+  $effect(() => {
+    if (!focusCredential || !account) return;
+    if (!formOpen) {
+      untrack(openEditForm);
+      return;
+    }
+    if (!credentialInput) return;
+    credentialInput.scrollIntoView({ block: 'center' });
+    credentialInput.focus();
+    onfocused?.();
+  });
+
   // ── Excluded folders editor (re #305) ────────────────────────────────────
 
   function addExcludedFolder(): void {
@@ -248,6 +266,8 @@
         };
         if (credential.trim()) {
           patch.credential = credential.trim();
+          // An errored import has no worker; a new credential starts one.
+          if (account.state === 'errored') patch.state = 'enabled';
         }
         await handle.update(account.id, patch);
       } else {
@@ -650,30 +670,33 @@
       </div>
 
       <!-- Credential (write-only) -->
-      {#if authMethod !== 'xoauth2'}
-        <div class="field">
-          <label for="imap-cred-{identity.id}" class="field-label">
-            {t('settings.import.fieldCredential')}
-            {#if isEditing}
-              <span class="muted">{t('settings.import.credentialKeepExisting')}</span>
-            {/if}
-          </label>
-          <input
-            id="imap-cred-{identity.id}"
-            type="password"
-            class="input"
-            class:invalid={!!validationErrors['credential']}
-            autocomplete="new-password"
-            bind:value={credential}
-            disabled={saving}
-            placeholder={isEditing ? '••••••••' : ''}
-            data-testid="import-field-credential"
-          />
-          {#if validationErrors['credential']}
-            <span class="field-error" role="alert">{validationErrors['credential']}</span>
+      <div class="field">
+        <label for="imap-cred-{identity.id}" class="field-label">
+          {t(
+            authMethod === 'xoauth2'
+              ? 'settings.import.fieldRefreshToken'
+              : 'settings.import.fieldCredential',
+          )}
+          {#if isEditing}
+            <span class="muted">{t('settings.import.credentialKeepExisting')}</span>
           {/if}
-        </div>
-      {/if}
+        </label>
+        <input
+          id="imap-cred-{identity.id}"
+          type="password"
+          class="input"
+          class:invalid={!!validationErrors['credential']}
+          autocomplete="new-password"
+          bind:value={credential}
+          bind:this={credentialInput}
+          disabled={saving}
+          placeholder={isEditing ? '••••••••' : ''}
+          data-testid="import-field-credential"
+        />
+        {#if validationErrors['credential']}
+          <span class="field-error" role="alert">{validationErrors['credential']}</span>
+        {/if}
+      </div>
 
       <!-- Backfill horizon -->
       <div class="field">

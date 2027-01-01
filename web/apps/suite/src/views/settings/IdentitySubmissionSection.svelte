@@ -46,9 +46,21 @@
     identity: Identity;
     /** Called after a successful PUT or DELETE so the parent can refresh. */
     onchange?: () => void;
+    /** Bring the password field into view and focus it (re #602). */
+    focusPassword?: boolean;
+    /** Called once the field has the focus. */
+    onfocused?: () => void;
   }
 
-  let { identity, onchange }: Props = $props();
+  let { identity, onchange, focusPassword = false, onfocused }: Props = $props();
+
+  let passwordInput = $state<HTMLInputElement | null>(null);
+  $effect(() => {
+    if (!focusPassword || !passwordInput) return;
+    passwordInput.scrollIntoView({ block: 'center' });
+    passwordInput.focus();
+    onfocused?.();
+  });
 
   const handle = $derived(submissionStore.forIdentity(identity.id));
 
@@ -638,6 +650,7 @@
                 class="input"
                 autocomplete="new-password"
                 bind:value={password}
+                bind:this={passwordInput}
                 disabled={saving}
                 placeholder={keepsPassword ? '••••••••' : ''}
               />

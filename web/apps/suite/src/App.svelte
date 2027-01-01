@@ -52,6 +52,7 @@
   import ArchiveMailboxView from './views/ArchiveMailboxView.svelte';
   import SidebarChats from './lib/chat/SidebarChats.svelte';
   import { archive } from './lib/archive/archive-store.svelte';
+  import { externalAccounts } from './lib/external-accounts/external-accounts.svelte';
 
   // True when the user's session has the chat capability.
   let hasChatCap = $derived(
@@ -102,8 +103,8 @@
       // advertises the capability (the push type simply never fires when
       // it does not).
       const types = hasCap
-        ? ['Email', 'Mailbox', 'Thread', 'Conversation', 'Message', 'Membership', 'SeenAddress', 'InternalizeStatus', 'EmailBulkJob', 'Contact', 'Calendar', 'CalendarEvent']
-        : ['Email', 'Mailbox', 'Thread', 'SeenAddress', 'InternalizeStatus', 'EmailBulkJob', 'Contact', 'Calendar', 'CalendarEvent'];
+        ? ['Email', 'Mailbox', 'Thread', 'Conversation', 'Message', 'Membership', 'SeenAddress', 'InternalizeStatus', 'EmailBulkJob', 'Contact', 'Calendar', 'CalendarEvent', 'ExternalAccount']
+        : ['Email', 'Mailbox', 'Thread', 'SeenAddress', 'InternalizeStatus', 'EmailBulkJob', 'Contact', 'Calendar', 'CalendarEvent', 'ExternalAccount'];
       sync.start(types);
 
       untrack(() => {
@@ -179,6 +180,15 @@
       sync.stop();
       chatWs.disconnect();
     }
+  });
+
+  // Load the external accounts whose sign-in is refused (re #602), and again
+  // each time the EventSource connects.
+  $effect(() => {
+    if (auth.status !== 'ready') return;
+    void sync.connectionState;
+    if (sync.connectionState === 'reconnecting' || sync.connectionState === 'disconnected') return;
+    untrack(() => void externalAccounts.load());
   });
 
   // Apply theme reactively.

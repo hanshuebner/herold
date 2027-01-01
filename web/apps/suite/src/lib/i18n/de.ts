@@ -2461,4 +2461,13 @@ export const de = {
   'invite.nth.5': 'fünften',
   'invite.nth.-1': 'letzten',
   'invite.nth.-2': 'vorletzten',
+  'externalAccounts.title': 'Anmeldung abgelehnt',
+  'externalAccounts.calendar': '{provider} Kalender {account}: Termine werden nicht mehr importiert.',
+  'externalAccounts.smtp': '{account}: Der Versand über den externen Mailserver ist unterbrochen.',
+  'externalAccounts.imap': '{account}: Es werden keine Nachrichten mehr importiert.',
+  'externalAccounts.reconnect': 'Neu verbinden',
+  'externalAccounts.enterPassword': 'Neues Passwort eingeben',
+  'externalAccounts.enterToken': 'Neues Token eingeben',
+  'externalAccounts.repairFailed': 'Die Neuverbindung konnte nicht gestartet werden: {error}',
+  'settings.import.fieldRefreshToken': 'Refresh-Token',
 } as const;

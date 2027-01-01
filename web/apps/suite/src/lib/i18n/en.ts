@@ -2432,4 +2432,13 @@ export const en = {
   'invite.nth.5': 'fifth',
   'invite.nth.-1': 'last',
   'invite.nth.-2': 'second to last',
+  'externalAccounts.title': 'Sign-in refused',
+  'externalAccounts.calendar': '{provider} Calendar {account}: events are no longer imported.',
+  'externalAccounts.smtp': '{account}: sending through the external mail server has stopped.',
+  'externalAccounts.imap': '{account}: mail is no longer imported.',
+  'externalAccounts.reconnect': 'Reconnect',
+  'externalAccounts.enterPassword': 'Enter new password',
+  'externalAccounts.enterToken': 'Enter new token',
+  'externalAccounts.repairFailed': 'Could not start the reconnect: {error}',
+  'settings.import.fieldRefreshToken': 'Refresh token',
 } as const;

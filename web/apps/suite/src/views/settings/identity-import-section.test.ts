@@ -396,3 +396,47 @@ describe('IdentityImportSection', () => {
     expect(screen.queryByTestId('import-migrate-btn')).not.toBeInTheDocument();
   });
 });
+
+describe('IdentityImportSection credential (re #602)', () => {
+  const account = {
+    id: 'acc1',
+    identityId: 'id1',
+    accountName: 'test@external.example',
+    host: 'imap.external.example',
+    port: 993,
+    tlsMode: 'implicit',
+    username: 'test@external.example',
+    authMethod: 'xoauth2',
+    backfillHorizon: 'all',
+    state: 'enabled',
+    lastSuccessAt: null,
+    lastError: '',
+    hasCredential: true,
+    deletePropagates: false,
+  };
+
+  it('opens the form on the refresh token field when the notice asks for it', async () => {
+    mockHandleState.status = 'ready';
+    mockHandleState.account = account;
+    const onfocused = vi.fn();
+    renderSection({ focusCredential: true, onfocused });
+    await vi.waitFor(() => expect(onfocused).toHaveBeenCalled());
+    const field = screen.getByTestId('import-field-credential');
+    expect(field).toHaveFocus();
+    expect(screen.getByLabelText(/settings.import.fieldRefreshToken/)).toBe(field);
+  });
+
+  it('re-enables an errored import when a new credential is saved', async () => {
+    mockHandleState.status = 'ready';
+    mockHandleState.account = { ...account, state: 'errored' };
+    mockHandleState.update.mockClear();
+    renderSection({ focusCredential: true });
+    const field = await screen.findByTestId('import-field-credential');
+    await fireEvent.input(field, { target: { value: 'new-token' } });
+    await fireEvent.click(screen.getByTestId('import-save-btn'));
+    expect(mockHandleState.update).toHaveBeenCalledWith(
+      'acc1',
+      expect.objectContaining({ credential: 'new-token', state: 'enabled' }),
+    );
+  });
+});
