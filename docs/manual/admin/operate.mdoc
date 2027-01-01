@@ -573,6 +573,35 @@ configure-time error such as a missing required option — `enabled`
 is `false`, `plugin` names the configured plugin, and `reason`
 carries the supervisor's error.
 
+### Spam filter page
+
+The admin app's **Spam filter** page (also reached from the dashboard's
+spam filtering card) shows what the classifier did with received mail
+over the last 7 or 30 days:
+
+- figures for classified, refused, filed into Junk, delivered despite a
+  spam verdict and not classified messages, and a chart of messages per
+  day by outcome,
+- the most frequent sender domains and recipients of spam and the
+  distribution of spam scores,
+- the log, one line per message, filtered by outcome, verdict, sender
+  domain and recipient (an address or `@domain`).
+
+A message counts once: a mailing list post shows the list address, a
+redirected message the account that redirects it. Mail your users send,
+including mail between local accounts, is not listed. A message with a
+spam verdict that was delivered outside Junk reads "delivered despite
+spam verdict", with the reason where known: a never-spam filter rule, a
+mailing list or webhook recipient, or the recipient's own filter.
+
+The page says since when records exist. Records are kept for
+`[spam] log_retention_days` (see the configuration reference).
+
+Super-admins see subject lines, and each log read that returns them is
+recorded in the audit log as `admin.spam_log.read`. A domain
+administrator sees the messages to the managed domains, without subject
+lines.
+
 ### Choosing a classifier model
 
 `herold-spam-llm` ships with **no default model** (Wave 4.1): the
