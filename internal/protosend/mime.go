@@ -113,51 +113,87 @@ func buildStructuredMessage(req sendRequest, hostname string, now time.Time) (bu
 	return builtMessage{bytes: buf.Bytes(), messageID: msgID}, nil
 }
 
-// inspectRawMessage scans raw RFC 5322 bytes and returns an io.Reader
-// over the full message (with prepended Date / Message-ID / From if
-// those headers are missing) together with the Message-ID string. The
-// raw slice is referenced directly — no full copy is made; only the
-// small prepend header fragment (if any) is buffered.
-//
-// The current function only mints Message-ID and Date when missing;
-// From is left to the caller (REQ-SEND-02 spec).
-func inspectRawMessage(raw []byte, hostname, defaultFrom string, now time.Time) (io.Reader, string, error) {
-	msg, err := mail.ReadMessage(bytes.NewReader(raw))
+// inspectRawMessage returns an io.Reader over raw, a message with CRLF
+// line ends and a readable header, together with its Message-ID. The
+// header holds one Date and one Message-ID field afterwards: a missing
+// one is generated (REQ-SEND-02), and fields in the obsolete "Name :"
+// form are written as "Name:". domainFrom is the sender address whose
+// domain a generated Message-ID takes. The body is referenced in place.
+func inspectRawMessage(raw []byte, hostname, domainFrom string, now time.Time) (io.Reader, string, error) {
+	header, body := canonicalHeader(raw)
+	msg, err := mail.ReadMessage(bytes.NewReader(header))
 	if err != nil {
 		return nil, "", fmt.Errorf("parse raw message: %w", err)
 	}
-	existingMsgID := stripAngleBrackets(msg.Header.Get("Message-ID"))
-	existingDate := msg.Header.Get("Date")
-	existingFrom := msg.Header.Get("From")
+	msgID := stripAngleBrackets(msg.Header.Get("Message-ID"))
 
 	var prepend bytes.Buffer
-	if existingMsgID == "" {
+	if msgID == "" {
 		domain := hostname
-		if at := strings.LastIndexByte(defaultFrom, '@'); at >= 0 {
-			domain = defaultFrom[at+1:]
+		if at := strings.LastIndexByte(domainFrom, '@'); at >= 0 {
+			domain = domainFrom[at+1:]
 		}
-		mid, err := newMessageID(domain)
+		msgID, err = newMessageID(domain)
 		if err != nil {
 			return nil, "", err
 		}
-		fmt.Fprintf(&prepend, "Message-ID: <%s>\r\n", mid)
-		existingMsgID = mid
+		fmt.Fprintf(&prepend, "Message-ID: <%s>\r\n", msgID)
 	}
-	if existingDate == "" {
+	if msg.Header.Get("Date") == "" {
 		fmt.Fprintf(&prepend, "Date: %s\r\n", now.UTC().Format(time.RFC1123Z))
 	}
-	if existingFrom == "" && defaultFrom != "" {
-		fmt.Fprintf(&prepend, "From: %s\r\n", defaultFrom)
+	return io.MultiReader(bytes.NewReader(prepend.Bytes()), bytes.NewReader(header), bytes.NewReader(body)), msgID, nil
+}
+
+// canonicalHeader splits raw ahead of the empty line that ends its header
+// and returns the header with white space before a field's colon removed
+// and with valueless Date and Message-ID fields dropped. body is the rest
+// of raw, uncopied.
+func canonicalHeader(raw []byte) (header, body []byte) {
+	end := 0
+	for end < len(raw) {
+		n := bytes.IndexByte(raw[end:], '\n') + 1
+		if n == 0 {
+			n = len(raw) - end
+		}
+		if len(bytes.TrimRight(raw[end:end+n], "\r\n")) == 0 {
+			break
+		}
+		end += n
 	}
-	rawReader := bytes.NewReader(raw)
-	if prepend.Len() == 0 {
-		// No headers to prepend: hand back the raw bytes without any
-		// extra allocation.
-		return rawReader, existingMsgID, nil
+	var out bytes.Buffer
+	for rest := raw[:end]; len(rest) > 0; {
+		// A field is its first line and the folded lines after it.
+		n := 0
+		for {
+			i := bytes.IndexByte(rest[n:], '\n')
+			if i < 0 {
+				n = len(rest)
+				break
+			}
+			n += i + 1
+			if n >= len(rest) || (rest[n] != ' ' && rest[n] != '\t') {
+				break
+			}
+		}
+		field := rest[:n]
+		rest = rest[n:]
+		name, value, ok := bytes.Cut(field, []byte{':'})
+		if !ok {
+			out.Write(field)
+			continue
+		}
+		name = bytes.TrimRight(name, " \t")
+		v := strings.TrimSpace(string(value))
+		if (bytes.EqualFold(name, []byte("Date")) && v == "") ||
+			(bytes.EqualFold(name, []byte("Message-ID")) && stripAngleBrackets(v) == "") {
+			continue
+		}
+		out.Write(name)
+		out.WriteByte(':')
+		out.Write(value)
 	}
-	// Stream prepended headers + raw bytes via io.MultiReader so no
-	// second full-message copy is needed (REQ-STORE-17 Phase-1).
-	return io.MultiReader(bytes.NewReader(prepend.Bytes()), rawReader), existingMsgID, nil
+	return out.Bytes(), raw[end:]
 }
 
 func writeHeaders(buf *bytes.Buffer, h map[string]string) {

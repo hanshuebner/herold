@@ -110,6 +110,12 @@ func newSendHarness(t *testing.T) *sendHarness {
 		t.Fatalf("storesqlite.OpenWithRand: %v", err)
 	}
 	t.Cleanup(func() { _ = fs.Close() })
+	return newSendHarnessOn(t, fs, clk)
+}
+
+// newSendHarnessOn is newSendHarness over an opened, empty store.
+func newSendHarnessOn(t *testing.T, fs store.Store, clk *clock.FakeClock) *sendHarness {
+	t.Helper()
 	h, _ := testharness.Start(t, testharness.Options{
 		Store: fs,
 		Clock: clk,
