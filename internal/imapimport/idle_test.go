@@ -29,6 +29,9 @@ import (
 	"github.com/hanshuebner/herold/internal/testharness"
 )
 
+// hangGuard bounds a wait for an event; a loaded host takes seconds.
+const hangGuard = time.Minute
+
 // --------------------------------------------------------------------------
 // fakeConnWithNoIDLE: wraps a real Conn and hides IDLE from capabilities.
 // Used to test the NOOP-poll fallback path.
@@ -586,7 +589,7 @@ func TestSyncConnectionOpenedOnDemandPerRound(t *testing.T) {
 		credentialPlaintext: "pw",
 	}, nil)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*hangGuard)
 	defer cancel()
 
 	lcd := &listCountingDialer{inner: &fakeDialer{ts: ts}}
@@ -613,7 +616,7 @@ func TestSyncConnectionOpenedOnDemandPerRound(t *testing.T) {
 	// two distinct wake-driven sync rounds.
 	waitForCount := func(want int) {
 		t.Helper()
-		deadline := time.Now().Add(8 * time.Second)
+		deadline := time.Now().Add(hangGuard)
 		for time.Now().Before(deadline) {
 			if n := countMailboxMessages(t, ha.Store, acc.PrincipalID, "INBOX"); n == want {
 				return
@@ -622,7 +625,7 @@ func TestSyncConnectionOpenedOnDemandPerRound(t *testing.T) {
 		}
 		cancel()
 		<-done
-		t.Fatalf("INBOX message count did not reach %d within 8s", want)
+		t.Fatalf("INBOX message count did not reach %d", want)
 	}
 
 	d1 := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)

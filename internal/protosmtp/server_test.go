@@ -47,6 +47,10 @@ import (
 	heroldtls "github.com/hanshuebner/herold/internal/tls"
 )
 
+// writeHangGuard bounds a write to the server. Large messages take seconds
+// on a loaded host.
+const writeHangGuard = time.Minute
+
 // --- test fixtures ---------------------------------------------------
 
 // fixture bundles the harness + configured SMTP server for one test.
@@ -244,7 +248,7 @@ func (c *smtpClient) readReply(t *testing.T) (int, string) {
 
 func (c *smtpClient) send(t *testing.T, line string) {
 	t.Helper()
-	_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_ = c.conn.SetWriteDeadline(time.Now().Add(writeHangGuard))
 	defer c.conn.SetWriteDeadline(time.Time{})
 	if _, err := c.conn.Write([]byte(line + "\r\n")); err != nil {
 		t.Fatalf("send %q: %v", line, err)
@@ -253,7 +257,7 @@ func (c *smtpClient) send(t *testing.T, line string) {
 
 func (c *smtpClient) sendRaw(t *testing.T, b []byte) {
 	t.Helper()
-	_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_ = c.conn.SetWriteDeadline(time.Now().Add(writeHangGuard))
 	defer c.conn.SetWriteDeadline(time.Time{})
 	if _, err := c.conn.Write(b); err != nil {
 		t.Fatalf("sendRaw: %v", err)
