@@ -7,11 +7,15 @@ export const OUTCOMES = [
   'refused',
   'junk',
   'delivered',
+  'delivered_spam',
   'forwarded',
   'discarded',
   'not_classified',
 ] as const;
 export type Outcome = (typeof OUTCOMES)[number];
+
+/** Why a message with a spam verdict was delivered (REQ-FILT-151). */
+export const DELIVERY_CAUSES = ['mailing_list', 'webhook', 'filter'] as const;
 
 export const VERDICTS = ['spam', 'suspect', 'ham', 'unclassified'] as const;
 export type Verdict = (typeof VERDICTS)[number];

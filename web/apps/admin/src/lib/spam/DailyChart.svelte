@@ -17,6 +17,7 @@
   // Stacking order, baseline upwards.
   const STACK: Outcome[] = [
     'delivered',
+    'delivered_spam',
     'forwarded',
     'discarded',
     'junk',
@@ -24,10 +25,9 @@
     'not_classified',
   ];
 
-  // Forwarded and discarded are series only when they occur.
-  const series = $derived(
-    STACK.filter((o) => (o !== 'forwarded' && o !== 'discarded') || totals[o] > 0),
-  );
+  // These are series only when they occur.
+  const OPTIONAL: Outcome[] = ['delivered_spam', 'forwarded', 'discarded'];
+  const series = $derived(STACK.filter((o) => !OPTIONAL.includes(o) || totals[o] > 0));
   const topDown = $derived([...series].reverse());
   const newestFirst = $derived([...days].reverse());
   const max = $derived(niceMax(Math.max(0, ...days.map((d) => d.classified))));

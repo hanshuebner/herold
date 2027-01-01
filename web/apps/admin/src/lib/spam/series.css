@@ -1,11 +1,11 @@
 /*
- * Outcome colours of the spam filter page (re #626). The five hues pass the
- * categorical palette checks against the admin surfaces in both modes;
- * "not classified" is a neutral grey. Legend, table view and 2px gaps carry
- * identity alongside the colour.
+ * Outcome colours of the spam filter page (re #626); "not classified" is a
+ * neutral grey. Legend, table view and 2px gaps carry identity alongside
+ * the colour.
  */
 .spam-viz {
   --spam-delivered: #338ced;
+  --spam-delivered_spam: #d65a9f;
   --spam-forwarded: #00a888;
   --spam-discarded: #9887ef;
   --spam-junk: #d28e05;
@@ -15,6 +15,7 @@
 
 :root[data-theme='light'] .spam-viz {
   --spam-delivered: #257de0;
+  --spam-delivered_spam: #c2347f;
   --spam-forwarded: #00b894;
   --spam-discarded: #6a4ce2;
   --spam-junk: #f2a600;
@@ -24,6 +25,7 @@
 @media (prefers-color-scheme: light) {
   :root[data-theme='system'] .spam-viz {
     --spam-delivered: #257de0;
+    --spam-delivered_spam: #c2347f;
     --spam-forwarded: #00b894;
     --spam-discarded: #6a4ce2;
     --spam-junk: #f2a600;

@@ -146,6 +146,18 @@ describe('Dashboard recent-activity (audit) card (re #215)', () => {
     expect(dashboard.auditEntries.at(0)?.action).toBe('auth.step_up');
   });
 
+  it('asks for recent activity without the spam log reads (re #626)', async () => {
+    const { dashboard } = await loadDashboard();
+    const fetchMock = makeFetch({ audit: { items: [], next: null } });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await dashboard.load();
+
+    const url = fetchMock.mock.calls.map((c) => String(c[0])).find((u) => u.includes('/audit'))!;
+    const excluded = new URL(url, 'http://x').searchParams.getAll('exclude_action');
+    expect(excluded).toEqual(['admin.spam_log.read', 'admin.spam_stats.read']);
+  });
+
   it('reports zero entries, not an undefined-length envelope, when items is empty', async () => {
     const { dashboard } = await loadDashboard();
     vi.stubGlobal('fetch', makeFetch({ audit: { items: [], next: null } }));

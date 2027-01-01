@@ -73,6 +73,11 @@ export interface Domain {
 
 export type DashboardStatus = 'idle' | 'loading' | 'ready' | 'error';
 
+// Reads of the spam log are audited for the audit page; recent activity
+// leaves them out (REQ-ADM-332).
+const RECENT_ACTIVITY_URL =
+  '/api/v1/audit?limit=10&exclude_action=admin.spam_log.read&exclude_action=admin.spam_stats.read';
+
 class DashboardState {
   status = $state<DashboardStatus>('idle');
 
@@ -113,7 +118,7 @@ class DashboardState {
       spamStatusResult,
     ] = await Promise.allSettled([
       apiGet<{ counts: QueueStats } | QueueStats>('/api/v1/queue/stats'),
-      apiGet<{ items: AuditEntry[]; next: string | null } | AuditEntry[]>('/api/v1/audit?limit=10'),
+      apiGet<{ items: AuditEntry[]; next: string | null } | AuditEntry[]>(RECENT_ACTIVITY_URL),
       apiGet<{ items: Domain[]; next: string | null } | Domain[]>('/api/v1/domains'),
       apiGet<ClientlogStats>('/api/v1/admin/clientlog/stats'),
       apiGet<ServerStatusResponse>('/api/v1/server/status'),

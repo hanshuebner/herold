@@ -9,6 +9,7 @@
   import { t, localeTag } from '../lib/i18n/i18n.svelte';
   import { spam, type SpamLogItem } from '../lib/spam/spam.svelte';
   import {
+    DELIVERY_CAUSES,
     OUTCOMES,
     VERDICTS,
     hasFilters,
@@ -29,7 +30,6 @@
   const stats = $derived(spam.stats && spam.stats.days === days ? spam.stats : null);
   const bins = $derived(scoreBins(stats?.score_distribution ?? []));
   const binMax = $derived(Math.max(1, ...bins.map((b) => b.count)));
-  const firstRecordDay = $derived(stats?.per_day.find((d) => d.classified > 0)?.date ?? null);
 
   // The filter form, refilled whenever the address changes.
   let draft = $state<SpamQuery>(parseQuery(new URLSearchParams()));
@@ -126,6 +126,11 @@
     }).format(new Date(at));
   }
 
+  function causeText(item: SpamLogItem): string {
+    const cause = DELIVERY_CAUSES.find((c) => c === item.delivery_cause);
+    return cause ? t(`spam.cause.${cause}`) : '';
+  }
+
   function hidesSubject(item: SpamLogItem): boolean {
     return item.subject === '' && !superAdminState.isSuperAdmin;
   }
@@ -152,10 +157,13 @@
 
   {#if stats}
     <p class="note" data-testid="records-note">
-      {#if firstRecordDay === null}
+      {#if stats.recording_since === null}
         {t('spam.records.none')}
-      {:else if firstRecordDay !== stats.per_day[0]?.date}
-        {t('spam.records.first', { date: formatDay(firstRecordDay) })}
+      {:else}
+        {t('spam.records.since', { date: formatDay(stats.recording_since.slice(0, 10)) })}
+        {#if stats.totals.classified === 0}
+          {t('spam.records.noneInPeriod')}
+        {/if}
       {/if}
       {t('spam.records.retention', { days: stats.retention_days })}
     </p>
@@ -174,6 +182,10 @@
       <li class="figure" style:--edge="var(--spam-junk, #d28e05)">
         <span class="value">{stats.totals.junk}</span>
         <span class="label">{t('spam.figure.junk')}</span>
+      </li>
+      <li class="figure" style:--edge="var(--spam-delivered_spam, #d65a9f)">
+        <span class="value">{stats.totals.delivered_spam}</span>
+        <span class="label">{t('spam.outcome.delivered_spam')}</span>
       </li>
       <li class="figure" style:--edge="var(--spam-not_classified, #8d8d8d)">
         <span class="value">{stats.totals.not_classified}</span>
@@ -371,6 +383,9 @@
                 <td data-label={t('spam.log.col.reason')} class="reason">
                   <span>
                     {item.reason}
+                    {#if causeText(item)}
+                      <em>{causeText(item)}</em>
+                    {/if}
                     {#if item.delivery_override}
                       <em>{t('spam.log.override', { rule: item.delivery_override })}</em>
                     {/if}

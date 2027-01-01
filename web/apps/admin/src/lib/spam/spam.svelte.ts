@@ -15,6 +15,7 @@ export interface Counts {
   refused: number;
   junk: number;
   delivered: number;
+  delivered_spam: number;
   forwarded: number;
   discarded: number;
   not_classified: number;
@@ -28,6 +29,8 @@ export interface SpamStats {
   days: number;
   timezone: string;
   since: string;
+  /** Time of the oldest record, in the requested time zone. */
+  recording_since: string | null;
   retention_days: number;
   totals: Counts;
   refused_share: number;
@@ -46,6 +49,7 @@ export interface SpamLogItem {
   outcome: Outcome;
   reason: string;
   delivery_override?: string;
+  delivery_cause?: string;
   sender: string;
   sender_domain: string;
   recipients: string[];

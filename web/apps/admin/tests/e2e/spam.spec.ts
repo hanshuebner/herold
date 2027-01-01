@@ -14,6 +14,7 @@ const NONE = {
   refused: 0,
   junk: 0,
   delivered: 0,
+  delivered_spam: 0,
   forwarded: 0,
   discarded: 0,
   not_classified: 0,
@@ -30,7 +31,16 @@ function stats(days: number, withData: boolean) {
     // The records start on the fourth day from the end.
     const on = withData && i >= days - 4;
     return on
-      ? { date, ...NONE, classified: 10, refused: 6, junk: 2, delivered: 1, not_classified: 1 }
+      ? {
+          date,
+          ...NONE,
+          classified: 11,
+          refused: 6,
+          junk: 2,
+          delivered: 1,
+          delivered_spam: 1,
+          not_classified: 1,
+        }
       : { date, ...NONE };
   });
   return {
@@ -38,8 +48,17 @@ function stats(days: number, withData: boolean) {
     timezone: 'UTC',
     since: perDay[0]!.date + 'T00:00:00Z',
     retention_days: 90,
+    recording_since: withData ? '2027-01-28T09:00:00Z' : null,
     totals: withData
-      ? { ...NONE, classified: 40, refused: 24, junk: 8, delivered: 4, not_classified: 4 }
+      ? {
+          ...NONE,
+          classified: 44,
+          refused: 24,
+          junk: 8,
+          delivered: 4,
+          delivered_spam: 4,
+          not_classified: 4,
+        }
       : NONE,
     refused_share: withData ? 0.6 : 0,
     per_day: perDay,
@@ -55,7 +74,7 @@ function stats(days: number, withData: boolean) {
   };
 }
 
-function item(id: string, subject: string, outcome = 'refused') {
+function item(id: string, subject: string, outcome = 'refused', cause?: string) {
   return {
     id,
     at: '2027-01-31T10:00:00Z',
@@ -63,6 +82,7 @@ function item(id: string, subject: string, outcome = 'refused') {
     verdict: 'spam',
     score: 0.92,
     outcome,
+    delivery_cause: cause,
     reason: 'unsolicited advertising',
     sender: 'offer@spam.example',
     sender_domain: 'spam.example',
@@ -93,7 +113,13 @@ async function mock(page: Page, withData: boolean): Promise<URL[]> {
     return route.fulfill({
       json: filtered
         ? { items: [item('1', 'First offer')], next: null }
-        : { items: [item('1', 'First offer'), item('2', 'Hello', 'delivered')], next: '5-2' },
+        : {
+            items: [
+              item('1', 'First offer'),
+              item('2', 'Hello', 'delivered_spam', 'mailing_list'),
+            ],
+            next: '5-2',
+          },
     });
   });
   return logRequests;
@@ -111,11 +137,17 @@ test.describe('spam filter page', () => {
 
     await expect(page.getByRole('heading', { name: 'Spam filter' })).toBeVisible();
     await expect(page.getByText('refused (60%)')).toBeVisible();
-    await expect(page.getByTestId('records-note')).toContainText(
-      'First records in this period: 28/01/2027.',
+    await expect(page.getByTestId('records-note')).toContainText('Records since 28/01/2027.');
+    await expect(page.locator('.figures')).toContainText('delivered despite spam verdict');
+    await expect(page.locator('.legend')).toContainText('delivered despite spam verdict');
+    await expect(page.getByRole('row', { name: /Hello/ })).toContainText(
+      'delivered despite spam verdict',
+    );
+    await expect(page.getByRole('row', { name: /Hello/ })).toContainText(
+      'recipient is a mailing list',
     );
     await expect(
-      page.getByRole('button', { name: /31\/01\/2027: 10 messages\. not spam: 1, marked as spam: 2/ }),
+      page.getByRole('button', { name: /31\/01\/2027: 11 messages\. not spam: 1, delivered despite spam verdict: 1, marked as spam: 2/ }),
     ).toBeVisible();
     // Forwarded and discarded never occurred.
     await expect(page.locator('.legend')).not.toContainText('forwarded');
@@ -168,7 +200,7 @@ test.describe('spam filter page', () => {
     await mock(page, false);
     await page.goto('/admin/#/spam');
     await expect(page.getByTestId('records-note')).toContainText(
-      'There are no records in this period yet.',
+      'There are no records yet.',
     );
     await expect(page.getByTestId('records-note')).toContainText('Records are kept for 90 days.');
     await expect(page.getByText('No records in this period.')).toBeVisible();
