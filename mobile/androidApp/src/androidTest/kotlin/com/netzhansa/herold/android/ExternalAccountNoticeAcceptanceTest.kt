@@ -28,6 +28,8 @@ import androidx.test.espresso.intent.matcher.IntentMatchers.isInternal
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.netzhansa.herold.android.links.ExternalBrowser
+import com.netzhansa.herold.shared.externalaccount.ExternalAccountKind
+import com.netzhansa.herold.shared.externalaccount.RefusedExternalAccount
 import kotlinx.coroutines.runBlocking
 import org.hamcrest.CoreMatchers.allOf
 import org.hamcrest.CoreMatchers.not
@@ -114,12 +116,47 @@ class ExternalAccountNoticeAcceptanceTest {
         assertEquals("one button per account", refusedIds().size, buttons)
         compose.captureScreen("603-several-inbox")
 
-        compose.onNodeWithTag("inbox-drawer-open").performClick()
-        compose.awaitTag("drawer-settings")
-        compose.onNodeWithTag("drawer-settings").performClick()
-        compose.awaitTag("settings-screen")
-        compose.onNodeWithTag("external-account-notice").assertIsDisplayed()
-        compose.captureScreen("603-several-settings")
+        openFromDrawer("drawer-settings", "settings-screen")
+        assertNoticeStands("603-several-settings")
+        openFromDrawer("drawer-outbox", "outbox-screen")
+        assertNoticeStands("603-several-outbox")
+        openFromDrawer("drawer-filters", "filters-list")
+        assertNoticeStands("603-several-filters")
+        compose.onNodeWithTag("inbox-search").performClick()
+        compose.awaitTag("search-field")
+        assertNoticeStands("603-several-search")
+        compose.openThreadBelowTheEdge("inbox-list")
+        compose.awaitTag("thread-messages")
+        assertNoticeStands("603-several-thread")
+    }
+
+    /** At a large font the lines exceed their part of the screen; the button leads to the last one. */
+    @Test
+    fun t15_theAccountsBelowTheEdgeAreAnnouncedAndReachable() {
+        val accounts = (1..4).map {
+            RefusedExternalAccount(ExternalAccountKind.SMTP, "$it", "team-$it@foreign.example")
+        }
+        val last = accounts.last()
+        try {
+            // The font change restarts the activity, whose first pass reads the server's list.
+            shellOut("settings put system font_scale 1.5")
+            SystemClock.sleep(AWAY_MS)
+            compose.awaitTag("external-account-notice")
+            runBlocking { app.container.store.replaceRefusedExternalAccounts(accounts) }
+            compose.awaitTag("external-account-text-smtp-${last.id}")
+            compose.awaitTag("external-account-more")
+            compose.captureScreen("603-font150-more")
+            compose.waitUntil(TIMEOUT_MS) {
+                val more = compose.onAllNodesWithTag("external-account-more")
+                if (more.fetchSemanticsNodes().isNotEmpty()) more.onFirst().performClick()
+                compose.waitForIdle()
+                more.fetchSemanticsNodes().isEmpty()
+            }
+            compose.onNodeWithTag("external-account-repair-smtp-${last.id}").assertIsDisplayed()
+            compose.captureScreen("603-font150-last")
+        } finally {
+            shellOut("settings put system font_scale 1.0")
+        }
     }
 
     /** An account with a password: refusal and repair while the app is open. */
@@ -190,11 +227,43 @@ class ExternalAccountNoticeAcceptanceTest {
             val target = opened.resolveActivity(context.packageManager)?.packageName
             assertNotEquals(context.packageName, target)
             assertTrue("a browser takes the page", target != null)
+
+            // The intent of a device whose browser has no Custom Tabs.
+            val plain = ExternalBrowser.suiteIntent(context, url, customTabs = null)
+            assertEquals(Intent.ACTION_VIEW, plain.action)
+            assertEquals(url, plain.dataString)
+            val browser = plain.resolveActivity(context.packageManager)
+            assertEquals(target, browser?.packageName)
+            Intents.release()
+            context.startActivity(plain)
+            SystemClock.sleep(AWAY_MS)
+            captureDeviceScreen("603-browser-without-custom-tabs")
+            assertTrue("the browser is on top", shellOut("dumpsys activity activities").lineSequence()
+                .any { "topResumedActivity" in it && target!! in it })
         } finally {
+            runCatching { Intents.release() }
+            Intents.init()
             shellOut(
                 "pm set-app-links-user-selection --user cur --package ${context.packageName} false mail.netzhansa.com",
             )
         }
+    }
+
+    /** Opens a screen from the message list's drawer. */
+    private fun openFromDrawer(item: String, screen: String) {
+        compose.onNodeWithTag("inbox-drawer-open").performClick()
+        compose.awaitTag(item)
+        compose.onNodeWithTag(item).performClick()
+        compose.awaitTag(screen)
+    }
+
+    /** The notice is on the screen shown; then back to the message list. */
+    private fun assertNoticeStands(shot: String) {
+        compose.waitForIdle()
+        compose.onNodeWithTag("external-account-repair-smtp-$BROKEN").assertIsDisplayed()
+        compose.captureScreen(shot)
+        Gestures.pressBack(compose)
+        compose.awaitTag("inbox-list")
     }
 
     private fun refuseWorkingIdentity() {

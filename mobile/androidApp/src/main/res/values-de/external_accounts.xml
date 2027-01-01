@@ -10,5 +10,6 @@
     <string name="external_account_imap">%1$s: Es werden keine Nachrichten mehr importiert.</string>
     <string name="external_account_repair">Reparieren</string>
     <string name="external_account_repair_label">Anmeldung von %1$s im Browser reparieren</string>
+    <string name="external_account_more">Weitere Konten</string>
     <string name="external_account_no_browser">Es ist kein Browser installiert, der die Einstellungen öffnen kann.</string>
 </resources>

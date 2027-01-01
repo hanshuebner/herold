@@ -48,20 +48,36 @@ object ExternalBrowser {
     /**
      * Shows a page of herold's own web client. Its origin is one the app
      * claims as an App Link, so the intent names a browser; a device
-     * without Custom Tabs gets its default browser by category. False
-     * when the device has no browser.
+     * without Custom Tabs gets its default browser. False when the
+     * device has no browser.
      */
-    fun openSuite(context: Context, url: String): Boolean {
-        val intent = when (val browser = CustomTabsClient.getPackageName(context, null)) {
-            null -> Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER)
-            else -> CustomTabsIntent.Builder().setShowTitle(true).build().intent.setPackage(browser)
+    fun openSuite(context: Context, url: String): Boolean = try {
+        context.startActivity(suiteIntent(context, url))
+        true
+    } catch (missing: ActivityNotFoundException) {
+        false
+    }
+
+    /**
+     * The intent [openSuite] starts, for a surface that fires it later.
+     * [customTabs] is the package that shows Custom Tabs. Where there is
+     * none the selector picks who views the page: an `http` address
+     * without a host matches browsers and no app's own links.
+     */
+    fun suiteIntent(
+        context: Context,
+        url: String,
+        customTabs: String? = CustomTabsClient.getPackageName(context, null),
+    ): Intent {
+        val intent = if (customTabs != null) {
+            CustomTabsIntent.Builder().setShowTitle(true).build().intent.setPackage(customTabs)
+        } else {
+            Intent(Intent.ACTION_VIEW).apply {
+                selector = Intent(Intent.ACTION_VIEW, Uri.fromParts("http", "", null))
+                    .addCategory(Intent.CATEGORY_BROWSABLE)
+            }
         }
-        return try {
-            context.startActivity(intent.setData(Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            true
-        } catch (missing: ActivityNotFoundException) {
-            false
-        }
+        return intent.setData(Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
     /** `ACTION_VIEW` for a URI another app owns: `tel:`, `sms:`, `geo:`. */

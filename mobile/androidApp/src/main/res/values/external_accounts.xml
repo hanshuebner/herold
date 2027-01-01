@@ -10,5 +10,6 @@
     <string name="external_account_imap">%1$s: mail is no longer imported.</string>
     <string name="external_account_repair">Repair</string>
     <string name="external_account_repair_label">Repair the sign-in of %1$s in the browser</string>
+    <string name="external_account_more">More accounts</string>
     <string name="external_account_no_browser">No browser is installed to open the settings.</string>
 </resources>
