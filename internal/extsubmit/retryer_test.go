@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ type stubRetryMeta struct {
 	updates   []stubUpdate
 	jmapBumps int
 	getMsg    func(id store.MessageID) (store.Message, error)
+	getSubErr error
 }
 
 type stubUpdate struct {
@@ -37,6 +39,20 @@ func (m *stubRetryMeta) ListEmailSubmissionsHeldForReauth(_ context.Context, ide
 		}
 	}
 	return out, nil
+}
+
+func (m *stubRetryMeta) ListIdentitiesWithHeldSubmissions(context.Context) ([]string, error) {
+	var out []string
+	for _, r := range m.rows {
+		if r.HeldForReauth && !slices.Contains(out, r.IdentityID) {
+			out = append(out, r.IdentityID)
+		}
+	}
+	return out, nil
+}
+
+func (m *stubRetryMeta) GetIdentitySubmission(_ context.Context, identityID string) (store.IdentitySubmission, error) {
+	return store.IdentitySubmission{IdentityID: identityID}, m.getSubErr
 }
 
 func (m *stubRetryMeta) GetMessage(_ context.Context, id store.MessageID) (store.Message, error) {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -22,6 +23,12 @@ const DefaultHoldWindow = 72 * time.Hour
 // RetryMetaStore is the metadata surface the Retryer uses. It is a narrow
 // subset of store.Metadata; tests inject a stub.
 type RetryMetaStore interface {
+	// ListIdentitiesWithHeldSubmissions returns the identities that have at
+	// least one parked submission.
+	ListIdentitiesWithHeldSubmissions(ctx context.Context) ([]string, error)
+	// GetIdentitySubmission returns the identity's external submission
+	// config, or store.ErrNotFound when it has none.
+	GetIdentitySubmission(ctx context.Context, identityID string) (store.IdentitySubmission, error)
 	// ListEmailSubmissionsHeldForReauth returns submissions parked for the
 	// given identity (re #70, REQ-AUTH-EXT-SUBMIT-05).
 	ListEmailSubmissionsHeldForReauth(ctx context.Context, identityID string) ([]store.EmailSubmissionRow, error)
@@ -57,6 +64,9 @@ type retrySubmissionProperties struct {
 	ExtState string   `json:"extState,omitempty"`
 	ExtDiag  string   `json:"extDiag,omitempty"`
 	MailFrom string   `json:"mailFrom,omitempty"`
+	// DSNBlobIDs lists the delivery status notifications generated for the
+	// submission (RFC 8621 7.1).
+	DSNBlobIDs []string `json:"dsnBlobIds,omitempty"`
 }
 
 // Retryer retries parked external submissions when an identity's auth state
@@ -67,9 +77,10 @@ type retrySubmissionProperties struct {
 //   - the OAuth callback handler after a successful code exchange
 //     (user-driven re-authentication)
 //
-// Parked submissions whose HoldDeadlineUs has elapsed are abandoned: they
-// are marked final/delivered=no with a "hold window expired" diagnostic and
-// the JMAP state is bumped so push clients see the transition.
+// Parked submissions whose HoldDeadlineUs has elapsed, or whose identity no
+// longer has a submission config, are abandoned: they are marked
+// final/delivered=no with a diagnostic, the JMAP state is bumped so push
+// clients see the transition, and Notify tells the sender.
 type Retryer struct {
 	// Meta is the metadata store surface. Required.
 	Meta RetryMetaStore
@@ -77,6 +88,10 @@ type Retryer struct {
 	Blobs RetryBlobGetter
 	// Submit re-attempts the external send. Required.
 	Submit RetrySubmitter
+	// Notify sends the sender a delivery status notification for every
+	// recipient of an abandoned submission and returns the blob ids of the
+	// notifications. Optional.
+	Notify func(ctx context.Context, pid store.PrincipalID, mailFrom, submissionID string, failed []RecipientOutcome) []string
 	// Now is a clock function for deterministic testing.
 	// Defaults to time.Now when nil.
 	Now func() time.Time
@@ -109,6 +124,34 @@ func (r *Retryer) holdWindow() time.Duration {
 	return DefaultHoldWindow
 }
 
+// RetryHeld runs one pass over every identity with parked submissions and
+// retries them with the identity's current config. The server calls it on a
+// fixed interval (re #131).
+func (r *Retryer) RetryHeld(ctx context.Context) {
+	ids, err := r.Meta.ListIdentitiesWithHeldSubmissions(ctx)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		r.logger().LogAttrs(ctx, slog.LevelWarn, "extsubmit.retryer: list identities",
+			slog.String("activity", observe.ActivityInternal),
+			slog.String("err", err.Error()))
+	}
+	for _, identityID := range ids {
+		sub, err := r.Meta.GetIdentitySubmission(ctx, identityID)
+		if errors.Is(err, store.ErrNotFound) {
+			r.abandonUnconfigured(ctx, identityID)
+			continue
+		}
+		if err != nil {
+			// The config may well exist: the rows stay parked for the next pass.
+			r.logger().LogAttrs(ctx, slog.LevelWarn, "extsubmit.retryer: get submission",
+				slog.String("identity_id", identityID),
+				slog.String("activity", observe.ActivityInternal),
+				slog.String("err", err.Error()))
+			continue
+		}
+		r.RetryForIdentity(ctx, identityID, sub)
+	}
+}
+
 // RetryForIdentity attempts redelivery for every submission parked under
 // identityID. sub is the freshly-recovered IdentitySubmission row (state=ok)
 // used to authenticate the re-attempt. The call is best-effort: individual
@@ -135,6 +178,45 @@ func (r *Retryer) RetryForIdentity(ctx context.Context, identityID string, sub s
 	}
 }
 
+// abandonUnconfigured fails every submission parked under an identity that has
+// no submission config: there is no server left to deliver it through.
+func (r *Retryer) abandonUnconfigured(ctx context.Context, identityID string) {
+	rows, err := r.Meta.ListEmailSubmissionsHeldForReauth(ctx, identityID)
+	if err != nil {
+		r.logger().LogAttrs(ctx, slog.LevelError, "extsubmit.retryer: list held submissions",
+			slog.String("identity_id", identityID),
+			slog.String("activity", observe.ActivityInternal),
+			slog.String("err", err.Error()))
+		return
+	}
+	for _, row := range rows {
+		r.logger().LogAttrs(ctx, slog.LevelInfo, "extsubmit.retryer: submission config removed; abandoning",
+			slog.String("identity_id", row.IdentityID),
+			slog.String("submission_id", row.ID),
+			slog.String("activity", observe.ActivityUser))
+		var props retrySubmissionProperties
+		if len(row.Properties) > 0 {
+			_ = json.Unmarshal(row.Properties, &props)
+		}
+		r.abandon(ctx, row, OutcomePermanent,
+			"delivery abandoned: the external SMTP configuration of this identity was removed", props)
+	}
+}
+
+// abandon ends a parked submission as failed and tells the sender.
+func (r *Retryer) abandon(ctx context.Context, row store.EmailSubmissionRow, state OutcomeState, diag string, props retrySubmissionProperties) {
+	props.ExtState = string(state)
+	props.ExtDiag = diag
+	if r.Notify != nil {
+		failed := make([]RecipientOutcome, 0, len(props.RcptTo))
+		for _, rcpt := range props.RcptTo {
+			failed = append(failed, RecipientOutcome{Rcpt: rcpt, Category: state, Reply: diag})
+		}
+		props.DSNBlobIDs = r.Notify(ctx, row.PrincipalID, props.MailFrom, row.ID, failed)
+	}
+	r.finalise(ctx, row, false, "final", props)
+}
+
 // retryRow attempts one redelivery. On hold-window expiry it abandons the
 // row immediately. On OutcomeOK it clears the parked state. On OutcomeAuthFailed
 // it leaves the row parked for the next held-submission retry loop cycle
@@ -157,9 +239,8 @@ func (r *Retryer) retryRow(ctx context.Context, row store.EmailSubmissionRow, su
 			slog.String("identity_id", row.IdentityID),
 			slog.String("submission_id", row.ID),
 			slog.String("activity", observe.ActivityUser))
-		props.ExtState = string(OutcomeAuthFailed)
-		props.ExtDiag = fmt.Sprintf("delivery abandoned: hold window of %s expired without successful re-authentication", r.holdWindow())
-		r.finalise(ctx, row, false, "final", props)
+		r.abandon(ctx, row, OutcomeAuthFailed,
+			fmt.Sprintf("delivery abandoned: hold window of %s expired without successful re-authentication", r.holdWindow()), props)
 		return
 	}
 

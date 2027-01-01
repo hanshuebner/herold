@@ -1183,6 +1183,7 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 			Meta:   st.Meta(),
 			Blobs:  retryBlobAdapter{b: st.Blobs()},
 			Submit: prebuiltExtSubmitter,
+			Notify: emailsubmission.AbandonNotifier(st, clk),
 			Logger: logger.With("subsystem", "extsubmit-retryer"),
 		}
 		adminServerOpts.ExternalRetryer = extRetryer
@@ -1756,7 +1757,7 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 
 	// Held-submission retry loop (REQ-AUTH-EXT-SUBMIT-05, re #131).
 	// Periodically finds identities with parked (held_for_reauth=true) email
-	// submissions and calls Retryer.RetryForIdentity for each. Each retry
+	// submissions and retries them (Retryer.RetryHeld). Each retry
 	// attempt calls Submitter.Submit which performs on-demand OAuth token
 	// refresh via accessToken when RefreshDue has passed (re #131). This
 	// replaces the proactive OAuth token-refresh sweeper: refresh tokens are
@@ -1772,23 +1773,7 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 					return nil
 				case <-t:
 				}
-				ids, err := st.Meta().ListIdentitiesWithHeldSubmissions(gctx)
-				if err != nil && !errors.Is(err, context.Canceled) {
-					logger.LogAttrs(context.Background(), slog.LevelWarn,
-						"held-submission retry: list identities",
-						slog.String("err", err.Error()))
-				}
-				for _, identityID := range ids {
-					sub, err := st.Meta().GetIdentitySubmission(gctx, identityID)
-					if err != nil {
-						logger.LogAttrs(context.Background(), slog.LevelWarn,
-							"held-submission retry: get submission",
-							slog.String("identity_id", identityID),
-							slog.String("err", err.Error()))
-						continue
-					}
-					extRetryer.RetryForIdentity(gctx, identityID, sub)
-				}
+				extRetryer.RetryHeld(gctx)
 				t = clk.After(heldRetryInterval)
 			}
 		})
