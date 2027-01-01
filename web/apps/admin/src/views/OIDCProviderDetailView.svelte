@@ -284,6 +284,7 @@
             <input
               type="text"
               id="second-factor-amr"
+              data-stepup-keep
               class="input input-mono"
               placeholder="phr"
               bind:value={secondAmr}

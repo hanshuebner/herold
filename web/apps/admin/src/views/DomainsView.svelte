@@ -113,6 +113,7 @@
       <label for="cd-name" class="label">{t('domains.create.name')}</label>
       <input
         id="cd-name"
+        data-stepup-keep
         type="text"
         class="input input-mono"
         placeholder={t('domains.create.namePlaceholder')}

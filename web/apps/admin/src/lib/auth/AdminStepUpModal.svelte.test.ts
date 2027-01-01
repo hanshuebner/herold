@@ -45,6 +45,7 @@ vi.mock('./step-up.svelte', () => ({
 // auth mock — AdminStepUpModal reads auth.status to detect the bootstrap path
 vi.mock('./auth.svelte', () => ({
   auth: {
+    onSessionEnd: vi.fn(),
     status: 'ready',
     updateElevation: vi.fn(),
   },

@@ -26,6 +26,7 @@ vi.mock('./auth.svelte', () => ({
     updateElevation: vi.fn(),
     afterStepUp: vi.fn(),
     handleUnauthorized: vi.fn(),
+    onSessionEnd: vi.fn(),
   },
 }));
 

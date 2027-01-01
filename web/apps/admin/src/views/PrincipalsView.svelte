@@ -172,6 +172,7 @@
       <label for="cp-email" class="label">{t('principals.create.email')}</label>
       <input
         id="cp-email"
+        data-stepup-keep
         type="email"
         class="input"
         autocomplete="off"
@@ -185,6 +186,7 @@
       <label for="cp-display-name" class="label">{t('principals.create.displayName')}</label>
       <input
         id="cp-display-name"
+        data-stepup-keep
         type="text"
         class="input"
         bind:value={createDisplayName}

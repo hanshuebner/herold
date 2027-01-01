@@ -112,6 +112,8 @@ export interface ConfirmOptions {
   providerId: string;
   /** The CSRF token of the session, read when the request is sent. */
   csrfToken: () => string;
+  /** The signed-in account, or null when unknown. */
+  account: () => string | null;
   /**
    * The outcome. A `window_closed` or `timeout` failure may be followed by
    * the result of the same flow, which then counts.
@@ -229,7 +231,7 @@ export function confirmAtProvider(opts: ConfirmOptions): ProviderAttempt {
       watch(popup);
       popup.location.href = started.auth_url;
     } else {
-      keepPlace(state, here);
+      keepPlace(state, here, opts.account());
       window.location.assign(started.auth_url);
     }
   }
@@ -303,8 +305,18 @@ export interface KeptField {
 interface KeptPlace {
   state: string;
   path: string;
+  /** Who typed the input; it goes back to this account only. */
+  account: string | null;
+  /** When the input left the page, in ms. */
+  at: number;
   fields: KeptField[];
 }
+
+/** Marks a field whose input is kept across the full-page flow. */
+export const KEEP_ATTRIBUTE = 'data-stepup-keep';
+
+/** Kept input older than this is dropped. */
+const KEPT_MAX_AGE_MS = 10 * 60_000;
 
 const SKIPPED_TYPES = new Set(['password', 'hidden', 'file', 'submit', 'button', 'reset', 'image']);
 const SECRET_NAME = /password|secret|token|totp/i;
@@ -323,6 +335,7 @@ if (typeof window !== 'undefined') {
 }
 
 function fieldKey(el: Field): string | null {
+  if (!el.hasAttribute(KEEP_ATTRIBUTE)) return null;
   const key = el.id || el.getAttribute('name') || el.getAttribute('aria-label') || '';
   if (!key || SECRET_NAME.test(key)) return null;
   if (el instanceof HTMLInputElement && SKIPPED_TYPES.has(el.type)) return null;
@@ -348,7 +361,10 @@ function fields(root: ParentNode): Map<string, Field[]> {
   return out;
 }
 
-/** The edited form input of the page. Passwords and other secrets are left out. */
+/**
+ * The edited input of the fields marked with `data-stepup-keep`. Passwords
+ * and other secrets are left out even when marked.
+ */
 export function snapshotFields(root: ParentNode = document): KeptField[] {
   const out: KeptField[] = [];
   for (const [key, list] of fields(root)) {
@@ -367,6 +383,19 @@ const RESTORE_TIMEOUT_MS = 5 * 60_000;
 // Kept input whose fields have not been rendered yet. A further full-page
 // confirmation takes it along.
 let unrestored: KeptField[] = [];
+// Whose input `unrestored` is, and since when.
+let keptFrom: { account: string; at: number } | null = null;
+
+/** Drops all kept input. Call when the session ends or the account changes. */
+export function forgetKeptInput(): void {
+  unrestored = [];
+  keptFrom = null;
+  try {
+    window.sessionStorage.removeItem(PLACE_KEY);
+  } catch {
+    // Without storage nothing was kept there.
+  }
+}
 
 /**
  * Puts kept input back as its fields are rendered, for as long as the page
@@ -398,10 +427,19 @@ export function restoreFields(kept: KeptField[]): void {
   if (unrestored.length > 0) setTimeout(attempt, 300);
 }
 
-function keepPlace(state: string, path: string): void {
-  const now = snapshotFields();
-  const carried = unrestored.filter((k) => !now.some((n) => n.key === k.key && n.index === k.index));
-  const place: KeptPlace = { state, path, fields: [...now, ...carried] };
+function keepPlace(state: string, path: string, account: string | null): void {
+  const now = account === null ? [] : snapshotFields();
+  const carried =
+    keptFrom !== null && keptFrom.account === account && Date.now() - keptFrom.at <= KEPT_MAX_AGE_MS
+      ? unrestored.filter((k) => !now.some((n) => n.key === k.key && n.index === k.index))
+      : [];
+  const place: KeptPlace = {
+    state,
+    path,
+    account,
+    at: carried.length > 0 && keptFrom !== null ? keptFrom.at : Date.now(),
+    fields: [...now, ...carried],
+  };
   try {
     window.sessionStorage.setItem(PLACE_KEY, JSON.stringify(place));
   } catch {
@@ -415,7 +453,7 @@ export interface StepUpReturn {
   fields: KeptField[];
 }
 
-let pendingReturn: StepUpReturn | null = null;
+let pendingReturn: { outcome: StepUpOutcome; place: KeptPlace | null } | null = null;
 
 function readJSON(key: string): unknown {
   try {
@@ -450,14 +488,24 @@ export function receiveStepUpReturn(): void {
   }
   window.sessionStorage.removeItem(STEP_UP_CHANNEL);
   window.sessionStorage.removeItem(PLACE_KEY);
-  pendingReturn = { outcome: toOutcome(result), fields: place?.fields ?? [] };
+  pendingReturn = { outcome: toOutcome(result), place };
 }
 
-/** Hands the received result to the application, once. */
-export function takeStepUpReturn(): StepUpReturn | null {
+/**
+ * Hands the received result to the application, once. The kept input comes
+ * with it when `account`, now signed in, is the one that typed it and it is
+ * recent enough; otherwise it is dropped.
+ */
+export function takeStepUpReturn(account: string | null): StepUpReturn | null {
   const r = pendingReturn;
   pendingReturn = null;
-  return r;
+  if (!r) return null;
+  const { place } = r;
+  if (!place || account === null || place.account !== account || !(Date.now() - place.at <= KEPT_MAX_AGE_MS)) {
+    return { outcome: r.outcome, fields: [] };
+  }
+  keptFrom = { account, at: place.at };
+  return { outcome: r.outcome, fields: place.fields };
 }
 
 // ── Refused changes to a second factor ─────────────────────────────────────

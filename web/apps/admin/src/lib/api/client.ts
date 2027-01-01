@@ -34,6 +34,12 @@ export interface ApiResponse<T> {
   problem?: Record<string, unknown> | null;
 }
 
+/**
+ * Presents the step-up dialog for a request made by `account`. Resolves when
+ * that request may be repeated.
+ */
+type StepUpHandler = (methods: StepUpMethods | null, account: string | null) => Promise<void>;
+
 /** Parse the herold_public_csrf cookie value from document.cookie. */
 export function readAdminCsrfToken(): string {
   const pairs = document.cookie.split(';');
@@ -51,12 +57,12 @@ export function readAdminCsrfToken(): string {
  * Resolves when elevation is granted, rejects when the user cancels.
  * Registered by step-up.svelte.ts at module init (REQ-AS-20, re #79).
  */
-let _onStepUpRequired: ((methods: StepUpMethods | null) => Promise<void>) | null = null;
+let _onStepUpRequired: StepUpHandler | null = null;
+let _stepUpAccount: (() => string | null) | null = null;
 
-export function setAdminOnStepUpRequired(
-  fn: (methods: StepUpMethods | null) => Promise<void>,
-): void {
+export function setAdminOnStepUpRequired(fn: StepUpHandler, account?: () => string | null): void {
   _onStepUpRequired = fn;
+  _stepUpAccount = account ?? null;
 }
 
 /**
@@ -71,6 +77,8 @@ async function request<T>(
   body?: unknown,
   _retry = false,
 ): Promise<ApiResponse<T>> {
+  // A request held for the step-up dialog belongs to who made it.
+  const account = _stepUpAccount?.() ?? null;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
@@ -133,7 +141,7 @@ async function request<T>(
 
     if (detail?.step_up_required && !_retry && _onStepUpRequired) {
       try {
-        await _onStepUpRequired(parseStepUpMethods(detail.step_up_methods));
+        await _onStepUpRequired(parseStepUpMethods(detail.step_up_methods), account);
         // Elevation granted; retry exactly once.
         return request<T>(method, path, body, true);
       } catch {

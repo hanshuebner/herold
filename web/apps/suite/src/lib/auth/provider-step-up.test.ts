@@ -8,6 +8,7 @@ import {
   STEP_UP_CHANNEL,
   STEP_UP_TIMEOUT_MS,
   confirmAtProvider,
+  forgetKeptInput,
   parseStepUpMethods,
   receiveStepUpReturn,
   restoreFields,
@@ -55,10 +56,11 @@ const fetchMock = vi.fn();
 
 const attempts: ProviderAttempt[] = [];
 
-function start(): ProviderAttempt {
+function start(account = '1'): ProviderAttempt {
   const attempt = confirmAtProvider({
     providerId: 'pocket',
     csrfToken: () => 'csrf-1',
+    account: () => account,
     onOutcome: (o) => outcomes.push(o),
   });
   attempts.push(attempt);
@@ -170,11 +172,11 @@ describe('popup flow', () => {
 describe('full-page flow', () => {
   function form(): void {
     document.body.innerHTML = `
-      <input id="name" value="">
-      <input id="pw" type="password">
-      <input id="api_token" value="">
-      <input type="checkbox" id="flag">
-      <div data-stepup-dialog><input id="inside" value="x"></div>`;
+      <input id="name" value="" data-stepup-keep>
+      <input id="pw" type="password" data-stepup-keep>
+      <input id="api_token" value="" data-stepup-keep>
+      <input type="checkbox" id="flag" data-stepup-keep>
+      <div data-stepup-dialog><input id="inside" value="x" data-stepup-keep></div>`;
     (document.getElementById('name') as HTMLInputElement).value = 'unsaved';
     (document.getElementById('pw') as HTMLInputElement).value = 'secret';
     (document.getElementById('api_token') as HTMLInputElement).value = 'tok';
@@ -186,7 +188,7 @@ describe('full-page flow', () => {
 
   it('keeps edited form input without secrets', () => {
     form();
-    document.body.insertAdjacentHTML('beforeend', '<input id="untouched" value="server">');
+    document.body.insertAdjacentHTML('beforeend', '<input id="untouched" value="server" data-stepup-keep>');
     expect(snapshotFields().map((f) => f.key)).toEqual(['name', 'flag']);
   });
 
@@ -211,16 +213,16 @@ describe('full-page flow', () => {
       JSON.stringify({ type: STEP_UP_CHANNEL, state: 'su.p.1', ok: true }),
     );
     receiveStepUpReturn();
-    const back = takeStepUpReturn();
+    const back = takeStepUpReturn('1');
     expect(back?.outcome).toEqual({ ok: true, elevationExpiresAt: null });
-    expect(takeStepUpReturn()).toBeNull();
+    expect(takeStepUpReturn('1')).toBeNull();
     expect(window.sessionStorage.length).toBe(0);
 
     document.body.innerHTML = '';
     restoreFields(back!.fields);
     await vi.advanceTimersByTimeAsync(500);
     const inputs = vi.fn();
-    document.body.innerHTML = '<input id="name"><input type="checkbox" id="flag">';
+    document.body.innerHTML = '<input id="name" data-stepup-keep><input type="checkbox" id="flag" data-stepup-keep>';
     document.getElementById('name')!.addEventListener('input', inputs);
     await vi.advanceTimersByTimeAsync(500);
     expect((document.getElementById('name') as HTMLInputElement).value).toBe('unsaved');
@@ -236,11 +238,74 @@ describe('a second full-page round', () => {
       vi.fn(() => null),
     );
     vi.spyOn(window.location, 'assign').mockImplementation(() => {});
-    restoreFields([{ key: 'label', index: 0, value: 'unsaved' }]);
+    window.sessionStorage.setItem(
+      'herold:step-up:place',
+      JSON.stringify({
+        state: 'su.p.0',
+        path: window.location.pathname + window.location.hash,
+        account: '1',
+        at: Date.now(),
+        fields: [{ key: 'label', index: 0, value: 'unsaved' }],
+      }),
+    );
+    window.sessionStorage.setItem(
+      STEP_UP_CHANNEL,
+      JSON.stringify({ type: STEP_UP_CHANNEL, state: 'su.p.0', ok: false }),
+    );
+    receiveStepUpReturn();
+    restoreFields(takeStepUpReturn('1')!.fields);
     start();
     await vi.advanceTimersByTimeAsync(0);
     const place = JSON.parse(window.sessionStorage.getItem('herold:step-up:place')!);
     expect(place.fields).toEqual([{ key: 'label', index: 0, value: 'unsaved' }]);
+  });
+});
+
+describe('kept input', () => {
+  beforeEach(() => forgetKeptInput());
+
+  function type(id: string, value: string): void {
+    const el = document.getElementById(id) as HTMLInputElement;
+    el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  /** Leaves for the provider as `account` and comes back as `as`. */
+  async function roundTrip(account: string, as: string, later = 0) {
+    vi.stubGlobal(
+      'open',
+      vi.fn(() => null),
+    );
+    vi.spyOn(window.location, 'assign').mockImplementation(() => {});
+    document.body.innerHTML = '<input id="name" data-stepup-keep><input id="other">';
+    type('name', 'unsaved');
+    type('other', 'private');
+    start(account);
+    await vi.advanceTimersByTimeAsync(0);
+    const kept = window.sessionStorage.getItem('herold:step-up:place')!;
+    await vi.advanceTimersByTimeAsync(later);
+    window.sessionStorage.setItem(
+      STEP_UP_CHANNEL,
+      JSON.stringify({ type: STEP_UP_CHANNEL, state: 'su.p.1', ok: true }),
+    );
+    receiveStepUpReturn();
+    return { kept, fields: takeStepUpReturn(as)!.fields };
+  }
+
+  it('is only what a marked field holds', async () => {
+    const { kept, fields } = await roundTrip('1', '1');
+    expect(kept).not.toContain('private');
+    expect(fields.map((f) => f.value)).toEqual(['unsaved']);
+  });
+
+  it('is dropped for another account', async () => {
+    expect((await roundTrip('1', '2')).fields).toEqual([]);
+    expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it('is dropped after ten minutes', async () => {
+    expect((await roundTrip('1', '1', 10 * 60_000 + 1)).fields).toEqual([]);
+    expect(window.sessionStorage.length).toBe(0);
   });
 });
 

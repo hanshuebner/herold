@@ -10,7 +10,10 @@ import StepUpModal from './StepUpModal.svelte';
 import { stepUp } from './step-up.svelte';
 import { i18n } from '../i18n/i18n.svelte';
 
-vi.mock('./auth.svelte', () => ({ auth: { updateElevation: vi.fn() } }));
+vi.mock('./auth.svelte', () => ({
+  auth: { updateElevation: vi.fn() },
+  registerAccountResetCallback: vi.fn(),
+}));
 
 const providers = [{ id: 'pocket', name: 'Pocket ID' }];
 

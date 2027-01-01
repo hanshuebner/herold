@@ -26,6 +26,7 @@ import {
   confirmAtProvider,
   takeStepUpReturn,
   restoreFields,
+  forgetKeptInput,
   type ProviderAttempt,
   type StepUpMethods,
   type StepUpOutcome,
@@ -38,6 +39,11 @@ import { t } from '../i18n/i18n.svelte';
 interface PendingElevation {
   resolve: () => void;
   reject: () => void;
+}
+
+function signedInAccount(): string | null {
+  const id = auth.principal?.id;
+  return id === undefined ? null : String(id);
 }
 
 class AdminStepUpStore {
@@ -117,6 +123,7 @@ class AdminStepUpStore {
     this.#attempt = confirmAtProvider({
       providerId,
       csrfToken: readAdminCsrfToken,
+      account: signedInAccount,
       onOutcome: (o) => void this.#providerOutcome(o),
     });
   }
@@ -143,7 +150,7 @@ class AdminStepUpStore {
    * Call once the session state is known.
    */
   resumeReturn(): void {
-    const back = takeStepUpReturn();
+    const back = takeStepUpReturn(signedInAccount());
     if (!back) return;
     restoreFields(back.fields);
     if (back.outcome.ok) {
@@ -268,4 +275,13 @@ export const adminStepUp = new AdminStepUpStore();
 // init. The client calls this callback when a post-bootstrap API request
 // returns 403 step_up_required. The callback returns a Promise<void> that
 // resolves when the user completes elevation and rejects when they cancel.
-setAdminOnStepUpRequired((methods) => adminStepUp.request(methods));
+setAdminOnStepUpRequired(async (methods, account) => {
+  await adminStepUp.request(methods);
+  // Another account may have signed in while the dialog was up.
+  if (!(await auth.confirmAccount(account))) throw new Error('account changed');
+}, signedInAccount);
+
+auth.onSessionEnd(() => {
+  adminStepUp.cancel(false);
+  forgetKeptInput();
+});

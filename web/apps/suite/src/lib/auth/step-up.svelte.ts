@@ -22,15 +22,16 @@ import {
   parseStepUpMethods,
   takeStepUpReturn,
   restoreFields,
+  forgetKeptInput,
   type ProviderAttempt,
   type StepUpMethods,
   type StepUpOutcome,
   type StepUpReason,
 } from '@herold/design-system/step-up';
-import { auth } from './auth.svelte';
+import { auth, registerAccountResetCallback } from './auth.svelte';
 import { toast } from '../toast/toast.svelte';
 import { t } from '../i18n/i18n.svelte';
-import { readCsrfToken, setOnStepUpRequired } from '../api/client';
+import { notifyUnauthenticated, readCsrfToken, setOnStepUpRequired } from '../api/client';
 
 export interface StepUpState {
   /** Modal is currently visible. */
@@ -123,6 +124,7 @@ class StepUpStore implements StepUpState {
     this.#attempt = confirmAtProvider({
       providerId,
       csrfToken: readCsrfToken,
+      account: () => auth.principalId,
       onOutcome: (o) => this.#providerOutcome(o),
     });
   }
@@ -149,7 +151,7 @@ class StepUpStore implements StepUpState {
    * the kept input comes back, and a refusal reopens the modal.
    */
   async resumeReturn(): Promise<void> {
-    const back = takeStepUpReturn();
+    const back = takeStepUpReturn(auth.principalId);
     if (!back) return;
     restoreFields(back.fields);
     if (back.outcome.ok) {
@@ -265,6 +267,21 @@ class StepUpStore implements StepUpState {
   }
 }
 
+/** The account the session belongs to now, or null when there is none. */
+async function fetchAccount(): Promise<string | null> {
+  try {
+    const res = await fetch('/api/v1/auth/me', {
+      credentials: 'include',
+      headers: { Accept: 'application/json' },
+    });
+    if (res.status === 401) notifyUnauthenticated();
+    if (!res.ok) return null;
+    return String(((await res.json()) as { principal_id: number }).principal_id);
+  } catch {
+    return null;
+  }
+}
+
 async function fetchMethods(): Promise<StepUpMethods | null> {
   try {
     const res = await fetch('/api/v1/auth/me', {
@@ -286,4 +303,20 @@ export const stepUp = new StepUpStore();
 // when the user completes elevation and rejects when they cancel.
 // Registered here (not in auth.svelte.ts) to avoid a circular import:
 // step-up imports auth; auth imports client; client imports nothing from auth.
-setOnStepUpRequired((methods) => stepUp.request(methods));
+setOnStepUpRequired(
+  async (methods, account) => {
+    await stepUp.request(methods);
+    // Another account may have signed in while the dialog was up.
+    const current = await fetchAccount();
+    if (current !== null && current === account) return;
+    // The app on screen is the old account's: load it afresh.
+    if (current !== null) window.location.reload();
+    throw new Error('account changed');
+  },
+  () => auth.principalId,
+);
+
+registerAccountResetCallback(() => {
+  stepUp.cancel();
+  forgetKeptInput();
+});

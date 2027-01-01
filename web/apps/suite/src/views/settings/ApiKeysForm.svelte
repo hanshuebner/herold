@@ -273,6 +273,7 @@
       <label for="key-label" class="label">{t('settings.apiKeys.label')}</label>
       <input
         id="key-label"
+        data-stepup-keep
         type="text"
         class="input"
         placeholder={t('settings.apiKeys.labelPlaceholder')}

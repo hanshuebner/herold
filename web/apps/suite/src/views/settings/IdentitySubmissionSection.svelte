@@ -571,6 +571,7 @@
             <label for="sub-host-{identity.id}" class="field-label">{t('settings.submission.fieldHost')}</label>
             <input
               id="sub-host-{identity.id}"
+              data-stepup-keep
               type="text"
               class="input"
               placeholder="smtp.gmail.com"
@@ -586,6 +587,7 @@
               <label for="sub-port-{identity.id}" class="field-label">{t('settings.submission.fieldPort')}</label>
               <input
                 id="sub-port-{identity.id}"
+                data-stepup-keep
                 type="number"
                 class="input"
                 min="1"
@@ -599,6 +601,7 @@
               <label for="sub-security-{identity.id}" class="field-label">{t('settings.submission.fieldSecurity')}</label>
               <select
                 id="sub-security-{identity.id}"
+                data-stepup-keep
                 class="select"
                 bind:value={security}
                 disabled={saving}
@@ -616,6 +619,7 @@
             </label>
             <select
               id="sub-authmethod-{identity.id}"
+              data-stepup-keep
               class="select"
               bind:value={authMethod}
               disabled={saving}
@@ -631,6 +635,7 @@
             </label>
             <input
               id="sub-username-{identity.id}"
+              data-stepup-keep
               type="text"
               class="input"
               autocomplete="username"

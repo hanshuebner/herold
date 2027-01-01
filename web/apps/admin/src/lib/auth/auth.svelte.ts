@@ -141,6 +141,32 @@ class Auth {
     return this.entered && this.status === 'step_up_pending';
   }
 
+  /** Called when the session ends or passes to another account. */
+  #sessionEndCallbacks: Array<() => void> = [];
+
+  onSessionEnd(callback: () => void): void {
+    this.#sessionEndCallbacks.push(callback);
+  }
+
+  #endSession(): void {
+    for (const callback of this.#sessionEndCallbacks) callback();
+  }
+
+  /**
+   * True when the session still belongs to `account`. The views are rebuilt
+   * when it has passed to another one.
+   */
+  async confirmAccount(account: string | null): Promise<boolean> {
+    const me = await this.#fetchMe();
+    if (!me) return false;
+    const current = String(me.principal_id);
+    if (this.entered && current !== this.#enteredAs) {
+      await this.#startOver();
+      return false;
+    }
+    return account !== null && current === account;
+  }
+
   /** Refreshes the deadline shortly before it passes. */
   #refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -300,6 +326,7 @@ class Auth {
 
   /** Another account holds the session: drop the kept views. */
   async #startOver(): Promise<void> {
+    this.#endSession();
     this.entered = false;
     this.principal = null;
     this.#scheduleElevationExpiry(null);
@@ -611,6 +638,7 @@ class Auth {
     this.#scheduleSessionExpiry(null);
     // A sign-out stays signed out: no automatic provider sign-in.
     holdAutoRedirect();
+    this.#endSession();
     this.entered = false;
     this.status = 'unauthenticated';
     router.replace('/login');
@@ -630,6 +658,7 @@ class Auth {
       this.#scheduleSessionExpiry(null);
       this.entered = false;
       this.status = 'unauthenticated';
+      this.#endSession();
       router.replace('/login');
     }
   }

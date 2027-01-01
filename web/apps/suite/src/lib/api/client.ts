@@ -125,12 +125,12 @@ export function setOnUnauthenticated(fn: (problemType: string | null) => void): 
  * import: step-up imports auth; auth imports client; client cannot import
  * step-up. The callback pattern breaks the cycle (REQ-AS-20..23, re #79).
  */
-let _onStepUpRequired: ((methods: StepUpMethods | null) => Promise<void>) | null = null;
+let _onStepUpRequired: StepUpHandler | null = null;
+let _stepUpAccount: (() => string | null) | null = null;
 
-export function setOnStepUpRequired(
-  fn: (methods: StepUpMethods | null) => Promise<void>,
-): void {
+export function setOnStepUpRequired(fn: StepUpHandler, account?: () => string | null): void {
   _onStepUpRequired = fn;
+  _stepUpAccount = account ?? null;
 }
 
 /**
@@ -142,6 +142,12 @@ export function setOnStepUpRequired(
 export function notifyUnauthenticated(problemType: string | null = null): void {
   _onUnauthenticated?.(problemType);
 }
+
+/**
+ * Presents the step-up dialog for a request made by `account`. Resolves when
+ * that request may be repeated.
+ */
+type StepUpHandler = (methods: StepUpMethods | null, account: string | null) => Promise<void>;
 
 /** Parse the herold_public_csrf cookie value from document.cookie. */
 export function readCsrfToken(): string {
@@ -163,6 +169,8 @@ const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
  * does not trigger another modal (it throws ForbiddenError instead).
  */
 async function request<T>(method: string, path: string, body?: unknown, _retry = false): Promise<T> {
+  // A request held for the step-up dialog belongs to who made it.
+  const account = _stepUpAccount?.() ?? null;
   const headers: Record<string, string> = {
     Accept: 'application/json',
   };
@@ -225,7 +233,7 @@ async function request<T>(method: string, path: string, body?: unknown, _retry =
     // Step-up required: present modal and retry once (REQ-AS-20..23, re #79).
     if (detail?.step_up_required && !_retry && _onStepUpRequired) {
       try {
-        await _onStepUpRequired(parseStepUpMethods(detail['step_up_methods']));
+        await _onStepUpRequired(parseStepUpMethods(detail['step_up_methods']), account);
       } catch {
         // User cancelled the modal.
         void appendEvent('page', 'error', 'api.error', { method, path, status: 403, title: 'step-up cancelled' });

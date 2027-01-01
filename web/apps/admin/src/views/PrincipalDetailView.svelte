@@ -391,6 +391,7 @@
             <label for="pd-display-name" class="label">{t('principalDetail.profile.displayName')}</label>
             <input
               id="pd-display-name"
+              data-stepup-keep
               type="text"
               class="input"
               bind:value={profileDisplayName}
@@ -402,6 +403,7 @@
             <label for="pd-quota" class="label">{t('principalDetail.profile.quota')}</label>
             <input
               id="pd-quota"
+              data-stepup-keep
               type="number"
               class="input"
               min="0"
@@ -816,6 +818,7 @@
         <label for="key-label" class="label">{t('principalDetail.apikeys.label')}</label>
         <input
           id="key-label"
+          data-stepup-keep
           type="text"
           class="input"
           placeholder={t('principalDetail.apikeys.labelPlaceholder')}
