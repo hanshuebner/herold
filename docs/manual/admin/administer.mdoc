@@ -429,8 +429,10 @@ Flags:
 - `--email <addr>` — the email address of the account to recover
   (required).
 - `--reset-totp` — clear the TOTP secret and disable
-  `PrincipalFlagTOTPEnabled`. The account can re-enroll via the TOTP
-  endpoints after the server restarts.
+  `PrincipalFlagTOTPEnabled`, and end the account's web sessions. The
+  account can re-enroll via the TOTP endpoints after the server
+  restarts. An admin replaces an authenticator this way too: herold
+  refuses to disable the only second factor of an admin.
 - `--mint-api-key` — mint a fresh one-shot Bearer key for the named
   account. The key is printed once and saved to
   `~/.herold/credentials.toml` (pass `--save-credentials=false` to
@@ -471,6 +473,9 @@ After running `herold recover`:
    `POST /api/v1/principals/{pid}/totp/confirm` with the first code.
 4. The recovery key is consumed at step 3. Normal password+TOTP
    sign-in is now available.
+
+The one-shot key enrols TOTP also for an account whose second factor is
+a linked provider, which any other key of that account cannot.
 
 Every mutation performed by `herold recover` is written to the
 store's audit log.
@@ -1059,10 +1064,42 @@ Pocket ID reports the method of its own session: a person whose Pocket ID
 session began with a one-time code signs out there and signs in with the
 passkey once.
 
-Switching the setting on trusts the links that exist: review them with
-`herold oidc link-list`. Apps signed in with a token (the Android app)
-confirm sensitive changes with a TOTP code, so an account that uses one
-for such changes keeps TOTP enrolled.
+**Before switching the setting on:**
+
+- It trusts the links that exist. Whoever can sign in at the provider as
+  a linked identity can then confirm for that account, admin rights
+  included. Review the links first (`herold oidc link-list <email>`) and
+  remove the ones you cannot vouch for.
+- It applies to every linked user, including one who linked only to sign
+  in. Such a user confirms sensitive changes (password, API keys,
+  sign-in providers, TOTP) at the provider from then on.
+- Apps signed in with a token (the Android app) confirm by TOTP only, so
+  an account that makes sensitive changes from one keeps TOTP enrolled.
+
+Starting a link asks the provider for a new authentication
+(`prompt=login`), so the link belongs to the person who is there.
+
+**An admin keeps a second factor.** herold answers 409 and names the
+accounts when a change would leave an admin with neither TOTP nor a
+provider that counts: switching the setting off, dropping an accepted
+`amr` value, removing the provider, removing the link, and disabling
+TOTP. Enrol TOTP for the named accounts, or remove their admin role,
+then repeat the change.
+
+**Withdrawing ends what the provider confirmed.** Switching the setting
+off, dropping an accepted value, removing a link or removing the
+provider ends the elevations that came from that provider.
+
+**Recovery when the provider is unusable.** On the server host, mint a
+one-shot key for the admin and enrol TOTP with it (see *Recover admin
+access* below):
+
+```bash
+herold recover --email admin@example.com --mint-api-key
+```
+
+The admin then confirms with a TOTP code, and the provider can be
+switched off or removed.
 
 ### Send the sign-in page straight to the provider
 
