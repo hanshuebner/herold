@@ -133,3 +133,44 @@ func TestRightsBeyondTheOperatorKeepAnAccountOutOfReach(t *testing.T) {
 		}
 	})
 }
+
+// A webhook is the domain operator's who last set it up; a super-admin's
+// new target makes it the super-admin's.
+func TestWebhookRecordsTheOperatorWhoSetItUp(t *testing.T) {
+	runStepUpCase(t, func(t *testing.T, e *reachEnv) {
+		ctx := context.Background()
+		op, boss := e.as(e.operator), e.as(e.pid)
+		status, body := boss(http.MethodPost, "/api/v1/webhooks", map[string]any{
+			"owner_kind": "domain", "owner_id": reachOwnDomain, "target_url": "https://hooks.invalid/a"})
+		if status != http.StatusCreated {
+			t.Fatalf("create: %d %s", status, body)
+		}
+		hooks, err := e.st.Meta().ListWebhooks(ctx, store.WebhookOwnerDomain, reachOwnDomain)
+		e.must(err)
+		path := idPath("/api/v1/webhooks", uint64(hooks[0].ID))
+		maker := func(name string, want store.PrincipalID) {
+			t.Helper()
+			h, err := e.st.Meta().GetWebhook(ctx, hooks[0].ID)
+			e.must(err)
+			if h.CreatedBy != want {
+				t.Errorf("%s: maker = %d, want %d", name, h.CreatedBy, want)
+			}
+		}
+		maker("created by the super-admin", 0)
+		for _, c := range []struct {
+			name string
+			as   func(string, string, any) (int, string)
+			body map[string]any
+			want store.PrincipalID
+		}{
+			{"retargeted by the operator", op, map[string]any{"target_url": "https://hooks.invalid/b"}, e.operator},
+			{"paused by the super-admin", boss, map[string]any{"active": false}, e.operator},
+			{"retargeted by the super-admin", boss, map[string]any{"target_url": "https://hooks.invalid/c"}, 0},
+		} {
+			if status, body := c.as(http.MethodPatch, path, c.body); status != http.StatusOK {
+				t.Fatalf("%s: %d %s", c.name, status, body)
+			}
+			maker(c.name, c.want)
+		}
+	})
+}

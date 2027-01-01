@@ -328,6 +328,9 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 	if req.RetryPolicy != nil {
 		hook.RetryPolicy = *req.RetryPolicy
 	}
+	if !isSuperAdmin(caller) {
+		hook.CreatedBy = caller.ID
+	}
 	if ok, err := s.reachOf(r.Context(), caller).Webhook(r.Context(), hook); !s.admit(w, r, caller, ok, err) {
 		return
 	}
@@ -443,6 +446,13 @@ func (s *Server) handlePatchWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		hook.HMACSecret = b[:]
 		rotated = true
+	}
+	// An operator's change makes the webhook that operator's; a
+	// super-admin's new target makes it the super-admin's.
+	if !isSuperAdmin(caller) {
+		hook.CreatedBy = caller.ID
+	} else if req.TargetURL != nil {
+		hook.CreatedBy = 0
 	}
 	if err := s.store.Meta().UpdateWebhook(r.Context(), hook); err != nil {
 		s.writeHookError(w, r, err)

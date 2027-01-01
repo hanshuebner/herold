@@ -609,6 +609,7 @@ type WebhookRow struct {
 	BodyMode              int64 `json:"body_mode,omitempty"`
 	ExtractedTextMaxBytes int64 `json:"extracted_text_max_bytes,omitempty"`
 	TextRequired          bool  `json:"text_required,omitempty"`
+	CreatedBy             int64 `json:"created_by,omitempty"`
 }
 
 type DMARCReportRow struct {

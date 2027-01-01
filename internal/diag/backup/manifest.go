@@ -1059,7 +1059,12 @@ const CurrentBackupVersion = 1
 //
 //	spam_log.delivery_cause and drops idx_spam_log_message. No new table;
 //	SpamLogRow gains the field.
-const CurrentSchemaVersion = 135
+//
+// 136 — 0136_webhook_created_by.sql (issue #634). Adds created_by to
+//
+//	webhooks, filled from the audit log for the webhooks a domain
+//	operator set up.
+const CurrentSchemaVersion = 136
 
 // Manifest is the metadata block written to <bundle>/manifest.json. It
 // summarises the backup so operators (and the verify subcommand) can

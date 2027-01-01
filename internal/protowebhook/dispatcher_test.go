@@ -122,6 +122,9 @@ func newDispatcherHarness(t *testing.T, opts dispatcherHarnessOptions) *dispatch
 		CursorKey:               opts.cursorKey,
 		RetrySchedule:           opts.retrySchedule,
 	}
+	if opts.concurrency != 0 {
+		dispatcherOpts.MaxConcurrentDeliveries = opts.concurrency
+	}
 	if dispatcherOpts.InlineBodyMaxSize == 0 {
 		dispatcherOpts.InlineBodyMaxSize = 1 << 20
 	}
@@ -156,6 +159,7 @@ type dispatcherHarnessOptions struct {
 	inlineMax     int64
 	cursorKey     string
 	retrySchedule []time.Duration
+	concurrency   int
 }
 
 // seedPrincipalDomain inserts a principal "user@domain" plus an

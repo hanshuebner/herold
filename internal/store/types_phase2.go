@@ -775,6 +775,11 @@ type Webhook struct {
 	RetryPolicy RetryPolicy
 	// Active gates dispatching; inactive rows survive for audit.
 	Active bool
+	// CreatedBy is the domain operator whose webhook this is, who last
+	// set it up; zero for a super-admin's. The dispatcher hands an
+	// operator's webhook only mail within that operator's reach
+	// (migration 0136).
+	CreatedBy PrincipalID
 	// CreatedAt / UpdatedAt are the row lifecycle timestamps.
 	CreatedAt time.Time
 	UpdatedAt time.Time

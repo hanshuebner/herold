@@ -914,13 +914,13 @@ func (m *metadata) InsertWebhook(ctx context.Context, w store.Webhook) (store.We
 		res, err := tx.ExecContext(ctx, `
 			INSERT INTO webhooks (owner_kind, owner_id, target_url, hmac_secret,
 			  delivery_mode, retry_policy_json, active, created_at_us, updated_at_us,
-			  target_kind, body_mode, extracted_text_max_bytes, text_required)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			  target_kind, body_mode, extracted_text_max_bytes, text_required, created_by)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			int64(w.OwnerKind), w.OwnerID, w.TargetURL, w.HMACSecret,
 			int64(w.DeliveryMode), rpJSON, boolToInt(w.Active),
 			usMicros(now), usMicros(now),
 			int64(w.TargetKind), int64(w.BodyMode), w.ExtractedTextMaxBytes,
-			boolToInt(w.TextRequired))
+			boolToInt(w.TextRequired), int64(w.CreatedBy))
 		if err != nil {
 			return mapErr(err)
 		}
@@ -950,13 +950,13 @@ func (m *metadata) UpdateWebhook(ctx context.Context, w store.Webhook) error {
 			   SET owner_kind = ?, owner_id = ?, target_url = ?, hmac_secret = ?,
 			       delivery_mode = ?, retry_policy_json = ?, active = ?, updated_at_us = ?,
 			       target_kind = ?, body_mode = ?, extracted_text_max_bytes = ?,
-			       text_required = ?
+			       text_required = ?, created_by = ?
 			 WHERE id = ?`,
 			int64(w.OwnerKind), w.OwnerID, w.TargetURL, w.HMACSecret,
 			int64(w.DeliveryMode), rpJSON, boolToInt(w.Active),
 			usMicros(now),
 			int64(w.TargetKind), int64(w.BodyMode), w.ExtractedTextMaxBytes,
-			boolToInt(w.TextRequired),
+			boolToInt(w.TextRequired), int64(w.CreatedBy),
 			int64(w.ID))
 		if err != nil {
 			return mapErr(err)
@@ -998,11 +998,11 @@ func scanWebhook(row rowLike) (store.Webhook, error) {
 		hmac                            []byte
 		createdUs, updatedUs            int64
 		targetKind, bodyMode, txtMax    int64
-		textRequired                    int64
+		textRequired, createdBy         int64
 	)
 	err := row.Scan(&id, &ownerKind, &ownerID, &targetURL, &hmac,
 		&deliveryMode, &rpJSON, &active, &createdUs, &updatedUs,
-		&targetKind, &bodyMode, &txtMax, &textRequired)
+		&targetKind, &bodyMode, &txtMax, &textRequired, &createdBy)
 	if err != nil {
 		return store.Webhook{}, mapErr(err)
 	}
@@ -1021,6 +1021,7 @@ func scanWebhook(row rowLike) (store.Webhook, error) {
 		BodyMode:              store.WebhookBodyMode(bodyMode),
 		ExtractedTextMaxBytes: txtMax,
 		TextRequired:          textRequired != 0,
+		CreatedBy:             store.PrincipalID(createdBy),
 		RetryPolicy:           rp,
 		Active:                active != 0,
 		CreatedAt:             fromMicros(createdUs),
@@ -1030,7 +1031,7 @@ func scanWebhook(row rowLike) (store.Webhook, error) {
 
 const webhookSelectColumns = `id, owner_kind, owner_id, target_url, hmac_secret, delivery_mode,
 		retry_policy_json, active, created_at_us, updated_at_us,
-		target_kind, body_mode, extracted_text_max_bytes, text_required`
+		target_kind, body_mode, extracted_text_max_bytes, text_required, created_by`
 
 func (m *metadata) GetWebhook(ctx context.Context, id store.WebhookID) (store.Webhook, error) {
 	row := m.s.db.QueryRowContext(ctx, `

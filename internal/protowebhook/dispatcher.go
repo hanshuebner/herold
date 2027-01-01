@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/hanshuebner/herold/internal/adminreach"
 	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/cursors"
 	"github.com/hanshuebner/herold/internal/mailparse"
@@ -353,6 +355,9 @@ func (d *Dispatcher) processChange(ctx context.Context, c store.FTSChange) {
 //     adapters,
 //   - active webhooks owned by the principal directly.
 //
+// A domain operator's webhook is among them only while p is within that
+// operator's reach (REQ-ADM-307).
+//
 // Synthetic recipients accepted with no principal_id (REQ-DIR-RCPT-07
 // fall-through case) flow through DispatchSynthetic — they do not enter
 // the change feed because they lack a mailbox row.  This function only
@@ -373,6 +378,12 @@ func (d *Dispatcher) matchingWebhooks(ctx context.Context, p store.Principal, do
 		}
 		for _, h := range hooks {
 			if _, dup := seen[h.ID]; dup {
+				continue
+			}
+			// The listing holds the webhooks of every account in the
+			// domain; each of those receives its own account's mail alone.
+			if h.OwnerKind == store.WebhookOwnerPrincipal &&
+				h.OwnerID != strconv.FormatUint(uint64(p.ID), 10) {
 				continue
 			}
 			seen[h.ID] = struct{}{}
@@ -397,7 +408,32 @@ func (d *Dispatcher) matchingWebhooks(ctx context.Context, p store.Principal, do
 		seen[h.ID] = struct{}{}
 		out = append(out, h)
 	}
-	return out
+	return d.withinReach(ctx, out, func(reach *adminreach.Reach) (bool, error) {
+		return reach.Account(ctx, p.ID)
+	})
+}
+
+// withinReach drops the webhooks whose maker, a domain operator, may not
+// see the mail at hand. A maker or a decision that cannot be read drops the
+// webhook.
+func (d *Dispatcher) withinReach(ctx context.Context, hooks []store.Webhook, may func(*adminreach.Reach) (bool, error)) []store.Webhook {
+	return slices.DeleteFunc(hooks, func(h store.Webhook) bool {
+		if h.CreatedBy == 0 {
+			return false
+		}
+		maker, err := d.store.Meta().GetPrincipalByID(ctx, h.CreatedBy)
+		ok := false
+		if err == nil {
+			ok, err = may(adminreach.New(ctx, d.store.Meta(), d.clock.Now(), maker))
+		}
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			d.logger.Warn("protowebhook: decide operator reach",
+				"activity", observe.ActivityInternal,
+				"webhook_id", uint64(h.ID),
+				"err", err.Error())
+		}
+		return err != nil || !ok
+	})
 }
 
 // principalDomain extracts the domain part of a principal's canonical
@@ -474,7 +510,11 @@ func (d *Dispatcher) MatchingSyntheticHooks(ctx context.Context, domain string) 
 			out = append(out, h)
 		}
 	}
-	return out
+	// A synthetic recipient has no account; an operator's webhook takes it
+	// while the operator administers the domain.
+	return d.withinReach(ctx, out, func(reach *adminreach.Reach) (bool, error) {
+		return reach.Domain(domain), nil
+	})
 }
 
 // DispatchSynthetic enqueues one webhook delivery per matching
