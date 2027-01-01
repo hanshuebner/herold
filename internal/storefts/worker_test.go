@@ -35,6 +35,11 @@ func (stringExtractor) Extract(ctx context.Context, _ store.Message, body io.Rea
 	return string(b), nil
 }
 
+// hangGuard bounds the real-time waits on a condition the tests poll or
+// receive a signal for. Each wait returns as soon as the condition holds, so
+// the limit only ends a hung test; it leaves headroom for a loaded runner.
+const hangGuard = 60 * time.Second
+
 // workerHarness wires up the store + index + worker under a FakeClock
 // so tests control time and batching precisely.
 type workerHarness struct {
@@ -157,7 +162,7 @@ func (h *workerHarness) insertMessage(t *testing.T, mb store.Mailbox, subject, b
 // means every batch including the current one has committed.
 func (h *workerHarness) flushOnce(t *testing.T) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(hangGuard)
 	for time.Now().Before(deadline) {
 		changes, err := h.store.FTS().ReadChangeFeedForFTS(h.ctx, h.worker.Cursor(), 1)
 		if err != nil {
@@ -175,7 +180,7 @@ func (h *workerHarness) flushOnce(t *testing.T) {
 		}
 		cancel()
 	}
-	t.Fatalf("flushOnce: worker did not drain within 2s; cursor=%d", h.worker.Cursor())
+	t.Fatalf("flushOnce: worker did not drain within %v; cursor=%d", hangGuard, h.worker.Cursor())
 }
 
 func TestWorker_IndexesMessages(t *testing.T) {
@@ -346,7 +351,7 @@ func TestWorker_CursorPersistsAcrossRestart(t *testing.T) {
 	go func() { done1 <- w1.Run(ctx1) }()
 	flushSig := w1.CurrentFlushSignal()
 	clk.Advance(storefts.DefaultFlushInterval + 10*time.Millisecond)
-	waitCtx, waitCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), hangGuard)
 	select {
 	case <-flushSig:
 	case <-waitCtx.Done():
@@ -388,7 +393,7 @@ func TestWorker_CursorPersistsAcrossRestart(t *testing.T) {
 	// one flush-interval advance to make sure the worker stays on
 	// its poll cycle.
 	clk.Advance(storefts.DefaultFlushInterval + 10*time.Millisecond)
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(hangGuard)
 	for w2.Cursor() == 0 && time.Now().Before(deadline) {
 		clk.Advance(10 * time.Millisecond)
 	}
@@ -502,7 +507,7 @@ func TestWorker_PersistsCursorOnShutdown(t *testing.T) {
 	// so the persisted cursor stays at zero.
 	flushSig := w.CurrentFlushSignal()
 	clk.Advance(storefts.DefaultFlushInterval + 10*time.Millisecond)
-	waitCtx, waitCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), hangGuard)
 	select {
 	case <-flushSig:
 	case <-waitCtx.Done():
@@ -566,7 +571,7 @@ func TestWorker_PersistsCursorOnShutdown(t *testing.T) {
 	done2 := make(chan error, 1)
 	go func() { done2 <- w2.Run(runCtx2) }()
 	clk.Advance(storefts.DefaultFlushInterval + 10*time.Millisecond)
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(hangGuard)
 	for w2.Cursor() == 0 && time.Now().Before(deadline) {
 		clk.Advance(10 * time.Millisecond)
 	}

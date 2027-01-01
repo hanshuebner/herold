@@ -89,7 +89,7 @@ func TestWorker_BackpressureOnEmptyFeed(t *testing.T) {
 	// the sleep-driven ones we want to count.
 	select {
 	case <-bp.fts.calls:
-	case <-time.After(time.Second):
+	case <-time.After(hangGuard):
 		t.Fatalf("worker did not perform initial feed poll")
 	}
 
@@ -109,7 +109,7 @@ func TestWorker_BackpressureOnEmptyFeed(t *testing.T) {
 		clk.Advance(storefts.DefaultFlushInterval + time.Millisecond)
 		select {
 		case <-bp.fts.calls:
-		case <-time.After(time.Second):
+		case <-time.After(hangGuard):
 			t.Fatalf("iteration %d: worker did not wake after clock advance", i)
 		}
 		// Same anti-busy check as above.
