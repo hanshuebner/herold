@@ -22,6 +22,10 @@ import (
 // afternoon.
 const DefaultHoldWindow = 72 * time.Hour
 
+// MaxConcurrentRedeliveries is the number of identities the retry loop
+// delivers for at the same time, each over one SMTP session.
+const MaxConcurrentRedeliveries = 8
+
 // interruptedReason is the diagnostic of an attempt that left no result.
 const interruptedReason = "delivery abandoned: an earlier attempt was interrupted; the message may have been delivered and is not sent again"
 
@@ -146,6 +150,14 @@ type Retryer struct {
 	// retry loop and the OAuth callback handle a parked row one at a time.
 	identityLocks sync.Map
 	own           Attempts
+	// slots bounds the redeliveries of all passes together.
+	slots     chan struct{}
+	slotsOnce sync.Once
+	// dispatching is held by the one pass that hands identities to slots.
+	dispatching sync.Mutex
+	// resume holds, per identity id, the sendKey of the row whose attempt
+	// lost its connection; the next turn starts after it.
+	resume sync.Map
 	// unmarkedDone is set once no pending row without a mark is left.
 	unmarkedDone atomic.Bool
 }
@@ -213,11 +225,14 @@ func (r *Retryer) holdWindow() time.Duration {
 	return DefaultHoldWindow
 }
 
-// RetryHeld runs one pass over every identity with parked submissions and
-// retries them with the identity's current config. Identities are handled side
-// by side, so a server that is slow to answer holds up only its own. The server
-// calls it on a fixed interval (re #131); a pass skips the identities an
-// earlier one still works on.
+// RetryHeld runs one pass over every identity with parked submissions. The
+// server calls it on a fixed interval (re #131), and passes may overlap.
+//
+// A pass first settles what needs no connection: recorded results,
+// notifications, interrupted attempts, expired and unconfigured rows. It then
+// redelivers for at most MaxConcurrentRedeliveries identities at a time, a
+// limit all passes share. One pass at a time waits for free slots, so the
+// others end after settling and deadlines are met while every slot is taken.
 func (r *Retryer) RetryHeld(ctx context.Context) {
 	r.endUnmarked(ctx)
 	ids, err := r.Meta.ListIdentitiesWithHeldSubmissions(ctx)
@@ -226,15 +241,86 @@ func (r *Retryer) RetryHeld(ctx context.Context) {
 			slog.String("activity", observe.ActivityInternal),
 			slog.String("err", err.Error()))
 	}
-	var wg sync.WaitGroup
+	var waiting []string
 	for _, identityID := range ids {
+		if r.settleIdentity(ctx, identityID) {
+			waiting = append(waiting, identityID)
+		}
+	}
+	r.deliver(ctx, waiting)
+}
+
+// deliver redelivers for each identity as slots become free, and returns when
+// the ones it started have ended.
+func (r *Retryer) deliver(ctx context.Context, identityIDs []string) {
+	if len(identityIDs) == 0 || !r.dispatching.TryLock() {
+		return
+	}
+	r.slotsOnce.Do(func() { r.slots = make(chan struct{}, MaxConcurrentRedeliveries) })
+	var wg sync.WaitGroup
+dispatch:
+	for _, identityID := range identityIDs {
+		select {
+		case r.slots <- struct{}{}:
+		case <-ctx.Done():
+			break dispatch
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer func() { <-r.slots }()
 			r.retryHeldIdentity(ctx, identityID)
 		}()
 	}
+	// A later pass may dispatch while these run.
+	r.dispatching.Unlock()
 	wg.Wait()
+}
+
+// settleIdentity completes what can be completed without a connection and
+// reports whether rows are left to be delivered.
+func (r *Retryer) settleIdentity(ctx context.Context, identityID string) bool {
+	unlock, ok := r.tryLockIdentity(identityID)
+	if !ok {
+		return false
+	}
+	defer unlock()
+	_, rows := r.deliverable(ctx, identityID)
+	return len(rows) > 0
+}
+
+// retryHeldIdentity is the turn of one identity in a slot.
+func (r *Retryer) retryHeldIdentity(ctx context.Context, identityID string) {
+	unlock, ok := r.tryLockIdentity(identityID)
+	if !ok {
+		return
+	}
+	defer unlock()
+	sub, rows := r.deliverable(ctx, identityID)
+	r.redeliver(ctx, identityID, sub, rows)
+}
+
+// deliverable settles the identity's rows and returns its config with the ones
+// that are to be delivered through it. Called with the lock held.
+func (r *Retryer) deliverable(ctx context.Context, identityID string) (store.IdentitySubmission, []store.EmailSubmissionRow) {
+	rows := r.settleHeld(ctx, identityID)
+	if len(rows) == 0 {
+		return store.IdentitySubmission{}, nil
+	}
+	sub, err := r.Meta.GetIdentitySubmission(ctx, identityID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		r.abandonUnconfigured(ctx, rows)
+	case err != nil:
+		// The config may well exist: the rows stay parked for the next pass.
+		r.logger().LogAttrs(ctx, slog.LevelWarn, "extsubmit.retryer: get submission",
+			slog.String("identity_id", identityID),
+			slog.String("activity", observe.ActivityInternal),
+			slog.String("err", err.Error()))
+	default:
+		return sub, rows
+	}
+	return store.IdentitySubmission{}, nil
 }
 
 // endUnmarked ends the submissions that are pending with neither a mark nor a
@@ -279,33 +365,6 @@ func (r *Retryer) endUnmarkedRow(ctx context.Context, identityID, id string) {
 		slog.String("submission_id", id),
 		slog.String("activity", observe.ActivityUser))
 	r.abandon(ctx, row, OutcomePermanent, interruptedReason, decodeProps(row))
-}
-
-// retryHeldIdentity completes what can be completed without a config, then
-// reads the identity's config for the rows that are still to be delivered.
-func (r *Retryer) retryHeldIdentity(ctx context.Context, identityID string) {
-	unlock, ok := r.tryLockIdentity(identityID)
-	if !ok {
-		return
-	}
-	defer unlock()
-	rows := r.settleHeld(ctx, identityID)
-	if len(rows) == 0 {
-		return
-	}
-	sub, err := r.Meta.GetIdentitySubmission(ctx, identityID)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		r.abandonUnconfigured(ctx, rows)
-	case err != nil:
-		// The config may well exist: the rows stay parked for the next pass.
-		r.logger().LogAttrs(ctx, slog.LevelWarn, "extsubmit.retryer: get submission",
-			slog.String("identity_id", identityID),
-			slog.String("activity", observe.ActivityInternal),
-			slog.String("err", err.Error()))
-	default:
-		r.redeliver(ctx, identityID, sub, rows)
-	}
 }
 
 // RetryForIdentity attempts redelivery for every submission parked under
@@ -389,9 +448,34 @@ func (r *Retryer) redeliver(ctx context.Context, identityID string, sub store.Id
 		slog.String("identity_id", identityID),
 		slog.String("activity", observe.ActivityUser),
 		slog.Int("count", len(rows)))
-	for _, row := range rows {
-		r.retryRow(ctx, row, sub)
+	// A lost connection ends the turn, so that a server that does not answer
+	// holds its slot for one attempt. The next turn starts with the row that
+	// follows, which keeps one failing message from holding back the others.
+	if last, ok := r.resume.LoadAndDelete(identityID); ok {
+		rows = after(rows, last.(sendKey))
 	}
+	for _, row := range rows {
+		if r.retryRow(ctx, row, sub) {
+			r.resume.Store(identityID, sendKey{row.SendAtUs, row.ID})
+			return
+		}
+	}
+}
+
+// sendKey is the order in which the store lists parked rows.
+type sendKey struct {
+	sendAtUs int64
+	id       string
+}
+
+// after rotates rows so that the first one behind k leads.
+func after(rows []store.EmailSubmissionRow, k sendKey) []store.EmailSubmissionRow {
+	for i, row := range rows {
+		if row.SendAtUs > k.sendAtUs || (row.SendAtUs == k.sendAtUs && row.ID > k.id) {
+			return append(rows[i:len(rows):len(rows)], rows[:i]...)
+		}
+	}
+	return rows
 }
 
 // abandonUnconfigured fails submissions parked under an identity that has no
@@ -484,8 +568,9 @@ func (r *Retryer) finishNotice(ctx context.Context, row store.EmailSubmissionRow
 
 // retryRow attempts one redelivery of a row within its hold window. On an
 // accepted or permanently refused attempt the row is concluded; otherwise it
-// stays parked for the next held-submission retry loop cycle (re #131).
-func (r *Retryer) retryRow(ctx context.Context, row store.EmailSubmissionRow, sub store.IdentitySubmission) {
+// stays parked for the next held-submission retry loop cycle (re #131). It
+// reports whether the attempt lost its connection to the server.
+func (r *Retryer) retryRow(ctx context.Context, row store.EmailSubmissionRow, sub store.IdentitySubmission) (lost bool) {
 	props := decodeProps(row)
 
 	// Read message body for re-submission.
@@ -496,13 +581,13 @@ func (r *Retryer) retryRow(ctx context.Context, row store.EmailSubmissionRow, su
 			slog.String("activity", observe.ActivityInternal),
 			slog.String("err", err.Error()))
 		// Leave parked; will retry on next sweep.
-		return
+		return false
 	}
 	if msg.Blob.Hash == "" {
 		r.logger().LogAttrs(ctx, slog.LevelError, "extsubmit.retryer: message has empty blob hash",
 			slog.String("submission_id", row.ID),
 			slog.String("activity", observe.ActivityInternal))
-		return
+		return false
 	}
 
 	body, err := r.Blobs.Get(ctx, msg.Blob.Hash)
@@ -513,7 +598,7 @@ func (r *Retryer) retryRow(ctx context.Context, row store.EmailSubmissionRow, su
 			slog.String("activity", observe.ActivityInternal),
 			slog.String("err", err.Error()))
 		// Leave parked; transient blob read failure.
-		return
+		return false
 	}
 	defer body.Close()
 
@@ -524,7 +609,7 @@ func (r *Retryer) retryRow(ctx context.Context, row store.EmailSubmissionRow, su
 			slog.String("submission_id", row.ID),
 			slog.String("activity", observe.ActivityInternal),
 			slog.String("err", err.Error()))
-		return
+		return false
 	}
 
 	env := Envelope{
@@ -537,16 +622,17 @@ func (r *Retryer) retryRow(ctx context.Context, row store.EmailSubmissionRow, su
 	// During shutdown the row stays parked for the next process.
 	attempt, done, ok := r.attempts().Begin(ctx, row.ID)
 	if !ok {
-		return
+		return false
 	}
 	defer done()
 
 	// Mark the attempt ahead of it; without the mark nothing is sent.
 	props.Attempting = true
 	if !r.write(ctx, row, rowWrite{held: true, undo: row.UndoStatus, props: props}) {
-		return
+		return false
 	}
 	outcome := r.Submit.Submit(attempt, sub, env)
+	lost = outcome.State == OutcomeUnreachable || outcome.Uncertain
 	props.Attempting = false
 	// The result is stored even when the caller has gone away meanwhile.
 	ctx = context.WithoutCancel(ctx)
@@ -594,6 +680,7 @@ func (r *Retryer) retryRow(ctx context.Context, row store.EmailSubmissionRow, su
 			r.keep(row.ID, w)
 		}
 	}
+	return lost
 }
 
 // write stores w and bumps the JMAP EmailSubmission state so push clients

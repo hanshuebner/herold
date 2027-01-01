@@ -208,6 +208,28 @@ func failureNoticeMessageID(submissionID, rcpt, domain string) string {
 	return "external-failure." + hex.EncodeToString(sum[:16]) + "@" + domain
 }
 
+// originalOf describes the message of a submission for its failure notices.
+func (h *handlerSet) originalOf(ctx context.Context, pid store.PrincipalID, submissionID string) (*queue.DSNOriginal, error) {
+	row, err := h.store.Meta().GetEmailSubmission(ctx, submissionID)
+	if errors.Is(err, store.ErrNotFound) {
+		return &queue.DSNOriginal{Unavailable: true}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("look up submission: %w", err)
+	}
+	original := &queue.DSNOriginal{Sent: time.UnixMicro(row.SendAtUs)}
+	msg, err := h.store.Meta().GetMessage(ctx, row.EmailID)
+	switch {
+	case errors.Is(err, store.ErrNotFound) || (err == nil && msg.PrincipalID != pid):
+		original.Unavailable = true
+	case err != nil:
+		return nil, fmt.Errorf("look up message: %w", err)
+	default:
+		original.Subject = msg.Envelope.Subject
+	}
+	return original, nil
+}
+
 // deliverFailureNotices builds and inserts one RFC 3464 delivery-status
 // notification (the same shape queue.BuildDSN produces for a permanent
 // local-queue failure) into p's Inbox for every entry in failed, and
@@ -236,6 +258,10 @@ func (h *handlerSet) deliverFailureNotices(
 	domain := domainOf(mailFrom)
 	dsnFrom := "postmaster@" + domain
 	now := h.clk.Now()
+	original, err := h.originalOf(ctx, p.ID, submissionID)
+	if err != nil {
+		return nil, err
+	}
 	var blobIDs []string
 	var errs []error
 	for _, ro := range failed {
@@ -258,6 +284,7 @@ func (h *handlerSet) deliverFailureNotices(
 			StatusCode:     dsnStatusCodeFor(ro.Category),
 			MessageID:      "<" + msgID + ">",
 			Now:            now,
+			Original:       original,
 		})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("build dsn: %w", err))

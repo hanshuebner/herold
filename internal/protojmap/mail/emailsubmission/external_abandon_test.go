@@ -42,6 +42,8 @@ type faultMeta struct {
 	// beforeNotice runs once, when a notification looks for the Inbox;
 	// afterInsert runs once, after a message insert.
 	beforeNotice, afterInsert func()
+	// subject, when set, replaces the subject of every message read.
+	subject string
 }
 
 func (m *faultMeta) GetIdentitySubmission(ctx context.Context, id string) (store.IdentitySubmission, error) {
@@ -81,7 +83,11 @@ func (m *faultMeta) GetMessage(ctx context.Context, id store.MessageID) (store.M
 		m.failReads--
 		return store.Message{}, errLocked
 	}
-	return m.Metadata.GetMessage(ctx, id)
+	msg, err := m.Metadata.GetMessage(ctx, id)
+	if err == nil && m.subject != "" {
+		msg.Envelope.Subject = m.subject
+	}
+	return msg, err
 }
 
 func (m *faultMeta) UpdateEmailSubmissionHeld(ctx context.Context, id string, held bool, undo string, props []byte) error {

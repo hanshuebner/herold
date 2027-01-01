@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -54,8 +55,10 @@ func (f *gateFakeExternalSubmitter) Submit(_ context.Context, _ store.IdentitySu
 
 // fakeExternalRouter implements ExternalRouter with configurable responses.
 type fakeExternalRouter struct {
-	has    bool
-	cfg    store.IdentitySubmission
+	has bool
+	cfg store.IdentitySubmission
+
+	mu     sync.Mutex // guards bumped, which relay goroutines append to
 	bumped []store.PrincipalID
 }
 
@@ -68,6 +71,8 @@ func (r *fakeExternalRouter) SubmissionConfig(_ context.Context, _ store.Princip
 }
 
 func (r *fakeExternalRouter) BumpIdentityPushState(_ context.Context, pid store.PrincipalID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.bumped = append(r.bumped, pid)
 	return nil
 }

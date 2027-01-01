@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/extsubmit"
 	"github.com/hanshuebner/herold/internal/store"
 )
@@ -372,6 +374,12 @@ type lockedMeta struct {
 	*stubRetryMeta
 }
 
+func (m *lockedMeta) ListIdentitiesWithHeldSubmissions(ctx context.Context) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stubRetryMeta.ListIdentitiesWithHeldSubmissions(ctx)
+}
+
 func (m *lockedMeta) ListEmailSubmissionsHeldForReauth(ctx context.Context, id string) ([]store.EmailSubmissionRow, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -415,4 +423,152 @@ func TestRetryHeld_SlowIdentityDoesNotHoldUpOthers(t *testing.T) {
 	}
 	close(sub.release)
 	<-done
+}
+
+// silentSubmitter holds every attempt until release is closed, as servers that
+// do not answer do.
+type silentSubmitter struct {
+	entered chan string
+	release chan struct{}
+
+	mu                    sync.Mutex
+	running, most, called int
+}
+
+func newSilentSubmitter() *silentSubmitter {
+	return &silentSubmitter{entered: make(chan string, 200), release: make(chan struct{})}
+}
+
+func (s *silentSubmitter) Submit(_ context.Context, sub store.IdentitySubmission, _ extsubmit.Envelope) extsubmit.Outcome {
+	s.mu.Lock()
+	s.running++
+	s.called++
+	s.most = max(s.most, s.running)
+	s.mu.Unlock()
+	s.entered <- sub.IdentityID
+	<-s.release
+	s.mu.Lock()
+	s.running--
+	s.mu.Unlock()
+	return extsubmit.Outcome{State: extsubmit.OutcomeOK}
+}
+
+func (s *silentSubmitter) counts() (most, called int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.most, s.called
+}
+
+// fillSlots starts a pass and waits until every slot holds an attempt.
+func fillSlots(t *testing.T, r *extsubmit.Retryer, s *silentSubmitter) (done chan struct{}) {
+	t.Helper()
+	done = make(chan struct{})
+	go func() { defer close(done); r.RetryHeld(context.Background()) }()
+	for range extsubmit.MaxConcurrentRedeliveries {
+		select {
+		case <-s.entered:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("slots not filled")
+		}
+	}
+	return done
+}
+
+// returns runs one pass that must end while the slots are taken.
+func returns(t *testing.T, r *extsubmit.Retryer) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); r.RetryHeld(context.Background()) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("an overlapping pass waits for a slot")
+	}
+}
+
+func TestRetryHeld_BoundsRedeliveriesAcrossPasses(t *testing.T) {
+	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	stub := &stubRetryMeta{}
+	for i := range 90 {
+		id := fmt.Sprintf("id%02d", i)
+		stub.rows = append(stub.rows, makeHeldRow("s-"+id, id, clk.Now().Add(time.Hour)))
+	}
+	sub := newSilentSubmitter()
+	r := &extsubmit.Retryer{Meta: &lockedMeta{stubRetryMeta: stub}, Blobs: &stubBlobGetter{data: []byte("x")}, Submit: sub, Now: clk.Now}
+	first := fillSlots(t, r, sub)
+	for range 3 {
+		clk.Advance(5 * time.Minute)
+		returns(t, r)
+	}
+	if most, called := sub.counts(); most != extsubmit.MaxConcurrentRedeliveries || called != most {
+		t.Errorf("running = %d, calls = %d, want %d", most, called, extsubmit.MaxConcurrentRedeliveries)
+	}
+	close(sub.release)
+	<-first
+	if most, called := sub.counts(); most != extsubmit.MaxConcurrentRedeliveries || called != 90 {
+		t.Errorf("most = %d, calls = %d, want %d and 90", most, called, extsubmit.MaxConcurrentRedeliveries)
+	}
+}
+
+func TestRetryHeld_ExpiryNeedsNoSlot(t *testing.T) {
+	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	stub := &stubRetryMeta{}
+	for i := range extsubmit.MaxConcurrentRedeliveries {
+		id := fmt.Sprintf("silent%d", i)
+		stub.rows = append(stub.rows, makeHeldRow("s-"+id, id, clk.Now().Add(100*time.Hour)))
+	}
+	stub.rows = append(stub.rows, makeHeldRow("expiring", "other", clk.Now().Add(time.Hour)))
+	recorded := makeHeldRow("recorded", "third", clk.Now().Add(100*time.Hour))
+	recorded.Properties = []byte(`{"rcptTo":["b@c.test"],"extState":"permanent","noticePending":true,` +
+		`"recipientOutcomes":{"b@c.test":{"accepted":false}}}`)
+	meta := &lockedMeta{stubRetryMeta: stub}
+	sub := newSilentSubmitter()
+	r := &extsubmit.Retryer{Meta: meta, Blobs: &stubBlobGetter{data: []byte("x")}, Submit: sub, Now: clk.Now}
+	first := fillSlots(t, r, sub)
+
+	meta.mu.Lock()
+	stub.rows = append(stub.rows, recorded)
+	meta.mu.Unlock()
+	clk.Advance(2 * time.Hour)
+	returns(t, r)
+	for _, id := range []string{"expiring", "recorded"} {
+		row, err := meta.GetEmailSubmission(context.Background(), id)
+		if err != nil || row.HeldForReauth || row.UndoStatus != "final" {
+			t.Errorf("%s not concluded while the slots are taken: %+v (%v)", id, row, err)
+		}
+	}
+	close(sub.release)
+	<-first
+}
+
+// scriptedSubmitter records the submissions it is asked to send and loses the
+// connection while down.
+type scriptedSubmitter struct {
+	down bool
+	sent []string
+}
+
+func (s *scriptedSubmitter) Submit(_ context.Context, _ store.IdentitySubmission, env extsubmit.Envelope) extsubmit.Outcome {
+	s.sent = append(s.sent, env.CorrelationID)
+	if s.down {
+		return extsubmit.Outcome{State: extsubmit.OutcomeUnreachable, Diagnostic: "timeout"}
+	}
+	return extsubmit.Outcome{State: extsubmit.OutcomeOK}
+}
+
+func TestRetryHeld_LostConnectionEndsTheTurn(t *testing.T) {
+	deadline := time.Now().Add(time.Hour)
+	meta := &stubRetryMeta{rows: []store.EmailSubmissionRow{
+		makeHeldRow("a", "id", deadline), makeHeldRow("b", "id", deadline), makeHeldRow("c", "id", deadline),
+	}}
+	sub := &scriptedSubmitter{down: true}
+	r := &extsubmit.Retryer{Meta: meta, Blobs: &stubBlobGetter{data: []byte("x")}, Submit: sub}
+	for range 4 {
+		r.RetryHeld(context.Background())
+	}
+	sub.down = false
+	r.RetryHeld(context.Background())
+	if got := strings.Join(sub.sent, ""); got != "abcabca" {
+		t.Errorf("attempts = %q", got)
+	}
 }
