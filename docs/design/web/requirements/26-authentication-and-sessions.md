@@ -51,6 +51,15 @@ Operations that mint or change a long-lived credential or security setting on th
 |----|-------------|
 | REQ-AS-27 | API-key creation, app-password creation, external-submission-credential creation/update, password change, and TOTP disable use the standard mutating-request step-up flow (REQ-AS-22): on a `403 step_up_required` the request is queued, the TOTP modal is presented, and on success the action is resubmitted once. When the server permits the operation without elevation (the principal has no TOTP enrolled, server REQ-AUTH-78), the operation succeeds on the first request and no modal appears. The client does not pre-gate these on TOTP-enrollment state; it reacts to the server's `403 step_up_required` so the enrolled/not-enrolled decision stays server-authoritative. |
 
+## Confirmation at an external provider
+
+A provider that counts as a second factor (server REQ-AUTH-83) confirms a session in place of a TOTP code. These requirements apply to the suite and the admin SPA, wherever REQ-AS-20..27 present the step-up modal.
+
+| ID | Requirement |
+|----|-------------|
+| REQ-AS-28 | The step-up modal is built from `step_up_methods` (403 body, `whoami`, `auth/me`). For each entry of `providers` it shows a button "Mit <name> bestaetigen" (with the umlaut in the UI string) above the TOTP field; the first has focus, also on entry to the admin SPA (REQ-AS-21). The TOTP field appears when `totp` is true. The enrollment prompt (REQ-AS-25) appears when neither is available. |
+| REQ-AS-29 | The button opens the provider in a popup window and resumes the queued action on the `herold:step-up` message (server REQ-AUTH-83), matched on `state`. A blocked popup uses the full-page flow: the page keeps unsaved input, goes to the provider, and on return reads the result from `sessionStorage["herold:step-up"]` and restores the place and input. A refusal shows an inline message for its `reason` and keeps the modal open. |
+
 ## Session management
 
 The suite exposes the principal's active sessions in Settings so they can monitor concurrent access and revoke sessions remotely (REQ-AUTH-77).

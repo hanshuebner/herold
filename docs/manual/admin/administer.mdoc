@@ -1000,6 +1000,48 @@ curl -X POST https://mail.example.com/api/v1/oidc/providers \
   identity with a verified email; leave them off to admit only linked
   accounts.
 
+### Count the provider as a second factor
+
+A provider whose sign-in is itself strong can confirm admin rights and
+sensitive changes in place of a TOTP code. With Pocket ID that is a
+passkey: a touch of the security key, or Touch ID. The setting is off by
+default and a superadmin's to change:
+
+```bash
+herold oidc provider update PocketID --second-factor
+herold oidc provider update PocketID --second-factor=false
+```
+
+(`--second-factor` on `oidc provider add`, or `second_factor` in the REST
+call, sets it at registration.) For every account linked to the provider:
+
+- A sign-in at the provider that has just authenticated the person
+  (at most five minutes ago) with an accepted method starts elevated,
+  like a sign-in with password and TOTP code. A sign-in that reuses an
+  older session of the provider starts without elevation.
+- A web session confirms at the provider when admin rights or a
+  sensitive change ask for it. Herold asks the provider for a new
+  authentication each time.
+- An account with the admin role needs no TOTP, and the role can be
+  granted to a linked account without TOTP.
+- Adding TOTP, adding or removing a sign-in provider, creating API keys
+  and changing the password need that confirmation, as they do for an
+  account with TOTP.
+
+The accepted methods are the values of the `amr` claim in the provider's
+ID token. The default is `phr`, which Pocket ID reports for a passkey; a
+sign-in with a one-time code (`otp`) does not count. Name others with
+`--second-factor-amr`. The provider also has to report `auth_time`.
+
+Pocket ID reports the method of its own session: a person whose Pocket ID
+session began with a one-time code signs out there and signs in with the
+passkey once.
+
+Switching the setting on trusts the links that exist: review them with
+`herold oidc link-list`. Apps signed in with a token (the Android app)
+confirm sensitive changes with a TOTP code, so an account that uses one
+for such changes keeps TOTP enrolled.
+
 ### Send the sign-in page straight to the provider
 
 Where people sign in through the provider as a rule, the Suite's sign-in
@@ -1074,7 +1116,8 @@ herold oidc link-delete user@example.com PocketID
 
 Sign-ins, links and refused callbacks are recorded in the audit log
 (`auth.login` with `method=oidc`, `oidc.link.create`,
-`auth.oidc.callback`).
+`auth.oidc.callback`). Confirmations at a second-factor provider, granted
+and refused, are recorded as `auth.step_up` with the method and provider.
 
 ## Chat / calendar / contacts admin (Phase 2)
 
