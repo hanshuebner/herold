@@ -45,6 +45,8 @@ function isProse(value: string): boolean {
 
 /** Visible texts of one file that contain the word. */
 function hardCoded(path: string, source: string): string[] {
+  // Parsing every source takes seconds; a file without the word has no match.
+  if (!WORD.test(source)) return [];
   const component = path.endsWith('.svelte') ? source : `<script lang="ts">${source}</script>`;
   const found: string[] = [];
 
