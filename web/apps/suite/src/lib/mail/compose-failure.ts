@@ -37,7 +37,8 @@ export interface ExternalSubmissionFailureArgs {
  * Surface a transient toast for an external submission failure.
  *
  * For `auth-failed`: includes a "Re-authenticate" action that navigates
- * to Settings > Account scoped to the Identity.
+ * to Settings > Account scoped to the Identity, or to the settings page of
+ * the sub-account for a separated identity (re #636).
  *
  * For `unreachable`: shows the toast without the re-auth button (re-auth
  * won't fix transport failures).
@@ -60,19 +61,50 @@ export function showExternalSubmissionFailure(
       // Keep the toast until dismissed; the user must act on auth failures.
       timeoutMs: 0,
       actionLabel: 'Re-authenticate',
-      undo: () => {
-        // Navigate to Settings > Account, scoped to this identity.
-        // The route /settings/account opens the identity list; the identity
-        // id in the param lets SettingsView open the edit dialog pre-scrolled
-        // to the submission section.
-        router.navigate(`/settings/account?identity=${encodeURIComponent(identityId)}&action=reauth`);
-      },
+      undo: () => void openSignIn(identityId),
     });
   } else {
     // For unreachable / permanent / transient failures the user cannot
     // self-service in the app — surface the message with a reasonable timeout.
     toast.show({
       message,
+      kind: 'error',
+      timeoutMs: 8000,
+    });
+  }
+}
+
+/**
+ * Opens the settings view that holds the identity's sign-in. The account
+ * modules load with the click, so composing does not depend on them.
+ */
+async function openSignIn(identityId: string): Promise<void> {
+  try {
+    const [{ subAccounts }, { settingsPathFor }] = await Promise.all([
+      import('./sub-accounts.svelte'),
+      import('../external-accounts/repair'),
+    ]);
+    const sub = subAccounts.list.find((e) => e.identity?.id === identityId);
+    if (!sub) {
+      // SettingsView opens the identity editor at its submission section.
+      router.navigate(`/settings/account?identity=${encodeURIComponent(identityId)}&action=reauth`);
+      return;
+    }
+    // A separated identity is listed by its sub-account alone.
+    const path = await settingsPathFor({
+      kind: 'smtp',
+      id: identityId,
+      account: sub.name,
+      auth: 'password',
+      state: 'refused',
+      sub_account: { id: sub.accountId, name: sub.name },
+    });
+    if (path) router.navigate(path);
+  } catch (err) {
+    toast.show({
+      message: t('externalAccounts.repairFailed', {
+        error: err instanceof Error ? err.message : String(err),
+      }),
       kind: 'error',
       timeoutMs: 8000,
     });

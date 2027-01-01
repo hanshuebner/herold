@@ -34,6 +34,14 @@ vi.mock('../router/router.svelte', () => ({
   },
 }));
 
+const subList = vi.hoisted(() => [] as unknown[]);
+vi.mock('./sub-accounts.svelte', () => ({ subAccounts: { list: subList } }));
+vi.mock('../external-accounts/repair', () => ({
+  settingsPathFor: vi.fn(async (a: { sub_account: { id: string } }) => {
+    return `/settings/accounts/${a.sub_account.id}?repair=smtp`;
+  }),
+}));
+
 // Import mocks after vi.mock declarations.
 const { toast } = await import('../toast/toast.svelte');
 const { router } = await import('../router/router.svelte');
@@ -122,7 +130,7 @@ describe('showExternalSubmissionFailure', () => {
     expect(spec.message).toContain('Authentication failed');
   });
 
-  it('auth-failed: Re-authenticate navigates to settings with identity param', () => {
+  it('auth-failed: Re-authenticate navigates to settings with identity param', async () => {
     showExternalSubmissionFailure({
       category: 'auth-failed',
       identityId: 'id-abc',
@@ -132,11 +140,23 @@ describe('showExternalSubmissionFailure', () => {
     // Invoke the undo (re-auth) action.
     spec.undo!();
 
-    expect(router.navigate).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledOnce());
     const navArg = vi.mocked(router.navigate).mock.calls[0]![0] as string;
     expect(navArg).toContain('/settings/account');
     expect(navArg).toContain('identity=id-abc');
     expect(navArg).toContain('action=reauth');
+  });
+
+  it('auth-failed of a separated identity: re-auth opens the sub-account page', async () => {
+    subList.push({ accountId: 'a7', name: 'sep@example.test', identity: { id: 'id-sep' } });
+
+    showExternalSubmissionFailure({ category: 'auth-failed', identityId: 'id-sep' });
+    vi.mocked(toast.show).mock.calls[0]![0].undo!();
+
+    await vi.waitFor(() =>
+      expect(router.navigate).toHaveBeenCalledWith('/settings/accounts/a7?repair=smtp'),
+    );
+    subList.length = 0;
   });
 
   it('auth-failed: includes diagnostic in message when provided', () => {
