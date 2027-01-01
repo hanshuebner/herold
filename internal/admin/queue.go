@@ -262,8 +262,9 @@ func (d loopbackDeliverer) processListBounce(ctx context.Context, req queue.Deli
 // (REQ-MLIST-13). The poster identity is the authenticated principal of
 // the queue row, as on SMTP submission; relayed bytes carry none and are
 // judged by their own signatures. A refusal by the posting policy or the
-// size limit fails permanently, so the queue sends the sender a failure
-// notice.
+// size limit fails permanently for an authenticated submitter, so the
+// queue sends a failure notice. A refused relayed message ends without
+// one, as its envelope sender is unverified.
 func (d loopbackDeliverer) postToList(ctx context.Context, req queue.DeliveryRequest, res queuedRecipient) (queue.DeliveryOutcome, error) {
 	if d.lists == nil {
 		return queue.DeliveryOutcome{
@@ -292,6 +293,10 @@ func (d loopbackDeliverer) postToList(ctx context.Context, req queue.DeliveryReq
 			Status: queue.DeliveryStatusTransient,
 			Detail: "list post: " + err.Error(),
 		}, nil
+	}
+	authenticated := req.AuthenticatedLocal && req.PrincipalID != 0
+	if !authenticated {
+		return queue.DeliveryOutcome{Status: queue.DeliveryStatusSuccess}, nil
 	}
 	switch result.DropReason {
 	case maillist.DropReasonNotMember, maillist.DropReasonNotAnnouncer:

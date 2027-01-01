@@ -155,9 +155,10 @@ type ExpandInput struct {
 	// retry/resume concept, so Submissions there carry no idempotency
 	// key and fileArchive there is ungated (unchanged S1/S2 behaviour).
 	HeldPostID store.MailingListHeldPostID
-	// IdempotencyPrefix, when non-empty, keys the per-member
-	// submissions of a post that may be expanded again, such as a
-	// queued post whose delivery is retried.
+	// IdempotencyPrefix, when non-empty, marks a post that may be
+	// expanded again, such as a queued post whose delivery is retried:
+	// it keys the per-member submissions, and an existing held post or
+	// archive copy of the message is reused.
 	IdempotencyPrefix string
 }
 
@@ -335,7 +336,7 @@ func (e *Expander) fanOut(ctx context.Context, ml store.MailingList, in ExpandIn
 	// per-held-post latch before filing, so a crash-resumed or
 	// stale-lease-reclaimed call to fanOut for the SAME held post never
 	// files a second copy.
-	archived := e.fileArchive(ctx, ml, shaped, in.Parsed, in.HeldPostID)
+	archived := e.fileArchive(ctx, ml, shaped, in.Parsed, in.HeldPostID, in.IdempotencyPrefix != "")
 
 	if e.TokenSigner == nil {
 		e.Logger.ErrorContext(ctx, "maillist: no TokenSigner wired; fanning out with the S1 list-wide bounce address instead of a per-member VERP token",

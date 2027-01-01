@@ -28,7 +28,8 @@ type ListPost struct {
 
 // PostToList runs the list expander for post with the identity rules of
 // SMTP submission (REQ-MLIST-13, REQ-MLIST-80): the authenticated
-// submitter is the poster. Relayed bytes are verified by their own
+// principal is the poster, which for a submission from a sub-account is
+// its parent. Relayed bytes are verified by their own
 // DKIM/DMARC/ARC; SPF is skipped, as no sending host is known.
 func (s *Server) PostToList(ctx context.Context, post ListPost) (maillist.ExpandResult, error) {
 	if s.mlistExpander == nil {
@@ -48,7 +49,20 @@ func (s *Server) PostToList(ctx context.Context, post ListPost) (maillist.Expand
 	if !post.AuthenticatedLocal {
 		in.Auth = s.ingestMailAuth(ctx, IngestRequest{Body: post.Raw, MailFrom: post.MailFrom})
 	} else if post.SubmitterID != 0 {
-		in.SubmissionPrincipalID = &post.SubmitterID
+		// A sub-account has no credentials, and its address is whatever
+		// the identity it was separated from names; the parent is who
+		// authenticated.
+		p, err := s.store.Meta().GetPrincipalByID(ctx, post.SubmitterID)
+		switch {
+		case err == nil:
+			poster := p.ID
+			if p.IsSubAccount() {
+				poster = p.ParentPrincipalID
+			}
+			in.SubmissionPrincipalID = &poster
+		case !errors.Is(err, store.ErrNotFound):
+			return maillist.ExpandResult{}, fmt.Errorf("protosmtp.PostToList: submitter: %w", err)
+		}
 	}
 	return s.mlistExpander.Expand(ctx, in)
 }

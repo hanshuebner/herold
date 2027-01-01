@@ -31,6 +31,7 @@ package maillist
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/mail"
 	"strings"
@@ -122,7 +123,7 @@ func imapURLPathEscape(s string) string {
 // (dropping mail, or blocking fan-out on an archive-only failure, is the
 // worse failure). Returns true when the post is (now, or already)
 // archived.
-func (e *Expander) fileArchive(ctx context.Context, ml store.MailingList, shaped []byte, parsed mailparse.Message, heldPostID store.MailingListHeldPostID) bool {
+func (e *Expander) fileArchive(ctx context.Context, ml store.MailingList, shaped []byte, parsed mailparse.Message, heldPostID store.MailingListHeldPostID, redeliverable bool) bool {
 	if ml.ArchiveMailboxID == nil {
 		return false
 	}
@@ -152,6 +153,9 @@ func (e *Expander) fileArchive(ctx context.Context, ml store.MailingList, shaped
 			"list", ml.PostingAddress, "err", err.Error())
 		return false
 	}
+	if redeliverable && e.archiveHolds(ctx, ml, parsed.Envelope.MessageID, ref.Hash) {
+		return true
+	}
 	now := e.Clock.Now()
 	msg := store.Message{
 		PrincipalID:  ml.PrincipalID,
@@ -171,6 +175,23 @@ func (e *Expander) fileArchive(ctx context.Context, ml store.MailingList, shaped
 		return false
 	}
 	return true
+}
+
+// archiveHolds reports whether the list principal already has the post,
+// by Message-ID, or by content when it has none. An ARC seal differs
+// between attempts, so content alone does not identify a sealed post.
+func (e *Expander) archiveHolds(ctx context.Context, ml store.MailingList, messageID, blobHash string) bool {
+	var err error
+	if messageID != "" {
+		_, err = e.Meta.GetMessageByMessageIDHeader(ctx, ml.PrincipalID, mailparse.NormalizeMessageID(messageID))
+	} else {
+		_, err = e.Meta.GetMessageByBlobHash(ctx, ml.PrincipalID, blobHash)
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		e.Logger.WarnContext(ctx, "maillist: archive: lookup failed; filing the post",
+			"list", ml.PostingAddress, "err", err.Error())
+	}
+	return err == nil
 }
 
 // envelopeFromParsedMessage extracts the cached envelope fields the

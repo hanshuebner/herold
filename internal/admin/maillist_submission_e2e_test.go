@@ -24,6 +24,7 @@ import (
 	"github.com/hanshuebner/herold/internal/maillist"
 	"github.com/hanshuebner/herold/internal/mailparse"
 	"github.com/hanshuebner/herold/internal/protoadmin"
+	"github.com/hanshuebner/herold/internal/protojmap"
 	"github.com/hanshuebner/herold/internal/queue"
 	"github.com/hanshuebner/herold/internal/store"
 )
@@ -464,6 +465,257 @@ func TestMailingListPost_RetrySubmitsOnce(t *testing.T) {
 		h.settle(t)
 		if n := len(h.sinkCopies(listPostExternal)); n != 1 {
 			t.Errorf("external member copies = %d, want 1", n)
+		}
+	})
+}
+
+// jmapSubmission calls one JMAP method with the submission capability and
+// returns the ids it created, by creation id.
+func (h *listPostHarness) jmapSubmission(t *testing.T, method string, args map[string]any) map[string]string {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{
+		"using": []string{"urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail",
+			"urn:ietf:params:jmap:submission"},
+		"methodCalls": []any{[]any{method, args, "c0"}},
+	})
+	req, err := http.NewRequest(http.MethodPost, "http://"+h.publicAddr+"/jmap", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+listPostAPIKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s: %v", method, err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	var env struct {
+		MethodResponses [][]json.RawMessage `json:"methodResponses"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil || len(env.MethodResponses) != 1 {
+		t.Fatalf("%s: %s", method, raw)
+	}
+	var out struct {
+		Created map[string]struct {
+			ID string `json:"id"`
+		} `json:"created"`
+		NotCreated map[string]any `json:"notCreated"`
+		NotUpdated map[string]any `json:"notUpdated"`
+	}
+	if err := json.Unmarshal(env.MethodResponses[0][1], &out); err != nil ||
+		len(out.NotCreated)+len(out.NotUpdated) != 0 {
+		t.Fatalf("%s: %s", method, raw)
+	}
+	ids := map[string]string{}
+	for k, v := range out.Created {
+		ids[k] = v.ID
+	}
+	return ids
+}
+
+// postFromSubAccount has alice separate an identity with address into a
+// sub-account and submit a post to ml from that account and address. It
+// returns the sub-account.
+func (h *listPostHarness) postFromSubAccount(t *testing.T, address string, ml store.MailingList) store.Principal {
+	t.Helper()
+	ctx := context.Background()
+	acct := jmapAccountID(t, h.publicAddr, listPostAPIKey)
+	identity := h.jmapSubmission(t, "Identity/set", map[string]any{"accountId": acct,
+		"create": map[string]any{"i": map[string]any{"name": "x", "email": address}}})["i"]
+	// Stands in for the verification of address, which separating it
+	// into an account of its own takes.
+	h.settle(t)
+	if err := h.st.Meta().MarkIdentityVerified(ctx, identity); err != nil {
+		t.Fatalf("MarkIdentityVerified: %v", err)
+	}
+	h.jmapSubmission(t, "Identity/set", map[string]any{"accountId": acct,
+		"update": map[string]any{identity: map[string]any{"separated": true}}})
+	sub, err := h.st.Meta().GetPrincipalByEmail(ctx, address)
+	if err != nil || !sub.IsSubAccount() {
+		t.Fatalf("sub-account for %s: %v %+v", address, err, sub)
+	}
+	subAcct := string(protojmap.AccountIDForPrincipal(sub.ID))
+	sent := jmapFindMailboxByRole(t, h.publicAddr, listPostAPIKey, subAcct, "sent")
+	email := h.jmapSubmission(t, "Email/set", map[string]any{"accountId": subAcct,
+		"create": map[string]any{"m": map[string]any{
+			"mailboxIds": map[string]bool{sent: true},
+			"from":       []map[string]string{{"email": address}},
+			"to":         []map[string]string{{"email": ml.PostingAddress}},
+			"subject":    "from a sub-account",
+			"bodyValues": map[string]any{"1": map[string]any{"value": "hi"}},
+			"textBody":   []map[string]any{{"partId": "1", "type": "text/plain"}},
+		}}})["m"]
+	h.jmapSubmission(t, "EmailSubmission/set", map[string]any{"accountId": subAcct,
+		"create": map[string]any{"s": map[string]any{"identityId": identity, "emailId": email,
+			"envelope": map[string]any{
+				"mailFrom": map[string]any{"email": address},
+				"rcptTo":   []map[string]any{{"email": ml.PostingAddress}},
+			}}}})
+	h.settle(t)
+	return sub
+}
+
+// listCopies counts the fan-out copies the smart host took for rcpt.
+func (h *listPostHarness) listCopies(rcpt string) int {
+	n := 0
+	for _, c := range h.sinkCopies(rcpt) {
+		if strings.HasPrefix(c.from, "news+bounce-") {
+			n++
+		}
+	}
+	return n
+}
+
+// A sub-account named after a member's address lends that address to
+// nobody: the poster is the authenticated parent, and an API key of the
+// sub-account does not authenticate.
+func TestMailingListPost_SubAccountCannotImpersonateMember(t *testing.T) {
+	forListPostBackends(t, func(t *testing.T, backend string) {
+		h := startListPostServer(t, backend)
+		ml := h.addList(t, "news", h.bob, store.MailingListPostingMembersOnly, listPostExternal, h.addr("bob"), h.addr("shared"))
+		sub := h.postFromSubAccount(t, h.addr("shared"), ml)
+		if n := h.listCopies(listPostExternal); n != 0 {
+			t.Errorf("JMAP: list copies = %d, want 0", n)
+		}
+		key := protoadmin.APIKeyPrefix + "list_post_e2e_key_for_subaccount_0001"
+		if _, err := h.st.Meta().InsertAPIKey(context.Background(), store.APIKey{
+			PrincipalID: sub.ID, Hash: protoadmin.HashAPIKey(key), Name: "sub",
+			CreatedAt: time.Now(), ScopeJSON: `["mail.send"]`,
+		}); err != nil {
+			t.Fatalf("InsertAPIKey: %v", err)
+		}
+		// A sub-account has no credentials: its API key does not
+		// authenticate, so it submits nothing.
+		req, err := http.NewRequest(http.MethodPost,
+			"http://"+h.publicAddr+"/api/v1/mail/send-raw", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatalf("request: %v", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+key)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("send-raw: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("send-raw with a sub-account key: status = %d, want 401", resp.StatusCode)
+		}
+		if n := len(h.mail(t, h.bob)); n != 0 {
+			t.Errorf("local member messages = %d, want 0", n)
+		}
+	})
+}
+
+// The owner of an announce-only list posts from a sub-account of theirs.
+func TestMailingListPost_OwnerPostsFromSubAccount(t *testing.T) {
+	forListPostBackends(t, func(t *testing.T, backend string) {
+		h := startListPostServer(t, backend)
+		ml := h.addList(t, "news", h.pid, store.MailingListPostingAnnounceOnly, listPostExternal)
+		h.postFromSubAccount(t, h.addr("shop"), ml)
+		if n := h.listCopies(listPostExternal); n != 1 {
+			t.Errorf("list copies = %d, want 1", n)
+		}
+	})
+}
+
+// A redirected message with a forged sender is refused without a notice.
+func TestMailingListPost_RelayedRefusalSendsNoNotice(t *testing.T) {
+	forListPostBackends(t, func(t *testing.T, backend string) {
+		h := startListPostServer(t, backend)
+		ml := h.addList(t, "news", h.bob, store.MailingListPostingMembersOnly, listPostExternal)
+		if err := h.st.Meta().SetSieveScript(context.Background(), h.bob,
+			`redirect "`+ml.PostingAddress+`";`); err != nil {
+			t.Fatalf("SetSieveScript: %v", err)
+		}
+		msg := strings.TrimSuffix(h.message(h.addr("bob"), "forged-redirect"), "\r\n")
+		if r := srsSMTPSend(t, h.smtpAddr, "victim@example.org", h.addr("bob"), msg); r != "" {
+			t.Fatalf("message refused: %s", r)
+		}
+		h.settle(t)
+		h.sink.mu.Lock()
+		defer h.sink.mu.Unlock()
+		if len(h.sink.txns) != 0 {
+			t.Errorf("smart host took %+v, want nothing", h.sink.txns)
+		}
+	})
+}
+
+// Each later post to a list reaches its members.
+func TestMailingListPost_TwoPosts(t *testing.T) {
+	forListPostBackends(t, func(t *testing.T, backend string) {
+		h := startListPostServer(t, backend)
+		ml := h.addList(t, "news", h.bob, store.MailingListPostingOpen, listPostExternal)
+		h.submit(t, "send_api", ml.PostingAddress)
+		h.settle(t)
+		h.submit(t, "jmap", ml.PostingAddress)
+		h.settle(t)
+		if n := h.listCopies(listPostExternal); n != 2 {
+			t.Errorf("list copies = %d, want 2", n)
+		}
+	})
+}
+
+// A posting address needs no DKIM key of the sender: its message is
+// consumed here.
+func TestMailingListPost_AddressIsLocalRecipient(t *testing.T) {
+	forListPostBackends(t, func(t *testing.T, backend string) {
+		h := startListPostServer(t, backend)
+		ml := h.addList(t, "news", h.bob, store.MailingListPostingOpen)
+		lc := localityChecker{
+			meta: h.st.Meta(),
+			dir:  directory.New(h.st.Meta(), discardLogger(), clock.NewReal(), nil),
+			clk:  clock.NewReal(),
+		}
+		if !lc.IsLocalRecipient(context.Background(), ml.PostingAddress) {
+			t.Errorf("IsLocalRecipient(%s) = false", ml.PostingAddress)
+		}
+	})
+}
+
+// A held post whose delivery is attempted again stays one held post, and an
+// archived post one archive copy.
+func TestMailingListPost_RetryHoldsAndArchivesOnce(t *testing.T) {
+	forListPostBackends(t, func(t *testing.T, backend string) {
+		h := startListPostServer(t, backend)
+		ctx := context.Background()
+		held := h.addList(t, "held", h.bob, store.MailingListPostingModerated)
+		archived := h.addList(t, "news", h.bob, store.MailingListPostingOpen)
+		mb, err := h.st.Meta().InsertMailbox(ctx, store.Mailbox{PrincipalID: archived.PrincipalID, Name: "Archive"})
+		if err != nil {
+			t.Fatalf("InsertMailbox: %v", err)
+		}
+		archived.ArchiveMailboxID = &mb.ID
+		q := queue.New(queue.Options{Store: h.st, Logger: discardLogger(), Clock: clock.NewReal(), Hostname: "mx.test.local"})
+		exp := maillist.NewExpander(h.st.Meta(), q, nil, clock.NewReal(), discardLogger())
+		exp.Blobs = h.st.Blobs()
+		for _, ml := range []store.MailingList{held, archived} {
+			raw := []byte(h.message(ml.PostingAddress, "retry-"+ml.PostingAddress[:4]))
+			msg, err := mailparse.Parse(bytes.NewReader(raw), mailparse.NewParseOptions())
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			for range 2 {
+				if _, err := exp.Expand(ctx, maillist.ExpandInput{
+					List: ml, Parsed: msg, Raw: raw, IdempotencyPrefix: "mlist-post-env-2",
+				}); err != nil {
+					t.Fatalf("Expand: %v", err)
+				}
+			}
+		}
+		posts, err := h.st.Meta().ListMailingListHeldPosts(ctx, store.MailingListHeldPostFilter{ListID: held.ID})
+		if err != nil {
+			t.Fatalf("ListMailingListHeldPosts: %v", err)
+		}
+		if len(posts) != 1 {
+			t.Errorf("held posts = %d, want 1", len(posts))
+		}
+		msgs, err := h.st.Meta().ListMessages(ctx, mb.ID, store.MessageFilter{Limit: 10})
+		if err != nil {
+			t.Fatalf("ListMessages: %v", err)
+		}
+		if len(msgs) != 1 {
+			t.Errorf("archive copies = %d, want 1", len(msgs))
 		}
 	})
 }

@@ -49,6 +49,15 @@ func (e *Expander) holdPost(ctx context.Context, ml store.MailingList, in Expand
 	if err != nil {
 		return store.MailingListHeldPost{}, fmt.Errorf("maillist: persist held post blob: %w", err)
 	}
+	if in.IdempotencyPrefix != "" {
+		prior, found, err := e.findHeldPost(ctx, ml.ID, ref.Hash)
+		if err != nil {
+			return store.MailingListHeldPost{}, err
+		}
+		if found {
+			return prior, nil
+		}
+	}
 	authJSON, err := json.Marshal(in.Auth)
 	if err != nil {
 		// mailauth.AuthResults is plain typed fields; marshalling cannot
@@ -71,6 +80,28 @@ func (e *Expander) holdPost(ctx context.Context, ml store.MailingList, in Expand
 		return store.MailingListHeldPost{}, fmt.Errorf("maillist: insert held post row: %w", err)
 	}
 	return held, nil
+}
+
+// findHeldPost returns the list's held post with the given content, in
+// any state, so a redelivered message neither queues for a second
+// decision nor reopens a decided one.
+func (e *Expander) findHeldPost(ctx context.Context, listID store.MailingListID, blobHash string) (store.MailingListHeldPost, bool, error) {
+	filter := store.MailingListHeldPostFilter{ListID: listID}
+	for {
+		page, err := e.Meta.ListMailingListHeldPosts(ctx, filter)
+		if err != nil {
+			return store.MailingListHeldPost{}, false, fmt.Errorf("maillist: list held posts: %w", err)
+		}
+		if len(page) == 0 {
+			return store.MailingListHeldPost{}, false, nil
+		}
+		for _, h := range page {
+			if h.BlobHash == blobHash {
+				return h, true, nil
+			}
+		}
+		filter.AfterID = page[len(page)-1].ID
+	}
 }
 
 // readHeldBlob reads held's full raw message body back from the blob
