@@ -32,7 +32,13 @@ class Router {
 
   /** Path segments, e.g. /principals/abc-123 -> ['principals', 'abc-123']. */
   get parts(): readonly string[] {
-    return this.current.split('/').filter(Boolean);
+    return (this.current.split('?')[0] ?? '').split('/').filter(Boolean);
+  }
+
+  /** Query parameters of the current path, e.g. /spam?days=7. */
+  get query(): URLSearchParams {
+    const i = this.current.indexOf('?');
+    return new URLSearchParams(i < 0 ? '' : this.current.slice(i + 1));
   }
 
   /** Push a new path; the browser back button returns the user. */
