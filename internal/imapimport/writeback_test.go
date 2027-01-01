@@ -25,23 +25,35 @@ import (
 	imap "github.com/emersion/go-imap/v2"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/observe"
 	"github.com/hanshuebner/herold/internal/store"
 	"github.com/hanshuebner/herold/internal/sysconfig"
 	"github.com/hanshuebner/herold/internal/testharness"
 )
 
-// --------------------------------------------------------------------------
-// helper: runWriteBackTick
-// Runs the write-back loop once (processes changes up to the current head).
-// Returns when the loop has polled through the change feed at least once.
-// --------------------------------------------------------------------------
+// headClock reports the first time write-back sleeps at the head of the change
+// feed.
+type headClock struct {
+	clock.Clock
+	once sync.Once
+	head chan struct{}
+}
 
-// runOneWriteBackPass builds a worker, opens a write-back connection, runs
-// runWriteBack for a short window, then cancels.
+func (c *headClock) After(d time.Duration) <-chan time.Time {
+	ch := c.Clock.After(d)
+	if d == writeBackPollDelay {
+		c.once.Do(func() { close(c.head) })
+	}
+	return ch
+}
+
+// runOneWriteBackPass runs write-back until it has drained the change feed as
+// it stands and goes to sleep, then stops it.
 func runOneWriteBackPass(t *testing.T, ha *testharness.Server, ts *testIMAPServer, acc store.IMAPImportAccount) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
+	clk := &headClock{Clock: ha.Clock, head: make(chan struct{})}
 
 	w := newAccountWorker(accountWorkerOpts{
 		account:     acc,
@@ -49,24 +61,26 @@ func runOneWriteBackPass(t *testing.T, ha *testharness.Server, ts *testIMAPServe
 		dataKey:     testDataKey(t),
 		cfg:         sysconfig.IMAPImportConfig{},
 		log:         newTestLogger(t),
-		clk:         ha.Clock,
+		clk:         clk,
 		dialer:      &fakeDialer{ts: ts},
 		categoriser: noopCategoriser{},
 	})
 
-	// Run the write-back goroutine. It opens its upstream connection on demand
-	// via openSecondaryConn. Cancel after a short delay to stop the poll loop so
-	// this helper returns quickly.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		w.runWriteBack(ctx)
 	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
 
-	// Give the loop enough time to process all current changes.
-	time.Sleep(300 * time.Millisecond)
-	cancel()
-	<-done
+	select {
+	case <-clk.head:
+	case <-time.After(hangGuard):
+		t.Fatal("write-back did not reach the head of the change feed")
+	}
 }
 
 // --------------------------------------------------------------------------
