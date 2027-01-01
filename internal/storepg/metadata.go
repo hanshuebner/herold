@@ -640,11 +640,12 @@ func (m *metadata) InsertOIDCProvider(ctx context.Context, p store.OIDCProvider)
 	return m.runTx(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
 			INSERT INTO oidc_providers (name, issuer_url, client_id, client_secret_ref,
-			  scopes_csv, auto_provision, auto_provision_domain, authz_trusted, created_at_us)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+			  scopes_csv, auto_provision, auto_provision_domain, authz_trusted,
+			  second_factor, second_factor_amr, created_at_us)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
 			p.Name, p.IssuerURL, p.ClientID, p.ClientSecretRef,
 			strings.Join(p.Scopes, ","), p.AutoProvision, p.AutoProvisionDomain,
-			p.AuthzTrusted, usMicros(now))
+			p.AuthzTrusted, p.SecondFactor, strings.Join(p.SecondFactorAMR, ","), usMicros(now))
 		if err != nil {
 			return fmt.Errorf("OIDC provider %q: %w", p.Name, mapErr(err))
 		}
@@ -655,18 +656,23 @@ func (m *metadata) InsertOIDCProvider(ctx context.Context, p store.OIDCProvider)
 func (m *metadata) GetOIDCProvider(ctx context.Context, name string) (store.OIDCProvider, error) {
 	row := m.s.pool.QueryRow(ctx, `
 		SELECT name, issuer_url, client_id, client_secret_ref, scopes_csv,
-		       auto_provision, auto_provision_domain, authz_trusted, created_at_us
+		       auto_provision, auto_provision_domain, authz_trusted,
+		       second_factor, second_factor_amr, created_at_us
 		  FROM oidc_providers WHERE name = $1`, name)
 	var p store.OIDCProvider
-	var scopes string
+	var scopes, amr string
 	var createdUs int64
 	err := row.Scan(&p.Name, &p.IssuerURL, &p.ClientID, &p.ClientSecretRef,
-		&scopes, &p.AutoProvision, &p.AutoProvisionDomain, &p.AuthzTrusted, &createdUs)
+		&scopes, &p.AutoProvision, &p.AutoProvisionDomain, &p.AuthzTrusted,
+		&p.SecondFactor, &amr, &createdUs)
 	if err != nil {
 		return store.OIDCProvider{}, mapErr(err)
 	}
 	if scopes != "" {
 		p.Scopes = strings.Split(scopes, ",")
+	}
+	if amr != "" {
+		p.SecondFactorAMR = strings.Split(amr, ",")
 	}
 	p.CreatedAt = fromMicros(createdUs)
 	return p, nil
@@ -3525,7 +3531,8 @@ func (m *metadata) DeletePrincipal(ctx context.Context, pid store.PrincipalID) e
 func (m *metadata) ListOIDCProviders(ctx context.Context) ([]store.OIDCProvider, error) {
 	rows, err := m.s.pool.Query(ctx, `
 		SELECT name, issuer_url, client_id, client_secret_ref, scopes_csv,
-		       auto_provision, auto_provision_domain, authz_trusted, created_at_us
+		       auto_provision, auto_provision_domain, authz_trusted,
+		       second_factor, second_factor_amr, created_at_us
 		  FROM oidc_providers ORDER BY name`)
 	if err != nil {
 		return nil, mapErr(err)
@@ -3534,19 +3541,38 @@ func (m *metadata) ListOIDCProviders(ctx context.Context) ([]store.OIDCProvider,
 	var out []store.OIDCProvider
 	for rows.Next() {
 		var p store.OIDCProvider
-		var scopes string
+		var scopes, amr string
 		var createdUs int64
 		if err := rows.Scan(&p.Name, &p.IssuerURL, &p.ClientID, &p.ClientSecretRef,
-			&scopes, &p.AutoProvision, &p.AutoProvisionDomain, &p.AuthzTrusted, &createdUs); err != nil {
+			&scopes, &p.AutoProvision, &p.AutoProvisionDomain, &p.AuthzTrusted,
+			&p.SecondFactor, &amr, &createdUs); err != nil {
 			return nil, mapErr(err)
 		}
 		if scopes != "" {
 			p.Scopes = strings.Split(scopes, ",")
 		}
+		if amr != "" {
+			p.SecondFactorAMR = strings.Split(amr, ",")
+		}
 		p.CreatedAt = fromMicros(createdUs)
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+func (m *metadata) SetOIDCProviderSecondFactor(ctx context.Context, providerName string, enabled bool, amr []string) error {
+	return m.runTx(ctx, func(tx pgx.Tx) error {
+		res, err := tx.Exec(ctx,
+			`UPDATE oidc_providers SET second_factor = $1, second_factor_amr = $2 WHERE name = $3`,
+			enabled, strings.Join(amr, ","), providerName)
+		if err != nil {
+			return mapErr(err)
+		}
+		if res.RowsAffected() == 0 {
+			return store.ErrNotFound
+		}
+		return nil
+	})
 }
 
 func (m *metadata) SetOIDCProviderAutoProvision(ctx context.Context, providerName string, enabled bool, domain string) error {

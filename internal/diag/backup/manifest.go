@@ -1033,7 +1033,13 @@ const CurrentBackupVersion = 1
 //	imapimport_account.oauth_provider (the consent client that issued the
 //	refresh token) and errored_migrating (the account errored during the
 //	cutover). No new table; IMAPImportAccountRow gains two fields.
-const CurrentSchemaVersion = 130
+//
+// 131 — 0131_oidc_second_factor.sql (issue #628). Adds
+//
+//	oidc_providers.second_factor and second_factor_amr (the per-provider
+//	"counts as second factor" setting). No new table; OIDCProviderRow
+//	gains the two fields.
+const CurrentSchemaVersion = 131
 
 // Manifest is the metadata block written to <bundle>/manifest.json. It
 // summarises the backup so operators (and the verify subcommand) can

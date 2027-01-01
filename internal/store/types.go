@@ -1117,6 +1117,13 @@ type OIDCProvider struct {
 	// server:superadmin sets AuthzTrusted true; a provider usable for
 	// login is not thereby usable to confer grants. Default false.
 	AuthzTrusted bool
+	// SecondFactor marks a provider whose sign-ins and step-up
+	// confirmations count as a second factor (REQ-AUTH-44, REQ-AUTH-74):
+	// they can elevate a session of the linked principal. Default false.
+	SecondFactor bool
+	// SecondFactorAMR lists the `amr` values (RFC 8176) that count when
+	// SecondFactor is set. The ID token must carry at least one of them.
+	SecondFactorAMR []string
 	// CreatedAt is the insert instant.
 	CreatedAt time.Time
 }

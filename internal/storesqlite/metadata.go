@@ -724,11 +724,13 @@ func (m *metadata) InsertOIDCProvider(ctx context.Context, p store.OIDCProvider)
 	return m.runTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO oidc_providers (name, issuer_url, client_id, client_secret_ref,
-			  scopes_csv, auto_provision, auto_provision_domain, authz_trusted, created_at_us)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			  scopes_csv, auto_provision, auto_provision_domain, authz_trusted,
+			  second_factor, second_factor_amr, created_at_us)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			p.Name, p.IssuerURL, p.ClientID, p.ClientSecretRef,
 			strings.Join(p.Scopes, ","), boolToInt(p.AutoProvision), p.AutoProvisionDomain,
-			boolToInt(p.AuthzTrusted), usMicros(now))
+			boolToInt(p.AuthzTrusted), boolToInt(p.SecondFactor),
+			strings.Join(p.SecondFactorAMR, ","), usMicros(now))
 		if err != nil {
 			return fmt.Errorf("OIDC provider %q: %w", p.Name, mapErr(err))
 		}
@@ -739,14 +741,16 @@ func (m *metadata) InsertOIDCProvider(ctx context.Context, p store.OIDCProvider)
 func (m *metadata) GetOIDCProvider(ctx context.Context, name string) (store.OIDCProvider, error) {
 	row := m.s.db.QueryRowContext(ctx, `
 		SELECT name, issuer_url, client_id, client_secret_ref, scopes_csv,
-		       auto_provision, auto_provision_domain, authz_trusted, created_at_us
+		       auto_provision, auto_provision_domain, authz_trusted,
+		       second_factor, second_factor_amr, created_at_us
 		  FROM oidc_providers WHERE name = ?`, name)
 	var p store.OIDCProvider
-	var scopes string
-	var auto, authzTrusted int64
+	var scopes, amr string
+	var auto, authzTrusted, secondFactor int64
 	var createdUs int64
 	err := row.Scan(&p.Name, &p.IssuerURL, &p.ClientID, &p.ClientSecretRef,
-		&scopes, &auto, &p.AutoProvisionDomain, &authzTrusted, &createdUs)
+		&scopes, &auto, &p.AutoProvisionDomain, &authzTrusted,
+		&secondFactor, &amr, &createdUs)
 	if err != nil {
 		return store.OIDCProvider{}, mapErr(err)
 	}
@@ -755,6 +759,10 @@ func (m *metadata) GetOIDCProvider(ctx context.Context, name string) (store.OIDC
 	}
 	p.AutoProvision = auto != 0
 	p.AuthzTrusted = authzTrusted != 0
+	p.SecondFactor = secondFactor != 0
+	if amr != "" {
+		p.SecondFactorAMR = strings.Split(amr, ",")
+	}
 	p.CreatedAt = fromMicros(createdUs)
 	return p, nil
 }
@@ -3806,7 +3814,8 @@ func (m *metadata) DeletePrincipal(ctx context.Context, pid store.PrincipalID) e
 func (m *metadata) ListOIDCProviders(ctx context.Context) ([]store.OIDCProvider, error) {
 	rows, err := m.s.db.QueryContext(ctx, `
 		SELECT name, issuer_url, client_id, client_secret_ref, scopes_csv,
-		       auto_provision, auto_provision_domain, authz_trusted, created_at_us
+		       auto_provision, auto_provision_domain, authz_trusted,
+		       second_factor, second_factor_amr, created_at_us
 		  FROM oidc_providers ORDER BY name`)
 	if err != nil {
 		return nil, mapErr(err)
@@ -3815,11 +3824,12 @@ func (m *metadata) ListOIDCProviders(ctx context.Context) ([]store.OIDCProvider,
 	var out []store.OIDCProvider
 	for rows.Next() {
 		var p store.OIDCProvider
-		var scopes string
-		var auto, authzTrusted int64
+		var scopes, amr string
+		var auto, authzTrusted, secondFactor int64
 		var createdUs int64
 		if err := rows.Scan(&p.Name, &p.IssuerURL, &p.ClientID, &p.ClientSecretRef,
-			&scopes, &auto, &p.AutoProvisionDomain, &authzTrusted, &createdUs); err != nil {
+			&scopes, &auto, &p.AutoProvisionDomain, &authzTrusted,
+			&secondFactor, &amr, &createdUs); err != nil {
 			return nil, mapErr(err)
 		}
 		if scopes != "" {
@@ -3827,6 +3837,10 @@ func (m *metadata) ListOIDCProviders(ctx context.Context) ([]store.OIDCProvider,
 		}
 		p.AutoProvision = auto != 0
 		p.AuthzTrusted = authzTrusted != 0
+		p.SecondFactor = secondFactor != 0
+		if amr != "" {
+			p.SecondFactorAMR = strings.Split(amr, ",")
+		}
 		p.CreatedAt = fromMicros(createdUs)
 		out = append(out, p)
 	}
@@ -3838,6 +3852,22 @@ func (m *metadata) SetOIDCProviderAuthzTrusted(ctx context.Context, providerName
 		res, err := tx.ExecContext(ctx,
 			`UPDATE oidc_providers SET authz_trusted = ? WHERE name = ?`,
 			boolToInt(trusted), providerName)
+		if err != nil {
+			return mapErr(err)
+		}
+		n, _ := res.RowsAffected()
+		if n == 0 {
+			return store.ErrNotFound
+		}
+		return nil
+	})
+}
+
+func (m *metadata) SetOIDCProviderSecondFactor(ctx context.Context, providerName string, enabled bool, amr []string) error {
+	return m.runTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE oidc_providers SET second_factor = ?, second_factor_amr = ? WHERE name = ?`,
+			boolToInt(enabled), strings.Join(amr, ","), providerName)
 		if err != nil {
 			return mapErr(err)
 		}

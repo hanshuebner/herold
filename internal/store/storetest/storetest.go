@@ -1163,6 +1163,31 @@ func testOIDC(t *testing.T, s store.Store) {
 	if !foundGoogle {
 		t.Fatalf("ListOIDCProviders: google not found")
 	}
+	if prov.SecondFactor || len(prov.SecondFactorAMR) != 0 {
+		t.Fatalf("SecondFactor on insert = %v %v, want off and empty", prov.SecondFactor, prov.SecondFactorAMR)
+	}
+	if err := s.Meta().SetOIDCProviderSecondFactor(ctx, "google", true, []string{"phr", "hwk"}); err != nil {
+		t.Fatalf("SetOIDCProviderSecondFactor: %v", err)
+	}
+	prov, err = s.Meta().GetOIDCProvider(ctx, "google")
+	if err != nil {
+		t.Fatalf("GetOIDCProvider after SetOIDCProviderSecondFactor: %v", err)
+	}
+	if !prov.SecondFactor || strings.Join(prov.SecondFactorAMR, ",") != "phr,hwk" {
+		t.Fatalf("SecondFactor = %v %v, want true [phr hwk]", prov.SecondFactor, prov.SecondFactorAMR)
+	}
+	all, err = s.Meta().ListOIDCProviders(ctx)
+	if err != nil {
+		t.Fatalf("ListOIDCProviders: %v", err)
+	}
+	for _, row := range all {
+		if row.Name == "google" && (!row.SecondFactor || strings.Join(row.SecondFactorAMR, ",") != "phr,hwk") {
+			t.Fatalf("ListOIDCProviders google row = %+v", row)
+		}
+	}
+	if err := s.Meta().SetOIDCProviderSecondFactor(ctx, "absent-provider", true, []string{"phr"}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("SetOIDCProviderSecondFactor(absent) = %v, want ErrNotFound", err)
+	}
 	p := mustInsertPrincipal(t, s, "oidc@example.com")
 	link := store.OIDCLink{
 		PrincipalID:     p.ID,

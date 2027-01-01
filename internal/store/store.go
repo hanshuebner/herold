@@ -1009,6 +1009,13 @@ type Metadata interface {
 	// provider.
 	SetOIDCProviderAutoProvision(ctx context.Context, providerName string, enabled bool, domain string) error
 
+	// SetOIDCProviderSecondFactor sets the per-provider second_factor
+	// flag and the accepted amr values in one statement (REQ-AUTH-44).
+	// Callers are responsible for any authorization check; the store
+	// performs none of its own. Returns ErrNotFound for an unknown
+	// provider.
+	SetOIDCProviderSecondFactor(ctx context.Context, providerName string, enabled bool, amr []string) error
+
 	// InsertClaimAllowlistEntry adds claim to providerName's
 	// authorization-claim allowlist (REQ-AC-67). Idempotent: inserting an
 	// already-present entry is not an error.

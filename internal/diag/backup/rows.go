@@ -90,8 +90,13 @@ type OIDCProviderRow struct {
 	AutoProvisionDomain string `json:"auto_provision_domain"`
 	// AuthzTrusted is the migration-0083 claim-mapping trust gate
 	// (epic #188, REQ-AC-66). Default false for pre-migration rows.
-	AuthzTrusted bool  `json:"authz_trusted"`
-	CreatedAtUs  int64 `json:"created_at_us"`
+	AuthzTrusted bool `json:"authz_trusted"`
+	// SecondFactor / SecondFactorAMR are the migration-0131 "counts as
+	// second factor" setting and its accepted amr values (issue #628).
+	// False and empty for rows from earlier bundles.
+	SecondFactor    bool   `json:"second_factor"`
+	SecondFactorAMR string `json:"second_factor_amr"`
+	CreatedAtUs     int64  `json:"created_at_us"`
 }
 
 // OIDCClaimAllowlistRow mirrors the oidc_claim_allowlist table introduced
