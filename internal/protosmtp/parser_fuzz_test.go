@@ -269,9 +269,8 @@ func FuzzRcptParams(f *testing.F) {
 }
 
 // FuzzSubmissionSender drives the two readers of client data behind the
-// submission sender check (REQ-FLOW-41): the bare-CR scan over the raw
-// message and the From address-list parser, whose addresses are quoted
-// into a reply line.
+// submission sender check (REQ-FLOW-41): the From address-list parser
+// and the rendering of its addresses into a reply line.
 func FuzzSubmissionSender(f *testing.F) {
 	for _, s := range []string{
 		"alice@example.test",
@@ -280,8 +279,6 @@ func FuzzSubmissionSender(f *testing.F) {
 		"undisclosed:;",
 		"=?utf-8?q?a@b_(?= <c@d> =?utf-8?q?)?=",
 		`"a@b"@example.test`,
-		"a\r\n\r\nb",
-		"a\rb\r\n",
 	} {
 		f.Add(s)
 	}
@@ -289,7 +286,6 @@ func FuzzSubmissionSender(f *testing.F) {
 		if len(s) > maxCmdLineBytes {
 			t.Skip()
 		}
-		headerHasBareCR([]byte(s))
 		addrs, err := mailparse.ParseAddressListHeader(s)
 		if err != nil {
 			return

@@ -5,9 +5,12 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { de } from '../i18n/de';
+import { en } from '../i18n/en';
 import {
   showExternalSubmissionFailure,
   parseExternalSubmissionFailure,
+  submissionRefusalMessage,
   type ExternalSubmissionFailureCategory,
 } from './compose-failure';
 
@@ -197,5 +200,29 @@ describe('capability gating in compose-failure', () => {
       description: 'not an external failure',
     });
     expect(result).toBeNull();
+  });
+});
+
+describe('submissionRefusalMessage', () => {
+  it('names the refused From address', () => {
+    const msg = submissionRefusalMessage({
+      type: 'forbiddenFrom',
+      description: 'From header address "ceo@example.test" is not owned',
+      fromAddress: 'ceo@example.test',
+    });
+    expect(msg).toContain('you may not send as ceo@example.test');
+  });
+
+  it('has a German and an English text with the address', () => {
+    for (const dict of [de, en]) {
+      expect(dict['compose.send.forbiddenFrom']).toContain('{address}');
+    }
+  });
+
+  it('shows the description of other refusals', () => {
+    expect(
+      submissionRefusalMessage({ type: 'forbiddenFrom', description: 'identity is not verified' }),
+    ).toBe('identity is not verified');
+    expect(submissionRefusalMessage({ type: 'serverFail' })).toBe('serverFail');
   });
 });

@@ -8,7 +8,7 @@
 // The predicate is stateless given its inputs; callers provide the resolved
 // store.Principal and the (optional) store.APIKey that authenticated the
 // request.  The package has no circular-import risk: it imports only
-// internal/store and the standard library.
+// internal/store, internal/mailparse and the standard library.
 package sendpolicy
 
 import (

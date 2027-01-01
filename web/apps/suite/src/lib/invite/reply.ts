@@ -12,6 +12,7 @@
 import { jmap, strict } from '../jmap/client';
 import { Capability, type Invocation } from '../jmap/types';
 import { t } from '../i18n/i18n.svelte';
+import { submissionRefusalMessage } from '../mail/compose-failure';
 import type { Identity } from '../mail/types';
 import type { ParsedInvite, Partstat } from './ics';
 
@@ -274,5 +275,7 @@ export async function sendReply(ctx: SendReplyContext, message: string, toEmail:
     submitted.responses[0],
   );
   const bad = sub.notCreated?.sub1;
-  if (bad) throw new ReplyError(bad.description ?? bad.type ?? 'the submission was refused');
+  if (bad) {
+    throw new ReplyError(submissionRefusalMessage({ ...bad, type: bad.type ?? 'the submission was refused' }));
+  }
 }

@@ -81,7 +81,7 @@ func (sess *session) finishMessage(spill *os.File) {
 	// REQ-FLOW-41 / REQ-FLOW-42: a submitted message names only
 	// addresses of the signed-in user in From. DATA and BDAT both end
 	// here, ahead of anything that stores or queues the message.
-	if sess.isSubmission() && !sess.checkFromHeader(body, msg.Headers) {
+	if sess.isSubmission() && !sess.checkFromHeader(body) {
 		sess.resetEnvelope()
 		return
 	}

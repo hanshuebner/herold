@@ -493,6 +493,8 @@ export const de = {
   'compose.from.sendDisabled.noIdentity': 'Keine Identität zum Senden verfügbar.',
   // Inline-Verfassen-Aktionen (re #38, re #34).
   'compose.sendAndArchive': 'Senden + Archivieren',
+  'compose.send.forbiddenFrom':
+    'Nicht gesendet: Sie dürfen nicht als {address} senden. Wählen Sie einen anderen Absender, fügen Sie die Adresse als bestätigte Identität hinzu oder bitten Sie Ihren Administrator um einen Alias.',
   'compose.popOut': 'Ausklappen',
 
   // ── Formatierungsleiste im Editor (re #97) ──────────────────────────

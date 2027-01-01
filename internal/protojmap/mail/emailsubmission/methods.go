@@ -18,7 +18,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/hanshuebner/herold/internal/auth/sendpolicy"
 	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/extsubmit"
 	"github.com/hanshuebner/herold/internal/observe"
@@ -521,6 +520,9 @@ type setError struct {
 	Type        string   `json:"type"`
 	Description string   `json:"description,omitempty"`
 	Properties  []string `json:"properties,omitempty"`
+	// FromAddress is the sender address a forbiddenFrom error refuses,
+	// for clients to name in their own language.
+	FromAddress string `json:"fromAddress,omitempty"`
 }
 
 type setResponse struct {
@@ -841,36 +843,28 @@ func (s setHandler) processCreate(ctx context.Context, p store.Principal, raw js
 	if perr != nil {
 		return jmapEmailSubmission{}, perr
 	}
-	// REQ-SEND-12 / REQ-FLOW-41: verify the principal owns the from address.
+	// REQ-SEND-12 / REQ-FLOW-41: the principal owns the envelope sender
+	// and every From address. Both are settled here, ahead of anything
+	// that is queued, held or relayed.
 	observe.RegisterSendPolicyMetrics()
-	{
-		chk := sendpolicy.StoreChecker{Meta: s.h.store.Meta()}
-		var keyPtr *store.APIKey
-		if k, ok := protojmap.APIKeyFromContext(ctx); ok {
-			keyPtr = &k
+	owns := s.h.ownerRule(ctx, p)
+	dec, decErr := owns(ctx, strings.ToLower(mailFrom))
+	if decErr != nil {
+		return jmapEmailSubmission{}, &setError{Type: "serverFail",
+			Description: fmt.Sprintf("from-address ownership check: %s", decErr)}
+	}
+	if !dec.Allowed {
+		s.h.auditForbiddenFrom(ctx, p, mailFrom, dec.Reason)
+		return jmapEmailSubmission{}, &setError{
+			Type:        "forbiddenFrom",
+			Description: fmt.Sprintf("from address %q is not owned by the authenticated principal", mailFrom),
+			Properties:  []string{"envelope.mailFrom"},
+			FromAddress: mailFrom,
 		}
-		dec, decErr := sendpolicy.CheckFrom(ctx, chk, p, keyPtr, strings.ToLower(mailFrom))
-		if decErr != nil {
-			return jmapEmailSubmission{}, &setError{Type: "serverFail",
-				Description: fmt.Sprintf("from-address ownership check: %s", decErr)}
-		}
-		if !dec.Allowed {
-			observe.SendForbiddenFromTotal.WithLabelValues(string(sendpolicy.SourceJMAP)).Inc()
-			_ = s.h.store.Meta().AppendAuditLog(ctx, store.AuditLogEntry{
-				ActorKind: store.ActorPrincipal,
-				ActorID:   strconv.FormatUint(uint64(p.ID), 10),
-				Action:    "mail.send.forbidden_from",
-				Subject:   mailFrom,
-				Outcome:   store.OutcomeFailure,
-				Message:   "from address not owned by principal",
-				Metadata:  map[string]string{"from": mailFrom, "source": string(sendpolicy.SourceJMAP), "reason": string(dec.Reason)},
-			})
-			return jmapEmailSubmission{}, &setError{
-				Type:        "forbiddenFrom",
-				Description: fmt.Sprintf("from address %q is not owned by the authenticated principal", mailFrom),
-				Properties:  []string{"envelope.mailFrom"},
-			}
-		}
+	}
+	fromAddrs, serr := s.h.checkHeaderFrom(ctx, p, msg, owns)
+	if serr != nil {
+		return jmapEmailSubmission{}, serr
 	}
 	signingDomain := domainOf(identityEmail)
 	// Format the thread ID as a JMAP Thread ID (RFC 8621 §7.5). The store
@@ -899,7 +893,7 @@ func (s setHandler) processCreate(ctx context.Context, p store.Principal, raw js
 	// relay goroutine (re #108).
 	if s.h.externalRouter != nil && s.h.externalSubmit != nil &&
 		s.h.externalRouter.HasExternalSubmission(ctx, p.ID, in.IdentityID) {
-		return s.h.processCreateExternal(ctx, p, in.IdentityID, mid, in.EmailID, mailFrom, recipients, threadID, now, sendAtUs)
+		return s.h.processCreateExternal(ctx, p, in.IdentityID, mid, in.EmailID, mailFrom, recipients, fromAddrs, threadID, now, sendAtUs)
 	}
 
 	// REQ-PROTO-42 / re #74: the local queue only carries mail for
@@ -1016,6 +1010,7 @@ func (h *handlerSet) processCreateExternal(
 	emailWireID jmapID,
 	mailFrom string,
 	recipients []string,
+	fromAddrs []string,
 	threadID string,
 	now time.Time,
 	sendAtUs int64,
@@ -1067,6 +1062,7 @@ func (h *handlerSet) processCreateExternal(
 		RcptTo:     recipients,
 		MailFrom:   mailFrom,
 		Attempting: !scheduled,
+		FromAddrs:  fromAddrs,
 	}
 	initPropsJSON, _ := json.Marshal(initProps)
 
@@ -1114,7 +1110,7 @@ func (h *handlerSet) processCreateExternal(
 		// The row is updated with the final outcome by execExternalRelay.
 		h.goBackground(func() {
 			defer done()
-			h.execExternalRelay(attempt, p, emailMsgID, cfg, mailFrom, recipients, submissionID)
+			h.execExternalRelay(attempt, p, emailMsgID, cfg, mailFrom, recipients, fromAddrs, submissionID)
 		})
 	}
 	// When scheduled, the relay scheduler dispatches once SendAtUs elapses
@@ -1138,6 +1134,7 @@ func (h *handlerSet) execExternalRelay(
 	cfg store.IdentitySubmission,
 	mailFrom string,
 	recipients []string,
+	fromAddrs []string,
 	submissionID string,
 ) {
 	// failRow transitions the submission to a terminal failure state (re #108).
@@ -1156,7 +1153,7 @@ func (h *handlerSet) execExternalRelay(
 		failRow(fmt.Sprintf("internal error: %s", err))
 		return
 	}
-	h.relayExternal(ctx, p, body, cfg, mailFrom, recipients, submissionID)
+	h.relayExternal(ctx, p, body, cfg, mailFrom, recipients, fromAddrs, submissionID)
 }
 
 // errRelayBodyGone marks a message that no later attempt can read.
@@ -1194,6 +1191,7 @@ func (h *handlerSet) relayExternal(
 	cfg store.IdentitySubmission,
 	mailFrom string,
 	recipients []string,
+	fromAddrs []string,
 	submissionID string,
 ) {
 	env := extsubmit.Envelope{
@@ -1202,7 +1200,10 @@ func (h *handlerSet) relayExternal(
 		Body:          bytes.NewReader(body),
 		CorrelationID: submissionID,
 	}
-	outcome := h.externalSubmit.Submit(ctx, cfg, env)
+	outcome, ok := extsubmit.CheckRelayFrom(body, fromAddrs)
+	if ok {
+		outcome = h.externalSubmit.Submit(ctx, cfg, env)
+	}
 	// The result is stored even when shutdown has cancelled the attempt.
 	ctx = context.WithoutCancel(ctx)
 
@@ -1231,10 +1232,11 @@ func (h *handlerSet) relayExternal(
 	}
 
 	props := externalSubmissionProperties{
-		RcptTo:   recipients,
-		MailFrom: mailFrom,
-		ExtState: string(outcome.State),
-		ExtDiag:  outcome.Diagnostic,
+		RcptTo:    recipients,
+		MailFrom:  mailFrom,
+		ExtState:  string(outcome.State),
+		ExtDiag:   outcome.Diagnostic,
+		FromAddrs: fromAddrs,
 	}
 
 	// Per-recipient reporting, DSN, and audit (re #511). Skipped for the

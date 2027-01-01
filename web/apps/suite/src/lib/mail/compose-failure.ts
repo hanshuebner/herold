@@ -14,6 +14,7 @@
 
 import { toast } from '../toast/toast.svelte';
 import { router } from '../router/router.svelte';
+import { t } from '../i18n/i18n.svelte';
 
 /** Failure categories surfaced by the server on external submission failure. */
 export type ExternalSubmissionFailureCategory =
@@ -135,4 +136,21 @@ export function parseExternalSubmissionFailure(error: {
   }
   // Fallback: treat any external-submission-failed as permanent.
   return 'permanent';
+}
+
+/**
+ * Text for a refused `EmailSubmission/set` create. A `forbiddenFrom` that
+ * names the refused address (`fromAddress`) is worded in the user's
+ * language; any other refusal shows the server's description.
+ */
+export function submissionRefusalMessage(error: {
+  type: string;
+  description?: string;
+  [key: string]: unknown;
+}): string {
+  const address = error['fromAddress'];
+  if (error.type === 'forbiddenFrom' && typeof address === 'string' && address !== '') {
+    return t('compose.send.forbiddenFrom', { address });
+  }
+  return error.description ?? error.type;
 }

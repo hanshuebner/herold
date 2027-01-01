@@ -78,7 +78,7 @@ Some recipients (notably application intakes consuming inbound mail through webh
 ### Acceptance
 
 - **REQ-FLOW-40** Submission MUST require AUTH. Anonymous submission is never allowed on 587/465/JMAP.
-- **REQ-FLOW-41** MUST validate that the `MAIL FROM` (or JMAP `from`) is an address owned by the authenticated principal. Override requires admin permission or explicit "allowed identities" list.
+- **REQ-FLOW-41** MUST validate that the `MAIL FROM` (or JMAP `from`) is an address owned by the authenticated principal. Override requires admin permission or explicit "allowed identities" list. Every send path (SMTP submission, JMAP `EmailSubmission/set`, the send API) requires the message to carry exactly one `From` field, every address of which is owned; a held external submission is not relayed once its `From` names an address that was not checked.
 - **REQ-FLOW-42** SMTP submission MUST refuse with a 5xx reply a message whose envelope sender or `From` header address the signed-in user does not own (REQ-FLOW-41). The reply names the address and says how to allow it (a verified identity or an alias). The addresses of the user's sub-accounts are the user's own. The null envelope sender is accepted, and the `From` rule applies to it. A message MUST carry exactly one `From` field, every address of which is owned.
 - **REQ-FLOW-43** MUST add a `Message-ID` header if missing. MUST add `Date` if missing.
 - **REQ-FLOW-44** MAY strip certain headers (`X-Originating-IP`, bare `Bcc` if leaked) — configurable.

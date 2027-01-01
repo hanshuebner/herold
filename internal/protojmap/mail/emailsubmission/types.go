@@ -165,6 +165,9 @@ type externalSubmissionProperties struct {
 	// retry loop delivers it. Attempting marks a redelivery in progress.
 	NoticePending bool `json:"noticePending,omitempty"`
 	Attempting    bool `json:"attempting,omitempty"`
+	// FromAddrs are the From addresses checked when the submission was
+	// accepted; the relayed message names no other.
+	FromAddrs []string `json:"fromAddrs,omitempty"`
 }
 
 // externalRowToJMAP converts an External=true EmailSubmissionRow into the

@@ -34,6 +34,7 @@ import { generateImageProxy } from './image-proxy';
 import {
   showExternalSubmissionFailure,
   parseExternalSubmissionFailure,
+  submissionRefusalMessage,
 } from '../mail/compose-failure';
 import { htmlToQuoteText } from '../translate/html-to-quote-text';
 import { hasExternalSubmission } from '../auth/capabilities';
@@ -1718,7 +1719,7 @@ class ComposeStore {
             return;
           }
         }
-        throw new Error(e.description ?? e.type);
+        throw new Error(submissionRefusalMessage(e));
       }
       const submissionId = subResult.created?.sub1?.id;
       if (!submissionId) {

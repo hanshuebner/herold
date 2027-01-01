@@ -493,6 +493,8 @@ export const en = {
   'compose.from.sendDisabled.noIdentity': 'No identity available to send from.',
   // Inline composer actions (re #38, re #34).
   'compose.sendAndArchive': 'Send + Archive',
+  'compose.send.forbiddenFrom':
+    'Not sent: you may not send as {address}. Choose another sender, add the address as a verified identity, or ask your administrator for an alias.',
   'compose.popOut': 'Pop out',
 
   // ── Compose formatting toolbar (re #97) ─────────────────────────────

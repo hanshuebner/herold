@@ -283,23 +283,25 @@ func (s *Server) processSendRaw(ctx context.Context, r *http.Request, req sendRa
 		return nil, newProblem(r, http.StatusBadRequest, "invalid-message",
 			"raw message failed sanity parse", err.Error())
 	}
-	// Determine source for ownership check + signing. The first parsed
-	// From header wins; reject when absent (we can't sign anonymously).
-	parsed, err := mail.ReadMessage(bytes.NewReader(raw))
+	// The message carries one From field and the caller owns every
+	// address in it (REQ-FLOW-41). The first is the envelope sender and
+	// the signing domain.
+	addrs, err := sendpolicy.FromAddresses(raw)
 	if err != nil {
-		return nil, newProblem(r, http.StatusBadRequest, "invalid-message",
-			"could not read raw message", err.Error())
+		return nil, newProblem(r, http.StatusBadRequest, "validation-failed",
+			"raw "+err.Error(), "")
 	}
-	fromHdr := parsed.Header.Get("From")
-	source := extractFirstAddress(fromHdr)
+	source := addrs[0]
 	if _, ok := envelopeAddress(source); !ok {
 		return nil, newProblem(r, http.StatusBadRequest, "validation-failed",
 			"raw message missing From: address", "")
 	}
 	p, _ := principalFrom(ctx)
 	key, _ := apiKeyFrom(ctx)
-	if problem := s.checkFromPolicy(ctx, r, p, &key, source); problem != nil {
-		return nil, problem
+	for _, a := range addrs {
+		if problem := s.checkFromPolicy(ctx, r, p, &key, a); problem != nil {
+			return nil, problem
+		}
 	}
 	// inspectRawMessage returns an io.Reader that streams prepended
 	// headers + raw bytes without a second full-message copy
@@ -538,18 +540,6 @@ func domainOf(addr string) string {
 		return ""
 	}
 	return strings.ToLower(strings.TrimSpace(addr[at+1:]))
-}
-
-func extractFirstAddress(s string) string {
-	addrs, err := mail.ParseAddressList(s)
-	if err != nil || len(addrs) == 0 {
-		// Fallback: try ParseAddress on the trimmed input.
-		if a, err2 := mail.ParseAddress(strings.TrimSpace(s)); err2 == nil {
-			return a.Address
-		}
-		return ""
-	}
-	return addrs[0].Address
 }
 
 func parseDSNNotify(in []string) store.DSNNotifyFlags {

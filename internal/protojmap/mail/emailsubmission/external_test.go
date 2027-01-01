@@ -654,12 +654,14 @@ func TestEmailSubmission_External_RelayBlobMissing(t *testing.T) {
 		}
 	}
 
-	// Delete the underlying blob file so that Blobs().Get() in execExternalRelay
-	// returns ErrNotFound. GetMessage still succeeds (the message row references
-	// the hash via blob_refs FK), but the blob content is gone.
-	if err := st.Blobs().Delete(ctx, ref.Hash); err != nil {
-		t.Fatalf("Blobs().Delete: %v", err)
-	}
+	// The blob goes after the submission has been checked: SubmissionConfig
+	// is read ahead of the relay goroutine. GetMessage still succeeds (the
+	// message row references the hash), but the content is gone.
+	router := &blobDroppingRouter{fakeExternalRouter: &fakeExternalRouter{has: true}, drop: func() {
+		if err := st.Blobs().Delete(ctx, ref.Hash); err != nil {
+			t.Errorf("Blobs().Delete: %v", err)
+		}
+	}}
 
 	extSub := &fakeExternalSubmitter{outcome: extsubmit.Outcome{State: extsubmit.OutcomeOK}}
 	h := &handlerSet{
@@ -668,7 +670,7 @@ func TestEmailSubmission_External_RelayBlobMissing(t *testing.T) {
 		clk:            clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
 		identity:       stubResolver{email: "alice@example.test"},
 		externalSubmit: extSub,
-		externalRouter: &fakeExternalRouter{has: true},
+		externalRouter: router,
 	}
 	t.Cleanup(func() {
 		h.Wait()
@@ -720,6 +722,40 @@ func TestEmailSubmission_External_RelayBlobMissing(t *testing.T) {
 	// Submit must not have been called — the blob failure precedes it.
 	if len(extSub.calls) != 0 {
 		t.Fatalf("expected 0 Submit calls when blob is missing, got %d", len(extSub.calls))
+	}
+}
+
+// blobDroppingRouter runs drop when the submission configuration is read.
+type blobDroppingRouter struct {
+	*fakeExternalRouter
+	drop func()
+}
+
+func (r *blobDroppingRouter) SubmissionConfig(ctx context.Context, pid store.PrincipalID, id string) (store.IdentitySubmission, error) {
+	r.drop()
+	return r.fakeExternalRouter.SubmissionConfig(ctx, pid, id)
+}
+
+// A message whose body cannot be read is refused at create: its From
+// header cannot be checked, so nothing is held or relayed.
+func TestEmailSubmission_External_UnreadableBodyRefused(t *testing.T) {
+	h, st, p, mid, extSub, _ := newExternalSetup(t, extsubmit.Outcome{State: extsubmit.OutcomeOK})
+	ctx := context.Background()
+	msg, err := st.Meta().GetMessage(ctx, mid)
+	if err != nil {
+		t.Fatalf("GetMessage: %v", err)
+	}
+	if err := st.Blobs().Delete(ctx, msg.Blob.Hash); err != nil {
+		t.Fatalf("Blobs().Delete: %v", err)
+	}
+	resp := ownEnvelopeSubmit(t, h, p, mid, nil)
+	h.Wait()
+	rows, err := st.Meta().ListEmailSubmissions(ctx, p.ID, store.EmailSubmissionFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("ListEmailSubmissions: %v", err)
+	}
+	if !strings.Contains(resp, `"serverFail"`) || len(rows) != 0 || len(extSub.calls) != 0 {
+		t.Fatalf("rows=%d relay calls=%d resp=%s", len(rows), len(extSub.calls), resp)
 	}
 }
 

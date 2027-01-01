@@ -93,6 +93,9 @@ type retrySubmissionProperties struct {
 	NoticePending bool `json:"noticePending,omitempty"`
 	// Attempting is set ahead of a redelivery and cleared with its result.
 	Attempting bool `json:"attempting,omitempty"`
+	// FromAddrs are the From addresses checked when the submission was
+	// accepted.
+	FromAddrs []string `json:"fromAddrs,omitempty"`
 }
 
 // retryRecipientOutcome mirrors the emailsubmission package's
@@ -607,6 +610,14 @@ func (r *Retryer) retryRow(ctx context.Context, row store.EmailSubmissionRow) (l
 			slog.String("submission_id", row.ID),
 			slog.String("activity", observe.ActivityInternal),
 			slog.String("err", err.Error()))
+		return false
+	}
+
+	if refused, ok := CheckRelayFrom(bodyBytes, props.FromAddrs); !ok {
+		r.logger().LogAttrs(ctx, slog.LevelWarn, "extsubmit.retryer: From header changed; abandoning",
+			slog.String("submission_id", row.ID),
+			slog.String("activity", observe.ActivityUser))
+		r.conclude(ctx, row, refused, props, false)
 		return false
 	}
 

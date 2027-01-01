@@ -1,7 +1,8 @@
 package protosmtp
 
 import (
-	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -10,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/hanshuebner/herold/internal/auth/sendpolicy"
-	"github.com/hanshuebner/herold/internal/mailparse"
 	"github.com/hanshuebner/herold/internal/observe"
 	"github.com/hanshuebner/herold/internal/store"
 )
@@ -25,28 +25,47 @@ func (sess *session) isSubmission() bool {
 	return sess.mode == SubmissionSTARTTLS || sess.mode == SubmissionImplicitTLS
 }
 
-// checkSender applies the sender ownership rule (REQ-FLOW-41) to addr
-// for the signed-in principal. On refusal or store failure it writes the
-// reply and returns false. code is the permanent reply code for a
-// refusal; what names the place addr was found.
-func (sess *session) checkSender(addr, code, what string) bool {
-	ctx := sess.ctx
-	meta := sess.srv.store.Meta()
-	p, err := meta.GetPrincipalByID(ctx, sess.authPrincipal)
-	var dec sendpolicy.Decision
-	if err == nil {
-		dec, err = sendpolicy.CheckSignedIn(ctx, meta, p, strings.ToLower(addr))
+// signedInOwns returns the ownership rule of the signed-in user
+// (REQ-FLOW-41).
+func (sess *session) signedInOwns() sendpolicy.OwnerFunc {
+	return func(ctx context.Context, addr string) (sendpolicy.Decision, error) {
+		meta := sess.srv.store.Meta()
+		p, err := meta.GetPrincipalByID(ctx, sess.authPrincipal)
+		if err != nil {
+			return sendpolicy.Decision{}, err
+		}
+		return sendpolicy.CheckSignedIn(ctx, meta, p, addr)
 	}
+}
+
+// checkSender applies the sender ownership rule to addr. On refusal or
+// store failure it writes the reply and returns false. code is the
+// permanent reply code for a refusal; what names the place addr was
+// found.
+func (sess *session) checkSender(addr, code, what string) bool {
+	dec, err := sess.signedInOwns()(sess.ctx, strings.ToLower(addr))
 	if err != nil {
-		sess.log.ErrorContext(ctx, "smtp submission: sender ownership check failed",
-			slog.String("activity", observe.ActivitySystem),
-			slog.String("err", err.Error()))
-		sess.writeReply("451 4.3.0 sender check failed, try again later")
+		sess.replySenderCheckFailed(err)
 		return false
 	}
 	if dec.Allowed {
 		return true
 	}
+	sess.refuseSender(addr, code, what, dec.Reason)
+	return false
+}
+
+func (sess *session) replySenderCheckFailed(err error) {
+	sess.log.ErrorContext(sess.ctx, "smtp submission: sender ownership check failed",
+		slog.String("activity", observe.ActivitySystem),
+		slog.String("err", err.Error()))
+	sess.writeReply("451 4.3.0 sender check failed, try again later")
+}
+
+// refuseSender records the refusal of addr and writes the reply.
+func (sess *session) refuseSender(addr, code, what string, reason sendpolicy.Reason) {
+	ctx := sess.ctx
+	meta := sess.srv.store.Meta()
 	observe.RegisterSendPolicyMetrics()
 	observe.SendForbiddenFromTotal.WithLabelValues(string(sendpolicy.SourceSMTP)).Inc()
 	observe.SMTPMessagesRejectedTotal.WithLabelValues(sess.mode.String(), "policy").Inc()
@@ -59,7 +78,7 @@ func (sess *session) checkSender(addr, code, what string) bool {
 		RemoteAddr: sess.remoteIP,
 		Outcome:    store.OutcomeFailure,
 		Message:    "from address not owned by principal",
-		Metadata:   map[string]string{"from": addr, "source": string(sendpolicy.SourceSMTP), "reason": string(dec.Reason)},
+		Metadata:   map[string]string{"from": addr, "source": string(sendpolicy.SourceSMTP), "reason": string(reason)},
 	})
 	sess.log.WarnContext(ctx, "smtp submission: sender refused",
 		slog.String("activity", observe.ActivityUser),
@@ -68,65 +87,30 @@ func (sess *session) checkSender(addr, code, what string) bool {
 		slog.Uint64("principal_id", uint64(sess.authPrincipal)))
 	sess.writeReply(fmt.Sprintf("%s 5.7.1 %s <%s> is not your address; add it as a verified identity or ask your administrator for an alias",
 		code, what, replySafe(addr)))
-	return false
 }
 
-// checkFromHeader requires the message to carry exactly one From field
-// whose every address the signed-in user owns. raw is the message as
-// received, hdrs its parsed header. On refusal it writes the reply and
-// returns false.
-func (sess *session) checkFromHeader(raw []byte, hdrs mailparse.Headers) bool {
-	refuse := func(reason string) bool {
+// checkFromHeader applies the From header rule to raw, the message as
+// received. On refusal it writes the reply and returns false.
+func (sess *session) checkFromHeader(raw []byte) bool {
+	refusal, err := sendpolicy.CheckHeaderFrom(sess.ctx, raw, sess.signedInOwns())
+	var he *sendpolicy.HeaderError
+	switch {
+	case errors.As(err, &he):
 		observe.SMTPMessagesRejectedTotal.WithLabelValues(sess.mode.String(), "policy").Inc()
 		sess.log.WarnContext(sess.ctx, "smtp submission: message refused",
 			slog.String("activity", observe.ActivityUser),
-			slog.String("reason", reason),
+			slog.String("reason", he.Reason),
 			slog.Uint64("principal_id", uint64(sess.authPrincipal)))
-		sess.writeReply("550 5.6.0 " + reason)
+		sess.writeReply("550 5.6.0 " + he.Reason)
+		return false
+	case err != nil:
+		sess.replySenderCheckFailed(err)
+		return false
+	case refusal != nil:
+		sess.refuseSender(refusal.Address, "550", "From header address", refusal.Reason)
 		return false
 	}
-	// A receiver that takes a bare CR for a line end would read header
-	// fields this check does not see.
-	if headerHasBareCR(raw) {
-		return refuse("message header contains a bare CR")
-	}
-	var fields []string
-	for _, key := range hdrs.Keys() {
-		// net/textproto keeps "From :" under its own key.
-		if strings.EqualFold(strings.TrimSpace(key), "From") {
-			fields = append(fields, hdrs.GetAll(key)...)
-		}
-	}
-	if len(fields) != 1 {
-		return refuse("message needs exactly one From header field")
-	}
-	addrs, err := mailparse.ParseAddressListHeader(fields[0])
-	if err != nil || len(addrs) == 0 {
-		return refuse("From header names no address that can be read")
-	}
-	for _, a := range addrs {
-		if !sess.checkSender(a.Address, "550", "From header address") {
-			return false
-		}
-	}
 	return true
-}
-
-// headerHasBareCR reports whether a header line of raw holds a CR that
-// is not part of its line ending.
-func headerHasBareCR(raw []byte) bool {
-	for len(raw) > 0 {
-		line, rest, _ := bytes.Cut(raw, []byte{'\n'})
-		line = bytes.TrimSuffix(line, []byte{'\r'})
-		if len(line) == 0 {
-			return false
-		}
-		if bytes.IndexByte(line, '\r') >= 0 {
-			return true
-		}
-		raw = rest
-	}
-	return false
 }
 
 // replySafe renders a client-supplied address for a reply line: control

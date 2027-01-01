@@ -135,7 +135,7 @@ func (h *handlerSet) dispatchDueExternalRelay(ctx context.Context, row store.Ema
 	p := store.Principal{ID: row.PrincipalID}
 	h.goBackground(func() {
 		defer done()
-		h.relayExternal(attempt, p, body, cfg, props.MailFrom, props.RcptTo, row.ID)
+		h.relayExternal(attempt, p, body, cfg, props.MailFrom, props.RcptTo, props.FromAddrs, row.ID)
 	})
 	return true
 }
