@@ -2030,6 +2030,8 @@ export const de = {
     'Bitte geben Sie das Passwort erneut ein. Das gespeicherte Passwort wird nur mit dem Server, Port und der Verschlüsselung verwendet, für die es gespeichert wurde.',
   'settings.submission.error.refused':
     'Der Server hat die Einstellungen abgelehnt: {detail}',
+  'settings.submission.error.changed':
+    'Die Konfiguration wurde während des Verbindungstests geändert. Es wurde nichts gespeichert; bitte prüfen Sie die Einstellungen und speichern Sie erneut.',
   'settings.submission.hostRequired': 'Host ist erforderlich.',
   'settings.submission.confirmRemoveTitle': 'Externe Sendekonfiguration entfernen?',
   'settings.submission.confirmRemoveMessage':

@@ -154,6 +154,32 @@ func (m *metadata) UpsertIdentitySubmission(ctx context.Context, sub store.Ident
 	})
 }
 
+func (m *metadata) UpdateIdentitySubmissionKeepingPassword(ctx context.Context, read store.IdentitySubmission, username string) error {
+	nowUs := usMicros(m.s.clock.Now().UTC())
+	return m.runTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+		UPDATE identity_submission
+		   SET submit_username = ?, state = ?, state_at_us = ?, updated_at_us = ?
+		 WHERE identity_id = ? AND submit_auth_method = 'password'
+		   AND password_ct = ? AND submit_host = ? AND submit_port = ?
+		   AND submit_security = ? AND COALESCE(submit_username, '') = ?`,
+			username, string(store.IdentitySubmissionStateOK), nowUs, nowUs,
+			read.IdentityID, read.PasswordCT, read.SubmitHost, read.SubmitPort,
+			read.SubmitSecurity, read.SubmitUsername)
+		if err != nil {
+			return mapErr(err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("storesqlite: UpdateIdentitySubmissionKeepingPassword rows affected: %w", err)
+		}
+		if n == 0 {
+			return store.ErrConflict
+		}
+		return nil
+	})
+}
+
 func (m *metadata) GetIdentitySubmission(ctx context.Context, identityID string) (store.IdentitySubmission, error) {
 	row := m.s.db.QueryRowContext(ctx,
 		`SELECT `+identitySubmissionSelectCols+` FROM identity_submission WHERE identity_id = ?`,

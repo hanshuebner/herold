@@ -957,3 +957,38 @@ describe('IdentitySubmissionSection stored password (re #605)', () => {
     expect((await screen.findByRole('alert')).textContent).toBe(message);
   });
 });
+
+describe('IdentitySubmissionSection OAuth to password (re #605)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    _mockHandle.status = 'ready';
+    _mockHandle.data = {
+      configured: true,
+      submit_host: 'smtp.example.com',
+      submit_port: 587,
+      submit_security: 'starttls',
+      submit_auth_method: 'oauth2',
+      available_oauth_providers: [],
+      domain_authoritative: true,
+    };
+    _mockHandle.error = null;
+  });
+
+  it('offers saving once the password method is selected', async () => {
+    render(IdentitySubmissionSection, { props: { identity: IDENTITY } });
+    const saveName = { name: 'Save and test connection' };
+    expect(screen.queryByRole('button', saveName)).not.toBeInTheDocument();
+
+    await fireEvent.change(screen.getByLabelText('Authentication method'), {
+      target: { value: 'password' },
+    });
+    expect(screen.queryByRole('button', { name: 'Test connection' })).not.toBeInTheDocument();
+    await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'secret' } });
+    await fireEvent.click(screen.getByRole('button', saveName));
+
+    expect(putSubmission).toHaveBeenCalledWith('ident-1', expect.objectContaining({
+      submit_auth_method: 'password',
+      password: 'secret',
+    }));
+  });
+});

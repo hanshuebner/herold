@@ -2009,6 +2009,8 @@ export const en = {
     'Enter the password again. The stored password is only used with the server, port and security it was saved for.',
   'settings.submission.error.refused':
     'The server refused the settings: {detail}',
+  'settings.submission.error.changed':
+    'The configuration changed while the connection was tested. Nothing was saved; check the settings and save again.',
   'settings.submission.hostRequired': 'Host is required.',
   'settings.submission.confirmRemoveTitle': 'Remove external submission config?',
   'settings.submission.confirmRemoveMessage':

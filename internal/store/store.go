@@ -2123,6 +2123,14 @@ type Metadata interface {
 	// row is absent.
 	UpsertIdentitySubmission(ctx context.Context, sub IdentitySubmission) error
 
+	// UpdateIdentitySubmissionKeepingPassword sets the SMTP user name of a
+	// password configuration and marks its state ok, keeping the stored
+	// password. read is the row the caller based the change on; the write
+	// happens only while authentication method, password ciphertext, host,
+	// port, security mode and user name still equal it, and ErrConflict is
+	// returned otherwise, a removed row included.
+	UpdateIdentitySubmissionKeepingPassword(ctx context.Context, read IdentitySubmission, username string) error
+
 	// GetIdentitySubmission returns the submission config for identityID.
 	// Returns ErrNotFound when no row is present (i.e., the identity
 	// uses herold's default outbound queue).

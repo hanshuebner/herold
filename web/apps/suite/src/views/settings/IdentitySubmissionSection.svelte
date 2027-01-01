@@ -441,6 +441,13 @@
       ? (handle.data?.oauth_provider ?? providerFromHost(handle.data?.submit_host ?? ''))
       : null,
   );
+
+  /**
+   * The connection test takes the place of saving while the OAuth2 method
+   * stays selected; selecting the password method offers saving, which
+   * replaces the OAuth2 configuration.
+   */
+  let offersOAuthTest = $derived(isOAuthConfigured && authMethod === 'oauth2');
 </script>
 
 <div class="submission-section">
@@ -655,7 +662,7 @@
                   : t('settings.submission.sendTest')}
               </Button>
             {/if}
-            {#if isOAuthConfigured}
+            {#if offersOAuthTest}
               <!-- For oauth2-configured identities, "Verbindung testen" runs
                    a silent probe first (re #131): no redirect, no page reload.
                    The server refreshes the token on-demand if needed. The
@@ -686,7 +693,7 @@
             {/if}
           </div>
 
-          {#if !isOAuthConfigured}
+          {#if !offersOAuthTest}
             <!-- Description for the manual save+test button: tells the user
                  what the action actually does (connection probe, no message
                  delivered) so the effect is not ambiguous (re #123). -->

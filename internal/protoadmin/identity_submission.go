@@ -327,12 +327,16 @@ func (s *Server) handlePutSubmission(w http.ResponseWriter, r *http.Request) {
 		SubmitAuthMethod: req.SubmitAuthMethod,
 		State:            store.IdentitySubmissionStateOK,
 	}
+	// reused is the row whose password this request keeps.
+	var reused *store.IdentitySubmission
 	switch req.SubmitAuthMethod {
 	case "password":
 		if req.Password == "" {
-			if !s.reusablePassword(w, r, &sub) {
+			stored, ok := s.reusablePassword(w, r, &sub)
+			if !ok {
 				return
 			}
+			reused = &stored
 			sub.SubmitUsername = req.AuthUser
 			break
 		}
@@ -392,8 +396,20 @@ func (s *Server) handlePutSubmission(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Persist.
-	if err := s.store.Meta().UpsertIdentitySubmission(r.Context(), sub); err != nil {
+	// Persist. A kept password is written only while the configuration read
+	// above still stands, so that a removal or change made during the probe
+	// survives.
+	if reused != nil {
+		err = s.store.Meta().UpdateIdentitySubmissionKeepingPassword(r.Context(), *reused, sub.SubmitUsername)
+		if errors.Is(err, store.ErrConflict) {
+			writeProblem(w, r, http.StatusConflict, "submission_changed",
+				"the configuration changed while the connection was tested; nothing was saved", "")
+			return
+		}
+	} else {
+		err = s.store.Meta().UpsertIdentitySubmission(r.Context(), sub)
+	}
+	if err != nil {
 		s.writeStoreError(w, r, err)
 		return
 	}
@@ -471,29 +487,29 @@ func (s *Server) handleDeleteSubmission(w http.ResponseWriter, r *http.Request) 
 // host, port and security mode have to match the stored row, so that it is
 // neither sent to another host or listener nor over a weaker transport. The
 // stored host spelling is the one dialled. The user name is free to change: it
-// reaches the same server as the password. On refusal the problem response is
-// written and false returned.
-func (s *Server) reusablePassword(w http.ResponseWriter, r *http.Request, sub *store.IdentitySubmission) bool {
+// reaches the same server as the password. The stored row is returned. On
+// refusal the problem response is written and false returned.
+func (s *Server) reusablePassword(w http.ResponseWriter, r *http.Request, sub *store.IdentitySubmission) (store.IdentitySubmission, bool) {
 	stored, err := s.store.Meta().GetIdentitySubmission(r.Context(), sub.IdentityID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.writeStoreError(w, r, err)
-		return false
+		return store.IdentitySubmission{}, false
 	}
 	if err != nil || stored.SubmitAuthMethod != "password" || len(stored.PasswordCT) == 0 {
 		writeProblem(w, r, http.StatusBadRequest, "password_required",
 			"a password is required: none is stored for this identity", "")
-		return false
+		return store.IdentitySubmission{}, false
 	}
 	if !strings.EqualFold(sub.SubmitHost, stored.SubmitHost) ||
 		sub.SubmitPort != stored.SubmitPort ||
 		sub.SubmitSecurity != stored.SubmitSecurity {
 		writeProblem(w, r, http.StatusBadRequest, "password_required_server_changed",
 			"enter the password again: the stored password is only used with the host, port and security mode it was saved for", "")
-		return false
+		return store.IdentitySubmission{}, false
 	}
 	sub.SubmitHost = stored.SubmitHost
 	sub.PasswordCT = stored.PasswordCT
-	return true
+	return stored, true
 }
 
 // validatePutRequest checks the required fields of a submissionPutRequest.

@@ -17,6 +17,8 @@ export function describeSubmissionError(err: unknown): string {
       return t('settings.submission.error.passwordRequired');
     case `${PROBLEM_BASE}password_required_server_changed`:
       return t('settings.submission.error.passwordServerChanged');
+    case `${PROBLEM_BASE}submission_changed`:
+      return t('settings.submission.error.changed');
     default: {
       const detail = problem?.detail || err.message;
       return err.status < 500

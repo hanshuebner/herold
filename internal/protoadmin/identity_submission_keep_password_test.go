@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 
@@ -147,6 +148,100 @@ func TestPutSubmission_EmptyPassword(t *testing.T) {
 				t.Fatalf("oauth PUT: %d: %s", res.StatusCode, buf)
 			}
 			refused("from oauth", "password_required", nil)
+		})
+	}
+}
+
+// A save that reuses the stored password writes only while the configuration
+// it read still stands: a removal or a new password that lands during the
+// connection test wins.
+func TestPutSubmission_EmptyPassword_ChangedDuringProbe(t *testing.T) {
+	for _, backend := range openSubmissionBackends(t) {
+		t.Run(backend.name, func(t *testing.T) {
+			var during func()
+			sh := newSubmissionHarnessWithStore(t, backend.fs, backend.clk, protoadmin.Options{
+				ExternalProbe: func(context.Context, store.IdentitySubmission, string) extsubmit.Outcome {
+					if during != nil {
+						during()
+					}
+					return extsubmit.Outcome{State: extsubmit.OutcomeOK}
+				},
+			})
+			_, key := sh.bootstrap("admin@example.com")
+			res, buf := sh.doRequest("GET", "/api/v1/auth/whoami", key, nil)
+			var who struct {
+				PrincipalID uint64 `json:"principal_id"`
+			}
+			if err := json.Unmarshal(buf, &who); err != nil {
+				t.Fatalf("whoami %d: %v", res.StatusCode, err)
+			}
+			id := sh.insertIdentity(who.PrincipalID, "admin@example.com")
+			path := "/api/v1/identities/" + id + "/submission"
+			ctx := context.Background()
+			meta := sh.fs.Meta()
+
+			save := func(password string) (int, []byte) {
+				body := putSubmissionBody()
+				body["password"] = password
+				res, buf := sh.doRequest("PUT", path, key, body)
+				return res.StatusCode, buf
+			}
+			seed := func() store.IdentitySubmission {
+				t.Helper()
+				during = nil
+				if code, buf := save("old-password"); code != http.StatusNoContent {
+					t.Fatalf("seed: %d: %s", code, buf)
+				}
+				sub, err := meta.GetIdentitySubmission(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return sub
+			}
+			conflict := func(name string) {
+				t.Helper()
+				code, buf := save("")
+				if code != http.StatusConflict || !bytes.Contains(buf, []byte("/submission_changed")) {
+					t.Errorf("%s: got %d %s; want 409 submission_changed", name, code, buf)
+				}
+			}
+
+			seed()
+			during = func() {
+				if err := meta.DeleteIdentitySubmission(ctx, id); err != nil {
+					t.Error(err)
+				}
+			}
+			conflict("removed")
+			if sub, err := meta.GetIdentitySubmission(ctx, id); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("removed configuration is back: %+v, %v", sub, err)
+			}
+
+			var row store.IdentitySubmission
+			newCT, err := secrets.Seal(testDataKey, []byte("new-password"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, change := range map[string]func(*store.IdentitySubmission){
+				"password": func(s *store.IdentitySubmission) { s.PasswordCT = newCT },
+				"host":     func(s *store.IdentitySubmission) { s.SubmitHost = "smtp.new.example" },
+				"user":     func(s *store.IdentitySubmission) { s.SubmitUsername = "new@example.com" },
+			} {
+				row = seed()
+				want := row
+				change(&want)
+				during = func() {
+					if err := meta.UpsertIdentitySubmission(ctx, want); err != nil {
+						t.Error(err)
+					}
+				}
+				conflict(name)
+				got, err := meta.GetIdentitySubmission(ctx, id)
+				if err != nil || !bytes.Equal(got.PasswordCT, want.PasswordCT) ||
+					got.SubmitHost != want.SubmitHost || got.SubmitUsername != want.SubmitUsername {
+					t.Errorf("%s: concurrent change overwritten: %+v, %v", name, got, err)
+				}
+			}
 		})
 	}
 }
