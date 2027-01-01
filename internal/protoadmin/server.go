@@ -369,6 +369,15 @@ type Options struct {
 	// the imap-import create/update endpoints return 503.
 	IMAPImportDataKey []byte
 
+	// IMAPImport is the [imap_import] block; its oauth entries serve the
+	// consent flow of an import.
+	IMAPImport sysconfig.IMAPImportConfig
+
+	// IMAPImportOAuthProbe signs in to an import's upstream with a newly
+	// consented access token. refused reports that the upstream rejected the
+	// sign-in. Without a probe the consent callback stores nothing.
+	IMAPImportOAuthProbe func(ctx context.Context, account store.IMAPImportAccount, accessToken string) (refused bool, err error)
+
 	// IMAPImportStatus provides the live point-in-time worker snapshot for
 	// GET /api/v1/imap-imports/status (REQ-IMAP-IMP-65). The concrete
 	// implementation is *imapimport.Pool; wave 5 injects it. When nil the

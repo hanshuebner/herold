@@ -1243,6 +1243,9 @@ EOF
 [imap_import]
 insecure_skip_tls_verify = true
 EOF
+    # With a fake IdP, imports have a consent client (re #602): the fakeimap
+    # account, set to XOAUTH2, reconnects through fakeidp and fakeimap accepts
+    # the token it issues.
     if [ -n "${HEROLD_DEV_EXTERNAL_SUBMISSION:-}" ]; then
         cat >> "$dir/system.toml" <<EOF
 
@@ -1250,6 +1253,8 @@ EOF
 client_id = "$FAKEIDP_CLIENT_ID"
 client_secret_ref = "file:$dir/data/fakeidp-secret.txt"
 token_endpoint = "$FAKEIDP_TOKEN_URL"
+auth_url = "$FAKEIDP_AUTH_URL"
+scopes = ["https://mail.google.com/"]
 EOF
     fi
 

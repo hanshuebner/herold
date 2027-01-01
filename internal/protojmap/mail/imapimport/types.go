@@ -55,6 +55,10 @@ type jmapIMAPImportAccount struct {
 	// HasCredential reports whether a sealed credential is stored
 	// (REQ-IMAP-IMP-70). The actual credential is never returned.
 	HasCredential bool `json:"hasCredential"`
+	// OAuthConsentAvailable reports that
+	// POST /api/v1/me/imap-imports/{id}/oauth/start starts a consent flow for
+	// this import (re #602).
+	OAuthConsentAvailable bool `json:"oauthConsentAvailable"`
 	// FolderMap is the per-account upstream-folder -> herold-mailbox mapping
 	// table (REQ-IMAP-IMP-10/11). Self-service users manage it through
 	// IMAPImport/set; it is echoed here on read. Omitted when empty.

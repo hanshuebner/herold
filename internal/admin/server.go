@@ -1139,7 +1139,11 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 			TelemetryGate: telemetryGate,
 		},
 		IMAPImportDataKey: imapImportDataKey,
-		IMAPImportStatus:  imapImportPoolStatusAdapter{pool: imapImportPool},
+		IMAPImport:        cfg.IMAPImport,
+		IMAPImportOAuthProbe: func(ctx context.Context, a store.IMAPImportAccount, token string) (bool, error) {
+			return imapimport.ProbeOAuth(ctx, cfg.IMAPImport, a, token)
+		},
+		IMAPImportStatus: imapImportPoolStatusAdapter{pool: imapImportPool},
 		// Mailing-list moderation (v2 milestone, issue #189, REQ-MLIST-80):
 		// the SAME Expander instance the SMTP server's mailing-list
 		// expander uses (SetMailingListExpander above), so an approved
@@ -3352,7 +3356,7 @@ func composeAdminAndUI(
 	// does not fail. REQ-IMAP-IMP-70.
 	jmapimapimport.Register(jmapSrv.Registry(), st,
 		logger.With("subsystem", "jmap-imap-import"), clk,
-		imapImportDataKey)
+		imapImportDataKey, cfg.IMAPImport)
 
 	// Apps (REQ-APP-40..51): the capability and AppAction/invoke exist
 	// only when [server.apps] is enabled and the data key is present to

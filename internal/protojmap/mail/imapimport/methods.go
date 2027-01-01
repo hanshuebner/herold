@@ -14,6 +14,7 @@ import (
 	"github.com/hanshuebner/herold/internal/protojmap"
 	"github.com/hanshuebner/herold/internal/secrets"
 	"github.com/hanshuebner/herold/internal/store"
+	"github.com/hanshuebner/herold/internal/sysconfig"
 )
 
 // handlerSet bundles dependencies shared by every method handler.
@@ -22,6 +23,9 @@ type handlerSet struct {
 	clk     clock.Clock
 	logger  *slog.Logger
 	dataKey []byte
+	// oauth is the [imap_import] block, which decides whether a consent flow
+	// can be started for an import.
+	oauth sysconfig.IMAPImportConfig
 }
 
 // -- shared JMAP envelope shapes -------------------------------------
@@ -109,6 +113,10 @@ func stateString(seq int64) string {
 // current mappings on read.
 func (h *handlerSet) wireWithFolderMap(ctx context.Context, a store.IMAPImportAccount) (jmapIMAPImportAccount, error) {
 	wire := recordToJMAP(a)
+	if len(h.dataKey) > 0 {
+		_, wire.OAuthConsentAvailable = h.oauth.ConsentProviderFor(a.OAuthProvider, a.Host,
+			a.AuthMethod == store.IMAPImportAuthMethodXOAuth2)
+	}
 	entries, err := h.store.Meta().GetIMAPImportFolderMap(ctx, a.ID)
 	if err != nil {
 		return jmapIMAPImportAccount{}, err

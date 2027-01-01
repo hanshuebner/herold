@@ -396,7 +396,7 @@ func (w *accountWorker) waitBeforeRetry(ctx context.Context, delay time.Duration
 func connectionSettingsChanged(a, b store.IMAPImportAccount) bool {
 	return a.Host != b.Host || a.Port != b.Port || a.TLSMode != b.TLSMode ||
 		a.Username != b.Username || a.AuthMethod != b.AuthMethod ||
-		!bytes.Equal(a.CredentialCT, b.CredentialCT)
+		a.OAuthProvider != b.OAuthProvider || !bytes.Equal(a.CredentialCT, b.CredentialCT)
 }
 
 // refreshAccount copies the durable fields that can change at runtime from a
@@ -424,6 +424,7 @@ func (w *accountWorker) refreshAccount(cur store.IMAPImportAccount) {
 	w.opts.account.Username = cur.Username
 	w.opts.account.AuthMethod = cur.AuthMethod
 	w.opts.account.CredentialCT = cur.CredentialCT
+	w.opts.account.OAuthProvider = cur.OAuthProvider
 	w.opts.account.PrincipalID = cur.PrincipalID
 	w.opts.account.BackfillFloorDate = cur.BackfillFloorDate
 	w.opts.account.AccountName = cur.AccountName
@@ -683,11 +684,7 @@ func (w *accountWorker) openCredential(ctx context.Context, account store.IMAPIm
 		rawBytes[i] = 0
 	}
 
-	providerKey := account.Host // callers may override; use host as default key
-	// Allow the configured account to carry a provider hint via Username
-	// domain, but that's 3b+. For now look up the first oauth provider that
-	// matches any entry, or fall back to the host name.
-	ts, err := w.tokenSourceForProvider(ctx, providerKey, refreshToken)
+	ts, err := w.tokenSourceForProvider(account.OAuthProvider)
 	if err != nil {
 		return "", err
 	}
@@ -700,28 +697,31 @@ func (w *accountWorker) openCredential(ctx context.Context, account store.IMAPIm
 	return accessToken, nil
 }
 
-// tokenSourceForProvider returns an oauthTokenSource for the named
-// provider. In 3a we pick the only configured OAuth provider if there
-// is exactly one, or return an error if zero/multiple are configured
-// without a matching key. 3b will wire the per-account provider name.
+// tokenSourceForProvider returns the token source of the account's provider.
+// An account with a stored provider uses exactly that [imap_import.oauth.*]
+// entry; an account without one uses a configured entry, which is unambiguous
+// when there is only one.
 //
 // When the worker's testTokenSource override is set (test injection),
 // that is returned without consulting the sysconfig OAuth map.
-func (w *accountWorker) tokenSourceForProvider(_ context.Context, _ string, _ string) (oauthTokenSource, error) {
+func (w *accountWorker) tokenSourceForProvider(name string) (oauthTokenSource, error) {
 	// Test injection: bypass the real token endpoint.
 	if w.testTokenSource != nil {
 		return w.testTokenSource, nil
 	}
 
 	oauthCfg := w.opts.cfg.OAuth
-	if len(oauthCfg) == 0 {
-		return nil, fmt.Errorf("imapimport: xoauth2 requested but no [imap_import.oauth.*] provider configured")
+	if name != "" {
+		prov, ok := oauthCfg[name]
+		if !ok {
+			return nil, fmt.Errorf("imapimport: [imap_import.oauth.%s] is not configured", name)
+		}
+		return newHTTPTokenSource(prov, nil), nil
 	}
-	// Pick the first (and typically only) provider; 3b will match by name.
 	for _, prov := range oauthCfg {
 		return newHTTPTokenSource(prov, nil), nil
 	}
-	return nil, fmt.Errorf("imapimport: no suitable OAuth provider found")
+	return nil, fmt.Errorf("imapimport: xoauth2 requested but no [imap_import.oauth.*] provider configured")
 }
 
 // backoffDuration returns the exponential backoff delay for the n-th

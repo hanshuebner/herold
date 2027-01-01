@@ -7,6 +7,7 @@ import (
 	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/protojmap"
 	"github.com/hanshuebner/herold/internal/store"
+	"github.com/hanshuebner/herold/internal/sysconfig"
 )
 
 // CapabilityIMAPImport is the JMAP capability URI for the IMAPImport
@@ -29,13 +30,14 @@ const CapabilityIMAPImport protojmap.CapabilityID = "https://netzhansa.com/jmap/
 //
 //	jmapimapimport.Register(jmapSrv.Registry(), st,
 //	    logger.With("subsystem", "jmap-imap-import"), clk,
-//	    imapImportDataKey) // wave-5 placeholder: pass secrets.LoadDataKey result
+//	    imapImportDataKey, cfg.IMAPImport) // wave-5 placeholder: pass secrets.LoadDataKey result
 func Register(
 	reg *protojmap.CapabilityRegistry,
 	st store.Store,
 	logger *slog.Logger,
 	clk clock.Clock,
 	dataKey []byte,
+	importCfg sysconfig.IMAPImportConfig,
 ) {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -48,6 +50,7 @@ func Register(
 		clk:     clk,
 		logger:  logger,
 		dataKey: dataKey,
+		oauth:   importCfg,
 	}
 	reg.Register(CapabilityIMAPImport, getHandler{h: h})
 	reg.Register(CapabilityIMAPImport, changesHandler{h: h})

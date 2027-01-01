@@ -291,6 +291,16 @@ type tokenResponse struct {
 	TokenType    string `json:"token_type"`
 }
 
+// tokenEndpointError is a non-200 answer of the token endpoint.
+type tokenEndpointError struct {
+	status int
+	body   []byte
+}
+
+func (e *tokenEndpointError) Error() string {
+	return fmt.Sprintf("token exchange: provider returned %d: %s", e.status, e.body)
+}
+
 // exchangeCode performs the OAuth 2.0 token exchange at tokenURL and returns
 // the parsed token response.
 func exchangeCode(ctx context.Context, httpClient *http.Client, tokenURL, clientID, clientSecret, code, verifier, redirectURI string) (*tokenResponse, error) {
@@ -319,7 +329,7 @@ func exchangeCode(ctx context.Context, httpClient *http.Client, tokenURL, client
 		return nil, fmt.Errorf("token exchange: read body: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("token exchange: provider returned %d: %s", resp.StatusCode, raw)
+		return nil, &tokenEndpointError{status: resp.StatusCode, body: raw}
 	}
 	var tr tokenResponse
 	if err := json.Unmarshal(raw, &tr); err != nil {
@@ -584,7 +594,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 // offline_access scope, not access_type, so no defaults are needed there.
 func providerDefaultAuthParams(provider string) map[string]string {
 	switch provider {
-	case "gmail":
+	case "gmail", "google":
 		return map[string]string{
 			"access_type": "offline",
 			"prompt":      "consent",

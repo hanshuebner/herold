@@ -171,7 +171,17 @@ is configured separately:
 client_id     = "..."
 client_secret_ref = "$HEROLD_GOOGLE_IMAP_CLIENT_SECRET"
 token_endpoint = "https://oauth2.googleapis.com/token"
+# Optional; auth_url and scopes together enable the consent flow.
+auth_url = "https://accounts.google.com/o/oauth2/v2/auth"
+scopes = ["https://mail.google.com/"]
 ```
+
+With a consent client (REQ-IMAP-IMP-75..77),
+`POST /api/v1/me/imap-imports/{id}/oauth/start` and
+`GET /api/v1/oauth/imap-import/callback` in `internal/protoadmin` issue a
+refresh token for an import; the redirect URI to register is
+`<public_base_url>/api/v1/oauth/imap-import/callback`. The import row keeps
+the issuing provider in `oauth_provider`.
 
 The per-account `credential_ct` holds the sealed **refresh token**; the
 worker exchanges it for a short-lived access token before connect and,

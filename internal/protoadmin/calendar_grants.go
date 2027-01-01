@@ -499,6 +499,12 @@ func calendarLanding(returnURL, outcome string) string {
 	if returnURL == "" {
 		returnURL = calendarGrantLanding
 	}
+	return withOutcome(returnURL, "calendar_grant", outcome)
+}
+
+// withOutcome appends param=outcome to the query of returnURL, or to the query
+// inside its fragment for a hash route.
+func withOutcome(returnURL, param, outcome string) string {
 	sep := "?"
 	if hash := strings.IndexByte(returnURL, '#'); hash >= 0 {
 		if strings.Contains(returnURL[hash:], "?") {
@@ -507,7 +513,7 @@ func calendarLanding(returnURL, outcome string) string {
 	} else if strings.Contains(returnURL, "?") {
 		sep = "&"
 	}
-	return returnURL + sep + "calendar_grant=" + url.QueryEscape(outcome)
+	return returnURL + sep + param + "=" + url.QueryEscape(outcome)
 }
 
 // handleCalendarGrantCallback is the provider's redirect target. It is

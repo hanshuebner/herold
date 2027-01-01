@@ -378,6 +378,8 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// accounts' worker status (re #138, REQ-IMAP-IMP-65).
 	mux.HandleFunc("GET /api/v1/me/imap-imports/status", auth1(s.handleIMAPImportMyStatus))
 	mux.HandleFunc("GET /api/v1/me/external-accounts", auth1(s.handleListExternalAccounts))
+	mux.HandleFunc("POST /api/v1/me/imap-imports/{id}/oauth/start", auth1(s.handleIMAPImportOAuthStart))
+	mux.HandleFunc("GET /api/v1/oauth/imap-import/callback", s.handleIMAPImportOAuthCallback)
 
 	// Mailbox ACL administration (REQ-PROTO-33, REQ-AUTH-63). The
 	// matching IMAP wire surface lives in internal/protoimap/acl.go;
@@ -604,6 +606,8 @@ func (s *Server) RegisterSelfServiceRoutes(mux *http.ServeMux) {
 	// principals' status.
 	mux.HandleFunc("GET /api/v1/me/imap-imports/status", auth1(s.handleIMAPImportMyStatus))
 	mux.HandleFunc("GET /api/v1/me/external-accounts", auth1(s.handleListExternalAccounts))
+	mux.HandleFunc("POST /api/v1/me/imap-imports/{id}/oauth/start", auth1(s.handleIMAPImportOAuthStart))
+	mux.HandleFunc("GET /api/v1/oauth/imap-import/callback", s.handleIMAPImportOAuthCallback)
 }
 
 // SelfServiceHandler returns the self-service route set wrapped in the

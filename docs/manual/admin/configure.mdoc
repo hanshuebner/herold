@@ -441,6 +441,32 @@ App management requires `[server.secrets].data_key_ref` (the signing
 secrets are stored sealed); without it the apps endpoints answer `503`.
 See `docs/design/server/requirements/29-apps.md`.
 
+### `[imap_import.oauth.<provider>]` - OAuth for IMAP import
+
+One block per OAuth application you register with a mail provider for IMAP
+access.
+
+```toml
+[imap_import.oauth.google]
+client_id         = "123456789012-abc.apps.googleusercontent.com"
+client_secret_ref = "$HEROLD_GOOGLE_IMAP_CLIENT_SECRET"
+token_endpoint    = "https://oauth2.googleapis.com/token"
+auth_url          = "https://accounts.google.com/o/oauth2/v2/auth"
+scopes            = ["https://mail.google.com/"]
+# extra_auth_params = { hd = "example.com" }
+```
+
+`client_id`, `client_secret_ref` and `token_endpoint` are required. `auth_url`
+and `scopes` are optional and set together; with them users can reconnect an
+import by signing in at the provider. Register
+`<public_base_url>/api/v1/oauth/imap-import/callback` as the redirect URI.
+Name the block `google` (or `gmail`) for Gmail and `microsoft` (or `m365`) for
+Microsoft 365 so that imports of those hosts find it. For `google` and `gmail`
+herold adds `access_type=offline` and `prompt=consent`.
+
+The endpoints are `POST /api/v1/me/imap-imports/{id}/oauth/start`, with body
+`{"return_url": "/..."}`, and the callback above.
+
 ### `[server.categorise]`
 
 LLM-driven message categorisation (REQ-FILT-200..220) lives in the

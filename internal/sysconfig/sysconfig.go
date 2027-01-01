@@ -963,6 +963,52 @@ func matchHostPattern(pattern, host string) bool {
 	return err == nil && ok
 }
 
+// ConsentAvailable reports whether the provider has the settings of a consent
+// flow.
+func (p IMAPImportOAuthProvider) ConsentAvailable() bool {
+	return p.AuthURL != "" && len(p.Scopes) > 0
+}
+
+// imapImportWellKnownHosts maps the IMAP hosts of the large providers to the
+// names an operator gives their [imap_import.oauth.<name>] entry.
+var imapImportWellKnownHosts = map[string][]string{
+	"imap.gmail.com":        {"google", "gmail"},
+	"imap.googlemail.com":   {"google", "gmail"},
+	"outlook.office365.com": {"microsoft", "m365"},
+	"imap-mail.outlook.com": {"microsoft", "m365"},
+}
+
+// ConsentProviderFor names the provider whose consent flow reconnects an
+// import, given the import's stored provider, upstream host and whether it
+// signs in with XOAUTH2. A stored provider is used as it is; otherwise the
+// upstream host selects it, and an XOAUTH2 import takes the only configured
+// entry. ok is false when that provider has no consent client.
+func (ii IMAPImportConfig) ConsentProviderFor(stored, host string, xoauth2 bool) (name string, ok bool) {
+	consent := func(n string) (string, bool) {
+		if p, found := ii.OAuth[n]; found && p.ConsentAvailable() {
+			return n, true
+		}
+		return "", false
+	}
+	if stored != "" {
+		return consent(stored)
+	}
+	if names, known := imapImportWellKnownHosts[strings.ToLower(host)]; known {
+		for _, n := range names {
+			if name, ok := consent(n); ok {
+				return name, true
+			}
+		}
+		return "", false
+	}
+	if xoauth2 && len(ii.OAuth) == 1 {
+		for n := range ii.OAuth {
+			return consent(n)
+		}
+	}
+	return "", false
+}
+
 // IMAPImportAllowPassword reports whether plain-password auth is permitted for
 // upstream IMAP accounts (REQ-IMAP-IMP-05). Returns true when AllowPassword is
 // nil (the documented default) or explicitly true; false when the operator set
@@ -987,7 +1033,22 @@ func (ii *IMAPImportConfig) IMAPImportAllowPassword() bool {
 //	client_secret_ref = "$HEROLD_GOOGLE_IMAP_CLIENT_SECRET"
 //	token_endpoint    = "https://oauth2.googleapis.com/token"
 //	scope             = "https://mail.google.com/"
+//	auth_url          = "https://accounts.google.com/o/oauth2/v2/auth"
+//	scopes            = ["https://mail.google.com/"]
+//
+// auth_url and scopes together enable the consent flow of
+// POST /api/v1/me/imap-imports/{id}/oauth/start (re #602). The redirect URI to
+// register with the provider is
+// <public_base_url>/api/v1/oauth/imap-import/callback.
 type IMAPImportOAuthProvider struct {
+	// AuthURL is the provider's authorisation endpoint. Optional.
+	AuthURL string `toml:"auth_url,omitempty"`
+	// Scopes is the set of OAuth scopes the consent flow requests. Optional,
+	// given together with AuthURL.
+	Scopes []string `toml:"scopes,omitempty"`
+	// ExtraAuthParams holds provider-specific parameters appended to the
+	// authorisation URL. Optional.
+	ExtraAuthParams map[string]string `toml:"extra_auth_params,omitempty"`
 	// ClientID is the OAuth 2.0 client identifier issued by the provider.
 	// Required.
 	ClientID string `toml:"client_id"`
@@ -4311,6 +4372,15 @@ func validateIMAPImport(ii *IMAPImportConfig) error {
 		if u, err := url.ParseRequestURI(p.TokenEndpoint); err != nil || !u.IsAbs() {
 			return fmt.Errorf("sysconfig: [imap_import.oauth.%s] token_endpoint %q is not a valid absolute URL",
 				name, p.TokenEndpoint)
+		}
+		if (p.AuthURL == "") != (len(p.Scopes) == 0) {
+			return fmt.Errorf("sysconfig: [imap_import.oauth.%s] auth_url and scopes must be set together", name)
+		}
+		if p.AuthURL != "" {
+			if u, err := url.ParseRequestURI(p.AuthURL); err != nil || !u.IsAbs() {
+				return fmt.Errorf("sysconfig: [imap_import.oauth.%s] auth_url %q is not a valid absolute URL",
+					name, p.AuthURL)
+			}
 		}
 	}
 	// Default folder-map rules: each entry requires a host pattern that is a
