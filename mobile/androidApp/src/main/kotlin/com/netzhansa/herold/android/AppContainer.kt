@@ -33,6 +33,7 @@ import com.netzhansa.herold.shared.diag.BugReportSender
 import com.netzhansa.herold.shared.externalaccount.RefusedExternalAccount
 import com.netzhansa.herold.shared.jmap.EventSourceClient
 import com.netzhansa.herold.shared.jmap.ImageProxyClient
+import com.netzhansa.herold.android.push.ExternalAccountNotifier
 import com.netzhansa.herold.android.push.PushController
 import com.netzhansa.herold.android.push.ShadeNotifications
 import com.netzhansa.herold.android.work.OutboxWorker
@@ -60,6 +61,7 @@ import com.netzhansa.herold.shared.store.DatabaseDriverFactory
 import com.netzhansa.herold.shared.sync.AndroidConnectivityMonitor
 import com.netzhansa.herold.shared.sync.SyncEngine
 import com.netzhansa.herold.shared.sync.SyncScheduler
+import com.netzhansa.herold.shared.sync.SyncStatus
 import com.netzhansa.herold.shared.sync.Reachability
 import com.netzhansa.herold.shared.sync.ReachabilityCoordinator
 import com.netzhansa.herold.shared.sync.offlineIndication
@@ -76,6 +78,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -119,6 +122,11 @@ class SessionScope(
      * server while the shell holds the foreground (REQ-AND-NAV-61).
      */
     val externalAccounts: SyncScheduler,
+    /**
+     * One pass over the refused external accounts, which also takes the
+     * notifications of repaired ones out of the shade (REQ-AND-PUSH-15).
+     */
+    val syncExternalAccounts: suspend () -> SyncStatus,
     /** The outbox's submitter; the shell watches its failures. */
     val drainer: OutboxDrainer,
     /**
@@ -335,6 +343,15 @@ class AppContainer(context: Context) {
     /** Push registration and the memory of a declined permission (REQ-AND-PUSH-01/03). */
     val push: PushController = PushController(context.applicationContext, this)
 
+    /**
+     * Keeps the choice on the device and sends it to herold, off the
+     * settings screen's lifetime (REQ-AND-PUSH-16). A change made without
+     * a connection reaches herold with the next foreground.
+     */
+    fun setExternalAccountNotices(enabled: Boolean) {
+        push.externalAccountNotices = enabled
+        appScope.launch { push.registerCurrentTransport() }
+    }
 
     /**
      * Serialises the three writers of the session: the restore of a
@@ -523,6 +540,7 @@ class AppContainer(context: Context) {
             // A different account on the same install: the cached mail
             // of the previous one does not carry over (REQ-AND-AUTH-21).
             announceDropped(store.clearAll(), "another principal signed in on this install")
+            ExternalAccountNotifier.withdrawRepaired(appContext, emptyList())
         }
         if (!username.isNullOrBlank()) tokenStore.setPrincipal(username)
         tokenStore.setGrantId(
@@ -575,6 +593,7 @@ class AppContainer(context: Context) {
         // it (REQ-AND-SYS-53), so it goes with the account's rows.
         pendingBugReport.clear()
         announceDropped(store.clearAll(), "the account signed out")
+        ExternalAccountNotifier.withdrawRepaired(appContext, emptyList())
     }
 
     /**
@@ -680,15 +699,23 @@ class AppContainer(context: Context) {
         // other. Its calls carry no step-up: nobody asked for them.
         val externalAccountSync =
             ExternalAccountSync(httpClient, baseUrl, BearerCalls(authenticator), store)
+        val syncExternalAccounts: suspend () -> SyncStatus = {
+            externalAccountSync.pass().also { status ->
+                if (status == SyncStatus.Idle) {
+                    ExternalAccountNotifier.withdrawRepaired(appContext, store.refusedExternalAccounts().first())
+                }
+            }
+        }
         return SessionScope(
             baseUrl = baseUrl,
             client = client,
             syncEngine = syncEngine,
             syncScheduler = scheduler,
             externalAccounts = SyncScheduler(
-                pass = externalAccountSync::pass,
+                pass = syncExternalAccounts,
                 log = { message -> DiagLog.i(SYNC_TAG, "external accounts: $message") },
             ),
+            syncExternalAccounts = syncExternalAccounts,
             drainer = drainer,
             requestDrain = requestDrain,
             actions = MailActions(store, outbox) { requestDrain(0) },

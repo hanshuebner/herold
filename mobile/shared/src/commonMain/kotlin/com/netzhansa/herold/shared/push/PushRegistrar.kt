@@ -10,6 +10,8 @@ import com.netzhansa.herold.shared.jmap.QuietHours
 import com.netzhansa.herold.shared.jmap.UnifiedPushSubscriptionCreate
 import com.netzhansa.herold.shared.store.LocalStore
 import com.netzhansa.herold.shared.store.PushRegistration
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -34,12 +36,14 @@ sealed interface RegistrationOutcome {
  * rotation - a new FCM token, a new distributor endpoint - and a switch
  * of transport both register anew and destroy the superseded subscription
  * in the same `PushSubscription/set` call, so the server never fans a
- * push out to a dead target.
+ * push out to a dead target. A change of the event types, the rules or the
+ * quiet hours the subscription carries takes the same way, which is how an
+ * updated app replaces the subscription of its predecessor.
  *
  * Platform-free: the FCM SDK or the UnifiedPush distributor hands the
  * target in, the local store holds the assigned subscription id, and
  * neither the token nor the endpoint is written anywhere - only a
- * fingerprint of it, which is what rotation detection needs.
+ * fingerprint of the registration, which is what change detection needs.
  */
 class PushRegistrar(
     private val api: JmapApi,
@@ -47,15 +51,16 @@ class PushRegistrar(
     private val now: () -> Long = { 0L },
     private val newDeviceClientId: () -> String,
 ) {
+    /** One registration at a time, so each replaces the subscription of the one before. */
+    private val registering = Mutex()
 
     /**
      * Registers the FCM registration [token]. Re-registering the same
-     * token is a no-op, so the call is safe to make on every foreground
+     * token with the same settings is a no-op, so the call is safe to make on every foreground
      * and after every sync.
      *
      * [rules] and [quietHours] are sent only when the user has configured
-     * them; omitted, herold applies its REQ-PUSH-81 defaults, which is what
-     * the Suite's registration also leaves in place.
+     * them; omitted, herold applies its REQ-PUSH-81 defaults.
      */
     suspend fun register(
         token: String,
@@ -63,7 +68,7 @@ class PushRegistrar(
         quietHours: QuietHours? = null,
     ): RegistrationOutcome {
         if (token.isBlank()) return RegistrationOutcome.Failed("no FCM registration token")
-        return register(PushTransport.FCM, token) { deviceClientId ->
+        return register { deviceClientId ->
             FcmSubscriptionCreate(
                 deviceClientId = deviceClientId,
                 fcmToken = token,
@@ -86,7 +91,7 @@ class PushRegistrar(
         quietHours: QuietHours? = null,
     ): RegistrationOutcome {
         if (endpoint.isBlank()) return RegistrationOutcome.Failed("no distributor endpoint")
-        return register(PushTransport.UNIFIED_PUSH, "$endpoint|${keys.p256dh}") { deviceClientId ->
+        return register { deviceClientId ->
             UnifiedPushSubscriptionCreate(
                 deviceClientId = deviceClientId,
                 endpoint = endpoint,
@@ -99,22 +104,22 @@ class PushRegistrar(
     }
 
     private suspend fun register(
-        transport: PushTransport,
-        identity: String,
         create: (deviceClientId: String) -> PushSubscriptionCreate,
-    ): RegistrationOutcome {
-        val fingerprint = fingerprint(identity)
+    ): RegistrationOutcome = registering.withLock {
         val existing = store.pushRegistration()
+        val deviceClientId = existing?.deviceClientId ?: newDeviceClientId()
+        val subscription = create(deviceClientId)
+        val transport = subscription.transport
+        val fingerprint = fingerprint(subscription)
         if (existing != null &&
             existing.transport == transport.wire &&
             existing.tokenFingerprint == fingerprint
         ) {
             return RegistrationOutcome.Unchanged
         }
-        val deviceClientId = existing?.deviceClientId ?: newDeviceClientId()
         val outcome = try {
             api.pushSubscriptionSet(
-                create = create(deviceClientId),
+                create = subscription,
                 destroy = listOfNotNull(existing?.subscriptionId),
             )
         } catch (e: JmapException) {
@@ -171,13 +176,25 @@ class PushRegistrar(
 
     companion object {
         /**
-         * A stable 64-bit FNV-1a digest of the registration token or the
-         * distributor endpoint, rendered hex. Enough to notice it changed;
-         * carries none of it.
+         * The digest of everything a subscription is registered with
+         * apart from its device client id.
          */
-        fun fingerprint(token: String): String {
+        fun fingerprint(subscription: PushSubscriptionCreate): String = fingerprint(
+            listOf(
+                subscription.identity,
+                subscription.types,
+                subscription.notificationRules,
+                subscription.quietHours,
+            ).joinToString("\n"),
+        )
+
+        /**
+         * A stable 64-bit FNV-1a digest of [text], rendered hex. Enough to
+         * notice it changed; carries none of it.
+         */
+        fun fingerprint(text: String): String {
             var hash = FNV_OFFSET
-            token.encodeToByteArray().forEach { byte ->
+            text.encodeToByteArray().forEach { byte ->
                 hash = hash xor (byte.toLong() and 0xFF)
                 hash *= FNV_PRIME
             }

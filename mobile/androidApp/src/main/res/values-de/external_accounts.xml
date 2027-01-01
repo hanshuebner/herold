@@ -12,4 +12,7 @@
     <string name="external_account_repair_label">Anmeldung von %1$s im Browser reparieren</string>
     <string name="external_account_more">Weitere Konten</string>
     <string name="external_account_no_browser">Es ist kein Browser installiert, der die Einstellungen öffnen kann.</string>
+    <!-- The switch for its push notification (REQ-AND-PUSH-16). -->
+    <string name="external_account_notifications">Externe Konten</string>
+    <string name="external_account_notifications_summary">Benachrichtigen, wenn die Anmeldung bei einem externen Konto abgelehnt wird.</string>
 </resources>

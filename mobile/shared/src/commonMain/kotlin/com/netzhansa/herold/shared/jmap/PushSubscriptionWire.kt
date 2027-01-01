@@ -1,5 +1,6 @@
 package com.netzhansa.herold.shared.jmap
 
+import com.netzhansa.herold.shared.sync.ExternalAccountSync
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -20,10 +21,9 @@ data class QuietHours(
 /**
  * The notification-rule shape herold's dispatcher parses
  * (`internal/webpush/rules.go` rulesWire). Every field is optional; an
- * omitted field leaves the server's default in place, so the client only
- * sends what the user has configured. Milestone 1b has no rules UI, so the
- * registration sends none and the server's REQ-PUSH-81 defaults apply -
- * the same thing the Suite's registration does.
+ * omitted field leaves the server's default in place, as does a key left
+ * out of [perEventType], so the client only sends what the user has
+ * configured. Until then the server's REQ-PUSH-81 defaults apply.
  */
 @Serializable
 data class NotificationRules(
@@ -32,7 +32,12 @@ data class NotificationRules(
     val mailCategories: List<String>? = null,
     val quietHours: QuietHours? = null,
     val quietHoursOverride: Map<String, Boolean>? = null,
-)
+) {
+    companion object {
+        /** The rules engine's event type for a refused external account (REQ-AND-PUSH-16). */
+        const val EVENT_EXTERNAL_ACCOUNT = "external_account"
+    }
+}
 
 /**
  * Which transport herold reaches this install through
@@ -53,8 +58,8 @@ enum class PushTransport(val wire: String) {
 
 /**
  * A `PushSubscription/set { create }` object (REQ-AND-PUSH-01/04,
- * server-contract section Push). [types] mirrors what the Suite registers
- * so every client receives the same event classes, and [identity] is what
+ * server-contract section Push). [types] names the event classes herold
+ * sends to this subscription, and [identity] is what
  * a rotation changes - the FCM token or the distributor endpoint - which
  * is how the registrar notices it must register anew.
  */
@@ -67,8 +72,8 @@ sealed interface PushSubscriptionCreate {
     val identity: String
 
     companion object {
-        /** The event types the Suite's registration asks for. */
-        val DEFAULT_TYPES = listOf("Email", "Message", "Conversation")
+        /** The event types every registration of this client asks for. */
+        val DEFAULT_TYPES = listOf("Email", "Message", "Conversation", ExternalAccountSync.STATE_TYPE)
     }
 }
 

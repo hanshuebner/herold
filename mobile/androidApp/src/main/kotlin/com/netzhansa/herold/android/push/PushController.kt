@@ -3,6 +3,7 @@ package com.netzhansa.herold.android.push
 import android.content.Context
 import com.netzhansa.herold.android.diag.DiagLog
 import com.netzhansa.herold.android.AppContainer
+import com.netzhansa.herold.shared.jmap.NotificationRules
 import com.netzhansa.herold.shared.jmap.PushTransport
 import com.netzhansa.herold.shared.push.RegistrationOutcome
 
@@ -83,6 +84,19 @@ class PushController(
         get() = prefs.getBoolean(KEY_REQUESTED, false)
         set(value) = prefs.edit().putBoolean(KEY_REQUESTED, value).apply()
 
+    /** Whether a refused external account is notified (REQ-AND-PUSH-16); on until turned off. */
+    var externalAccountNotices: Boolean
+        get() = prefs.getBoolean(KEY_EXTERNAL_ACCOUNTS, true)
+        set(value) = prefs.edit().putBoolean(KEY_EXTERNAL_ACCOUNTS, value).apply()
+
+    /** The rules this install's subscription carries; null leaves all of herold's defaults. */
+    val rules: NotificationRules?
+        get() = if (externalAccountNotices) {
+            null
+        } else {
+            NotificationRules(perEventType = mapOf(NotificationRules.EVENT_EXTERNAL_ACCOUNT to false))
+        }
+
     /** Clears the remembered denial, so settings can offer the prompt again. */
     fun forgetDenial() {
         prefs.edit().remove(KEY_DENIED).remove(KEY_REQUESTED).apply()
@@ -90,7 +104,7 @@ class PushController(
 
     /**
      * Registers over the resolved transport. Safe to call on every
-     * foreground: an unchanged token or endpoint makes no server call.
+     * foreground: an unchanged registration makes no server call.
      */
     suspend fun registerCurrentTransport(): RegistrationOutcome? = when (transport()) {
         PushTransport.FCM -> registerCurrentToken()
@@ -108,7 +122,7 @@ class PushController(
     suspend fun register(token: String): RegistrationOutcome? {
         container.restore()
         val registrar = container.session.value?.pushRegistrar ?: return null
-        val outcome = registrar.register(token)
+        val outcome = registrar.register(token, rules)
         when (outcome) {
             is RegistrationOutcome.Rejected -> DiagLog.w(TAG, "push registration rejected: ${outcome.message}")
             is RegistrationOutcome.Failed -> DiagLog.w(TAG, "push registration failed: ${outcome.message}")
@@ -176,6 +190,7 @@ class PushController(
         const val PREFS = "herold-push"
         const val KEY_DENIED = "permission-denied"
         const val KEY_REQUESTED = "permission-requested"
+        const val KEY_EXTERNAL_ACCOUNTS = "external-account-notices"
         const val KEY_TRANSPORT = "transport-choice"
         const val PLAY_SERVICES = "com.google.android.gms"
         const val TAG = "herold.push"

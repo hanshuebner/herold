@@ -35,5 +35,6 @@ object NotificationChannels {
         PushChannels.CALENDAR to ("Calendar" to NotificationManager.IMPORTANCE_DEFAULT),
         PushChannels.REACTIONS to ("Reactions" to NotificationManager.IMPORTANCE_LOW),
         PushChannels.UPDATES to ("App updates" to NotificationManager.IMPORTANCE_DEFAULT),
+        PushChannels.EXTERNAL_ACCOUNTS to ("External accounts" to NotificationManager.IMPORTANCE_DEFAULT),
     )
 }

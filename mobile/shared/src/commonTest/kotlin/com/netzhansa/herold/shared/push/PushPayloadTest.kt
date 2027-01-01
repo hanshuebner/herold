@@ -1,5 +1,7 @@
 package com.netzhansa.herold.shared.push
 
+import com.netzhansa.herold.shared.externalaccount.ExternalAccountKind
+import com.netzhansa.herold.shared.externalaccount.RefusedExternalAccount
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -112,6 +114,34 @@ class PushPayloadTest {
         assertNull(envelope.mailNotification())
         assertEquals(PushChannels.CHAT, envelope.kind!!.channelId())
         assertEquals("12", envelope.conversationId)
+    }
+
+    @Test
+    fun aRefusedExternalAccountIsReadFromItsOwnFields() {
+        val payload = """{"@type":"StateChange","changed":{"a2":{"ExternalAccount":"9"}},
+            |"kind":"external-account","type":"external-account","accountKind":"imap","accountId":"7/a",
+            |"account":"import@fakeimap.test","url":"https://elsewhere.example/#/x"}""".trimMargin()
+        val envelope = PushEnvelope.parse(payload)!!
+
+        assertEquals(PushKind.EXTERNAL_ACCOUNT, envelope.kind)
+        assertEquals("a2", envelope.accountId)
+        val account = envelope.refusedAccount!!
+        assertEquals(RefusedExternalAccount(ExternalAccountKind.IMAP, "7/a", "import@fakeimap.test"), account)
+        assertEquals(
+            "https://mail.example.test/#/settings/external-accounts/imap/7%2Fa",
+            account.repairUrl("https://mail.example.test"),
+        )
+        assertNull(envelope.mailNotification())
+    }
+
+    @Test
+    fun anExternalAccountPushWithoutAKnownAccountNamesNone() {
+        fun account(fields: String) =
+            PushEnvelope.parse("""{"kind":"external-account",$fields}""")!!.refusedAccount
+
+        assertNull(account(""" "accountKind":"carddav","accountId":"1" """))
+        assertNull(account(""" "accountKind":"smtp" """))
+        assertNull(PushEnvelope.parse("""{"kind":"mail","accountKind":"smtp","accountId":"1"}""")!!.refusedAccount)
     }
 
     @Test

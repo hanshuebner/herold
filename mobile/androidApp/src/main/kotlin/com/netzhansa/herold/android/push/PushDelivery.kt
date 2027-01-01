@@ -7,6 +7,7 @@ import com.netzhansa.herold.android.HeroldApplication
 import com.netzhansa.herold.android.SessionScope
 import com.netzhansa.herold.android.media.ImageScaling
 import com.netzhansa.herold.shared.domain.Attachment
+import com.netzhansa.herold.shared.externalaccount.RefusedExternalAccount
 import com.netzhansa.herold.shared.push.MailDismissal
 import com.netzhansa.herold.shared.push.MailNotification
 import com.netzhansa.herold.shared.push.PushEnvelope
@@ -15,7 +16,9 @@ import com.netzhansa.herold.shared.push.PushVerification
 import com.netzhansa.herold.shared.push.mailDismissal
 import com.netzhansa.herold.shared.push.mailNotification
 import com.netzhansa.herold.android.work.OutboxWorker
+import com.netzhansa.herold.shared.sync.SyncStatus
 import com.netzhansa.herold.shared.sync.SyncTypes
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -42,6 +45,45 @@ class PushDelivery(private val context: Context) {
         val container = (context.applicationContext as HeroldApplication).container
         container.restore()
         val session = container.session.value
+
+        // The sign-in of an external account is refused (issue #604).
+        refusedAccountOf(data)?.let { account ->
+            if (session != null) announceRefused(container, session, account)
+            return null
+        }
+
+        val posted = route(container, session, data)
+        // A wake is also when a repair made elsewhere reaches the shade.
+        if (session != null && ExternalAccountNotifier.isShowing(context)) {
+            withTimeoutOrNull(ACCOUNTS_BUDGET_MS) { session.syncExternalAccounts() }
+        }
+        return posted
+    }
+
+    /**
+     * Notifies about [account] unless the server, asked now, no longer
+     * lists it. The pass fills the list the notice on the main screens
+     * renders from (REQ-AND-NAV-60).
+     */
+    private suspend fun announceRefused(
+        container: AppContainer,
+        session: SessionScope,
+        account: RefusedExternalAccount,
+    ) {
+        val status = withTimeoutOrNull(ACCOUNTS_BUDGET_MS) { session.syncExternalAccounts() }
+        val repaired = status == SyncStatus.Idle &&
+            container.store.refusedExternalAccounts().first()
+                .none { it.kind == account.kind && it.id == account.id }
+        DiagLog.i(TAG, "external-account push for ${account.kind.wire}/${account.id}; repaired=$repaired")
+        if (repaired || !container.push.externalAccountNotices) return
+        ExternalAccountNotifier.post(context, account, session.baseUrl)
+    }
+
+    private suspend fun route(
+        container: AppContainer,
+        session: SessionScope?,
+        data: Map<String, String>,
+    ): MailNotification? {
 
         // The RFC 8620 section 7.2.2 handshake arrives under its own data
         // key and renders nothing: echoing the code back is what makes
@@ -166,10 +208,17 @@ class PushDelivery(private val context: Context) {
         fun isAppUpdate(data: Map<String, String>): Boolean =
             PushEnvelope.fromData(data)?.kind == PushKind.APP_UPDATE
 
+        /** The account an `external-account` push reports as refused. */
+        fun refusedAccountOf(data: Map<String, String>): RefusedExternalAccount? =
+            PushEnvelope.fromData(data)?.refusedAccount
+
         private const val TAG = "herold.push"
 
         /** The window a woken service reliably has for network work. */
         private const val RECONCILE_BUDGET_MS = 15_000L
+
+        /** What the one small request for the refused accounts may take of that window. */
+        private const val ACCOUNTS_BUDGET_MS = 5_000L
 
         /** A chip's thumbnail is 20 dp on screen; this covers it on any density. */
         private const val CHIP_THUMBNAIL_PX = 96

@@ -12,4 +12,7 @@
     <string name="external_account_repair_label">Repair the sign-in of %1$s in the browser</string>
     <string name="external_account_more">More accounts</string>
     <string name="external_account_no_browser">No browser is installed to open the settings.</string>
+    <!-- The switch for its push notification (REQ-AND-PUSH-16). -->
+    <string name="external_account_notifications">External accounts</string>
+    <string name="external_account_notifications_summary">Notify me when the sign-in of an external account is refused.</string>
 </resources>

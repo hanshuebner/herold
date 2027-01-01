@@ -1,5 +1,7 @@
 package com.netzhansa.herold.shared.push
 
+import com.netzhansa.herold.shared.externalaccount.ExternalAccountKind
+import com.netzhansa.herold.shared.externalaccount.RefusedExternalAccount
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -32,6 +34,13 @@ enum class PushKind(val wire: String) {
      * its update check on it (REQ-AND-UPD-10..12, issue #583).
      */
     APP_UPDATE("app-update"),
+
+    /**
+     * The sign-in of an external account is refused; the payload names
+     * the account in `accountKind`, `accountId` and `account`
+     * (REQ-AND-PUSH-15, issue #604).
+     */
+    EXTERNAL_ACCOUNT("external-account"),
     ;
 
     companion object {
@@ -69,6 +78,8 @@ data class PushEnvelope(
     val conversationId: String? = null,
     /** Why a `mail-dismiss` withdraws its notification: `seen`, `left-inbox` or `destroyed`. */
     val reason: String? = null,
+    /** The account an `external-account` push reports; null for a kind this build does not know. */
+    val refusedAccount: RefusedExternalAccount? = null,
 ) {
     companion object {
         /**
@@ -84,8 +95,9 @@ data class PushEnvelope(
             val changedTypes = accountId
                 ?.let { (changed[it] as? JsonObject)?.keys?.toList() }
                 ?: emptyList()
+            val kind = PushKind.fromWire(root.string("kind"))
             return PushEnvelope(
-                kind = PushKind.fromWire(root.string("kind")),
+                kind = kind,
                 accountId = accountId,
                 changedTypes = changedTypes,
                 from = root.string("from").orEmpty(),
@@ -97,6 +109,7 @@ data class PushEnvelope(
                 inboxMailboxId = root.string("inboxMailboxId"),
                 conversationId = root.string("conversationId"),
                 reason = root.string("reason"),
+                refusedAccount = if (kind == PushKind.EXTERNAL_ACCOUNT) root.refusedAccount() else null,
             )
         }
 
@@ -107,6 +120,12 @@ data class PushEnvelope(
         fun fromData(data: Map<String, String>): PushEnvelope? =
             data[DATA_KEY]?.let { parse(it) }
     }
+}
+
+private fun JsonObject.refusedAccount(): RefusedExternalAccount? {
+    val kind = string("accountKind")?.let { ExternalAccountKind.of(it) } ?: return null
+    val id = string("accountId") ?: return null
+    return RefusedExternalAccount(kind, id, string("account") ?: id)
 }
 
 private fun JsonObject.string(key: String): String? =

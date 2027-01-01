@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -29,8 +30,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.netzhansa.herold.android.HeroldApplication
+import com.netzhansa.herold.android.R
 import com.netzhansa.herold.android.auth.IdlePeriod
 import com.netzhansa.herold.android.diag.DiagPreferences
 import com.netzhansa.herold.android.auth.UnlockController
@@ -115,6 +119,8 @@ fun SettingsScreen(
             }
 
             PushTransportSection()
+
+            ExternalAccountNotificationSection()
 
             TileActionSection()
 
@@ -401,6 +407,35 @@ private fun PushTransportSection() {
                 )
             }
         }
+    }
+}
+
+/** Whether a refused external account is notified (REQ-AND-PUSH-16). */
+@Composable
+private fun ExternalAccountNotificationSection() {
+    val context = LocalContext.current
+    val container = remember { (context.applicationContext as HeroldApplication).container }
+    var enabled by remember { mutableStateOf(container.push.externalAccountNotices) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(value = enabled, role = Role.Switch) {
+                enabled = it
+                container.setExternalAccountNotices(it)
+            }
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .testTag("push-external-accounts"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(text = stringResource(R.string.external_account_notifications))
+            Text(
+                text = stringResource(R.string.external_account_notifications_summary),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = enabled, onCheckedChange = null)
     }
 }
 

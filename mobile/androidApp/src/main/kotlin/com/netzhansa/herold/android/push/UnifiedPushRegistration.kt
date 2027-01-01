@@ -44,7 +44,7 @@ class UnifiedPushRegistration(private val context: Context) {
         container.restore()
         val registrar = container.session.value?.pushRegistrar ?: return null
         DiagLog.i(TAG, "UnifiedPush server registration attempt started")
-        val outcome = registrar.registerUnifiedPush(endpoint, keys)
+        val outcome = registrar.registerUnifiedPush(endpoint, keys, container.push.rules)
         when (outcome) {
             is RegistrationOutcome.Rejected ->
                 DiagLog.w(TAG, "UnifiedPush registration rejected: ${outcome.message}")

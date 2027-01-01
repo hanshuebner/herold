@@ -115,6 +115,11 @@ decryption is common code, verified against the RFC 8291 section 5 and RFC
   "versionName","versionCode"}`) posts nothing itself; it runs the update check
   (`../requirements/06-app-update.md` REQ-AND-UPD-05/10), whose offer is the
   inbox bar and the "App updates" notification.
+- **Refused external account:** a payload of kind `external-account`
+  (`accountKind`, `accountId`, `account`) runs one pass over
+  `GET /api/v1/me/external-accounts` and posts the account's notification
+  (`../requirements/03-notifications.md` REQ-AND-PUSH-15). The payload's `url` is
+  not used; the tap's address is built on the device.
 
 ## Payload and privacy
 

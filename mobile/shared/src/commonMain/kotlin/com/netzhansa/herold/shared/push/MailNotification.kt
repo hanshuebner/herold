@@ -103,6 +103,7 @@ fun PushKind.channelId(): String? = when (this) {
     PushKind.CALENDAR_INVITE -> PushChannels.CALENDAR
     PushKind.REACTION -> PushChannels.REACTIONS
     PushKind.APP_UPDATE -> PushChannels.UPDATES
+    PushKind.EXTERNAL_ACCOUNT -> PushChannels.EXTERNAL_ACCOUNTS
 }
 
 /**
@@ -121,5 +122,8 @@ object PushChannels {
     /** A newer build of the app is available (REQ-AND-UPD-10..12). */
     const val UPDATES = "updates"
 
-    val ALL = listOf(MAIL, CHAT, CALLS, CALENDAR, REACTIONS, UPDATES)
+    /** The sign-in of an external account is refused (REQ-AND-PUSH-15). */
+    const val EXTERNAL_ACCOUNTS = "external-accounts"
+
+    val ALL = listOf(MAIL, CHAT, CALLS, CALENDAR, REACTIONS, UPDATES, EXTERNAL_ACCOUNTS)
 }

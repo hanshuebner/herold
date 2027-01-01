@@ -4,7 +4,9 @@ import com.netzhansa.herold.shared.fake.FakeJmapApi
 import com.netzhansa.herold.shared.fake.FakeLocalStore
 import com.netzhansa.herold.shared.jmap.FcmSubscriptionCreate
 import com.netzhansa.herold.shared.jmap.JmapException
+import com.netzhansa.herold.shared.jmap.NotificationRules
 import com.netzhansa.herold.shared.jmap.UnifiedPushSubscriptionCreate
+import com.netzhansa.herold.shared.store.PushRegistration
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
@@ -40,9 +42,9 @@ class PushRegistrarTest {
         val create = assertIs<FcmSubscriptionCreate>(created)
         assertEquals("device-1", create.deviceClientId)
         assertEquals("fcm-token-a", create.fcmToken)
-        assertEquals(listOf("Email", "Message", "Conversation"), create.types)
-        // Parity with the Suite's registration: rules and quiet hours are
-        // left to the server's defaults until a settings surface sets them.
+        assertEquals(listOf("Email", "Message", "Conversation", "ExternalAccount"), create.types)
+        // Rules and quiet hours are left to the server's defaults until
+        // the user changes one.
         assertNull(create.notificationRules)
         assertNull(create.quietHours)
         assertTrue(destroy.isEmpty())
@@ -50,9 +52,48 @@ class PushRegistrarTest {
         val stored = store.pushRegistration()!!
         assertEquals("7", stored.subscriptionId)
         assertEquals("device-1", stored.deviceClientId)
-        assertEquals(PushRegistrar.fingerprint("fcm-token-a"), stored.tokenFingerprint)
+        assertEquals(PushRegistrar.fingerprint(create), stored.tokenFingerprint)
         // The token itself is never persisted.
         assertTrue(!stored.tokenFingerprint.contains("fcm-token-a"))
+    }
+
+    /** An install registered by an earlier build, which fingerprinted the token alone. */
+    @Test
+    fun anUpdatedAppReplacesTheSubscriptionOfItsPredecessor() = runTest {
+        store.setPushRegistration(
+            PushRegistration(
+                subscriptionId = "5",
+                deviceClientId = "device-0",
+                tokenFingerprint = PushRegistrar.fingerprint("fcm-token-a"),
+                registeredAt = 1L,
+                transport = "fcm",
+            ),
+        )
+        api.pushSubscriptionId = "7"
+
+        assertEquals(RegistrationOutcome.Registered("7"), registrar.register("fcm-token-a"))
+
+        val (created, destroy) = api.pushSetCalls.single()
+        assertTrue("ExternalAccount" in created!!.types)
+        assertEquals("device-0", created.deviceClientId)
+        assertEquals(listOf("5"), destroy)
+        assertEquals(RegistrationOutcome.Unchanged, registrar.register("fcm-token-a"))
+    }
+
+    @Test
+    fun aChangedRuleReplacesTheSubscription() = runTest {
+        val off = NotificationRules(perEventType = mapOf(NotificationRules.EVENT_EXTERNAL_ACCOUNT to false))
+        api.pushSubscriptionId = "7"
+        registrar.register("fcm-token-a")
+        api.pushSubscriptionId = "8"
+
+        assertEquals(RegistrationOutcome.Registered("8"), registrar.register("fcm-token-a", off))
+
+        val (created, destroy) = api.pushSetCalls.last()
+        assertEquals(mapOf("external_account" to false), created!!.notificationRules?.perEventType)
+        assertEquals(listOf("7"), destroy)
+        assertEquals(RegistrationOutcome.Unchanged, registrar.register("fcm-token-a", off))
+        assertIs<RegistrationOutcome.Registered>(registrar.register("fcm-token-a"))
     }
 
     @Test
@@ -163,7 +204,7 @@ class PushRegistrarTest {
         assertEquals("https://push.example.test/UP/abc", create.endpoint)
         assertEquals(keys.p256dh, create.p256dh)
         assertEquals(keys.auth, create.auth)
-        assertEquals(listOf("Email", "Message", "Conversation"), create.types)
+        assertEquals(listOf("Email", "Message", "Conversation", "ExternalAccount"), create.types)
         assertTrue(destroy.isEmpty())
 
         val stored = store.pushRegistration()!!
