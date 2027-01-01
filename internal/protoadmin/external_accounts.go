@@ -120,7 +120,10 @@ func (s *Server) externalAccounts(ctx context.Context, pid store.PrincipalID) ([
 		}
 		if imp.AuthMethod == store.IMAPImportAuthMethodXOAuth2 {
 			a.Auth = externalAuthOAuth
-			a.Provider = imapHostProvider(imp.Host)
+			a.Provider = imp.OAuthProvider
+			if a.Provider == "" {
+				a.Provider = imapHostProvider(imp.Host)
+			}
 		}
 		if !imp.RefusedSince.IsZero() {
 			a.refused(imp.RefusedSince)
@@ -150,8 +153,8 @@ func (s *Server) submissionProvider(sub store.IdentitySubmission) string {
 }
 
 // imapHostProvider names the provider of a well-known IMAP host, with the ids
-// of [server.oauth_providers]; an IMAP import row carries none. Other hosts
-// yield "".
+// of [server.oauth_providers], for an import whose row names no consent
+// provider. Other hosts yield "".
 func imapHostProvider(host string) string {
 	switch strings.ToLower(strings.TrimSuffix(host, ".")) {
 	case "imap.gmail.com", "imap.googlemail.com":

@@ -778,6 +778,14 @@ func testExternalIMAPOAuth(t *testing.T, open externalStore) {
 	}
 	e.importRun(cfg, acc.ID, succeededCycle)
 	e.expect("reauthorised", acc.ID, "ok", 1)
+
+	// A consented credential names its provider; the entry reports that name.
+	if err := e.fs.Meta().SetIMAPImportOAuthCredential(context.Background(), cur.PrincipalID, cur.ID, "fake", sealed); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.entry(acc.ID); got.Provider != "fake" {
+		t.Fatalf("provider = %q, want the stored one", got.Provider)
+	}
 }
 
 // TestExternalAccounts_OwnOnly: another principal sees none of the owner's
