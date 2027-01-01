@@ -2249,6 +2249,8 @@ export const de = {
   'settings.identityEdit.separateCancel': 'Abbrechen',
   'settings.identityEdit.separated': '{email} in ein eigenes Konto getrennt',
   'settings.identityEdit.separateFailed': 'Identität konnte nicht getrennt werden',
+  'settings.identityEdit.separateUnverified':
+    'Bitte zuerst diese Adresse bestätigen, dann die Identität trennen',
 
   // Bereich "Konten" in den Einstellungen (Issue #212, REQ-MAIL-SUB-01)
   'settings.accounts.hint':

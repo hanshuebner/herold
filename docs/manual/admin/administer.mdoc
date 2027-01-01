@@ -462,6 +462,50 @@ After running `herold recover`:
 Every mutation performed by `herold recover` is written to the
 store's audit log.
 
+### Sub-accounts with an unverified address
+
+A user can turn an Identity into a sub-account that has the Identity's
+address as its own. herold does this only for a verified Identity.
+Sub-accounts created by earlier releases may carry an address that was
+never verified. herold leaves them and their mail in place, and refuses
+to send with that address as envelope sender.
+
+List them:
+
+```bash
+herold identity list --unverified-sub-accounts
+```
+
+The output names each sub-account, its address, the user who owns it and
+the sub-account's Identity for the address. For each one, check whether
+the address belongs to that user, then choose.
+
+When the output names an Identity:
+
+- **The address is the user's.** Run `herold identity verify
+  <identity-id>`. The sub-account sends with its address again and leaves
+  the list.
+- **It is not, and the mail is wanted.** Ask the user to merge the
+  sub-account back into their account in the Suite, keeping its mail. The
+  Identity returns to the user unverified.
+- **It is not, and nothing is to be kept.** The user merges back and
+  discards the mail, or you delete the sub-account.
+
+When the Identity column shows `-`, the unverified Identity has been
+removed by the purge of Identities left unverified for seven days. Such a
+sub-account can be neither verified nor merged back. It stays as it is,
+readable by its user, until you delete it.
+
+Deleting destroys the sub-account's mail:
+
+```bash
+herold principal delete <sub-account-id>
+```
+
+Merging back and deleting both release the address. If it is a local
+address that an alias pointed at before the separation, check `herold
+alias list` and recreate the alias for its intended target.
+
 ## Mailboxes
 
 A mailbox is a folder inside a principal's account: INBOX, Sent,

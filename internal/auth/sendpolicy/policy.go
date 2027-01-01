@@ -71,12 +71,22 @@ type StoreChecker struct {
 	Meta store.Metadata
 }
 
-// PrincipalOwnsAddress checks the canonical email first, then the alias
+// PrincipalOwnsAddress checks the canonical email first (for a
+// sub-account, only with a verified identity for it), then the alias
 // table, then the principal's verified JMAP identities (REQ-IDENT-01).
 // All lookups are case-insensitive (addr must already be lower-cased by
 // the caller).
 func (c StoreChecker) PrincipalOwnsAddress(ctx context.Context, p store.Principal, addr string) (bool, error) {
 	if strings.EqualFold(p.CanonicalEmail, addr) {
+		// A sub-account's canonical address comes from an Identity and
+		// counts as owned while a verified Identity proves it.
+		if p.Kind == store.PrincipalKindSubAccount {
+			verified, err := store.SubAccountAddressVerified(ctx, c.Meta, p)
+			if err != nil {
+				return false, fmt.Errorf("sendpolicy: sub-account identity lookup: %w", err)
+			}
+			return verified, nil
+		}
 		return true, nil
 	}
 	local, domain, ok := splitAddr(addr)

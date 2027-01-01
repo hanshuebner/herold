@@ -580,7 +580,8 @@ func TestIdentitySeparation_EndToEnd(t *testing.T) {
 	// always allocates one of these, so this mirrors that shape.
 	const identityID = "90010001"
 	if err := f.store.Meta().InsertJMAPIdentity(ctx, store.JMAPIdentity{
-		ID: identityID, PrincipalID: f.alice, Email: "vorsitz@classic-computing.example",
+		VerifiedAtUs: 1,
+		ID:           identityID, PrincipalID: f.alice, Email: "vorsitz@classic-computing.example",
 		Name: "Vorsitz", MayDelete: true,
 	}); err != nil {
 		t.Fatalf("InsertJMAPIdentity: %v", err)

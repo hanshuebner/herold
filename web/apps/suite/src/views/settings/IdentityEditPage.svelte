@@ -273,7 +273,11 @@
       capturedOnback();
     } catch (err) {
       toast.show({
-        message: t('settings.identityEdit.separateFailed'),
+        // The server refuses to separate an identity whose address is
+        // not verified; name that reason.
+        message: identity.verifiedAt
+          ? t('settings.identityEdit.separateFailed')
+          : t('settings.identityEdit.separateUnverified'),
         kind: 'error',
         timeoutMs: 5000,
       });

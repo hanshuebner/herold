@@ -143,6 +143,83 @@ func resolveTargetMailbox(ctx context.Context, st Store, newPrincipalID Principa
 
 // -- SeparateIdentity (REQ-SUBACCT-09) ---------------------------------
 
+// ErrIdentityNotVerified is returned by SeparateIdentity for an Identity
+// whose address is not verified (JMAPIdentity.VerifiedAtUs == 0).
+var ErrIdentityNotVerified = errors.New("store: identity address is not verified")
+
+// SubAccountAddressVerified reports whether sub's canonical address is
+// proven: sub holds a verified Identity for exactly that address. The
+// canonical address of a sub-account counts as owned only then.
+func SubAccountAddressVerified(ctx context.Context, meta Metadata, sub Principal) (bool, error) {
+	identities, err := meta.ListJMAPIdentities(ctx, sub.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range identities {
+		if id.VerifiedAtUs != 0 && strings.EqualFold(id.Email, sub.CanonicalEmail) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// UnverifiedSubAccount is a sub-account whose canonical address no
+// verified Identity proves.
+type UnverifiedSubAccount struct {
+	Parent     Principal
+	SubAccount Principal
+	// IdentityID names the sub-account's unverified Identity for its
+	// canonical address, or "" when it holds none.
+	IdentityID string
+}
+
+// ListUnverifiedSubAccounts returns every sub-account for which
+// SubAccountAddressVerified is false, ordered by parent id. It only
+// reads.
+func ListUnverifiedSubAccounts(ctx context.Context, meta Metadata) ([]UnverifiedSubAccount, error) {
+	var out []UnverifiedSubAccount
+	var after PrincipalID
+	for {
+		// ListPrincipals omits sub-accounts; they are reached through
+		// their parents.
+		parents, err := meta.ListPrincipals(ctx, after, 1000)
+		if err != nil {
+			return nil, err
+		}
+		if len(parents) == 0 {
+			return out, nil
+		}
+		for _, parent := range parents {
+			after = parent.ID
+			subs, err := meta.ListSubPrincipals(ctx, parent.ID)
+			if err != nil {
+				return nil, err
+			}
+			for _, sub := range subs {
+				verified, err := SubAccountAddressVerified(ctx, meta, sub)
+				if err != nil {
+					return nil, err
+				}
+				if verified {
+					continue
+				}
+				entry := UnverifiedSubAccount{Parent: parent, SubAccount: sub}
+				identities, err := meta.ListJMAPIdentities(ctx, sub.ID)
+				if err != nil {
+					return nil, err
+				}
+				for _, id := range identities {
+					if strings.EqualFold(id.Email, sub.CanonicalEmail) {
+						entry.IdentityID = id.ID
+						break
+					}
+				}
+				out = append(out, entry)
+			}
+		}
+	}
+}
+
 // SeparateIdentity creates a sub-principal owned by parentID, moves
 // identityID's Identity row and every IMAP-import account attached to it
 // into the sub-principal, provisions the sub-principal's system mailbox
@@ -150,6 +227,10 @@ func resolveTargetMailbox(ctx context.Context, st Store, newPrincipalID Principa
 // RunSubAccountMigration to sweep. It does not itself move any mail --
 // callers invoke RunSubAccountMigration (directly, or via the boot-time
 // ListPendingSubAccountMigrations resume) to do that.
+//
+// The sub-principal takes the Identity's address as its canonical
+// address, so the Identity has to be verified: an unverified one is
+// refused with ErrIdentityNotVerified.
 //
 // Idempotent: if identityID has already been separated, returns the
 // existing SubAccountMigration row unchanged. Also tolerates a crash
@@ -183,6 +264,9 @@ func SeparateIdentity(ctx context.Context, st Store, parentID PrincipalID, ident
 	}
 	if identity.PrincipalID != parentID {
 		return SubAccountMigration{}, fmt.Errorf("%w: identity %s does not belong to principal %d", ErrInvalidArgument, identityID, parentID)
+	}
+	if identity.VerifiedAtUs == 0 {
+		return SubAccountMigration{}, fmt.Errorf("%w: identity %s", ErrIdentityNotVerified, identityID)
 	}
 
 	displayName := identity.Name

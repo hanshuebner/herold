@@ -277,6 +277,9 @@ func TestIdentity_Set_SeparatedTrue_RejectsWhileMigrationRunning(t *testing.T) {
 func TestIdentity_Set_Separation_FullRoundTrip(t *testing.T) {
 	h, st, p := newHandlersWithSubAccounts(t)
 	created := createIdentity(t, h, p, "ext", "External", "ext@example.test")
+	if err := st.Meta().MarkIdentityVerified(context.Background(), created.ID); err != nil {
+		t.Fatalf("MarkIdentityVerified: %v", err)
+	}
 	insertImportAccountWithMessages(t, st, p.ID, created.ID, 2)
 
 	args, _ := json.Marshal(map[string]any{
@@ -390,6 +393,9 @@ func TestIdentity_Set_Separation_FullRoundTrip(t *testing.T) {
 func separateNewIdentity(t *testing.T, h *handlerSet, st store.Store, p store.Principal, wantEmail string) (createdID, subAccountID string) {
 	t.Helper()
 	created := createIdentity(t, h, p, "ext", "External", wantEmail)
+	if err := st.Meta().MarkIdentityVerified(context.Background(), created.ID); err != nil {
+		t.Fatalf("MarkIdentityVerified: %v", err)
+	}
 
 	args, _ := json.Marshal(map[string]any{
 		"accountId": protojmap.AccountIDForPrincipal(p.ID),

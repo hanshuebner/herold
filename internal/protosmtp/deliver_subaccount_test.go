@@ -50,6 +50,8 @@ func TestDelivery_SeparatedIdentityCanonicalEmail_RoutesToSubAccount(t *testing.
 		Email:       "board@example.test",
 		Name:        "Board",
 		MayDelete:   true,
+		// Separation requires a verified identity.
+		VerifiedAtUs: 1,
 	}); err != nil {
 		t.Fatalf("InsertJMAPIdentity: %v", err)
 	}

@@ -2222,6 +2222,8 @@ export const en = {
   'settings.identityEdit.separateCancel': 'Cancel',
   'settings.identityEdit.separated': '{email} separated into its own account',
   'settings.identityEdit.separateFailed': 'Could not separate identity',
+  'settings.identityEdit.separateUnverified':
+    'Verify this address before separating the identity',
 
   // Accounts settings section (issue #212, REQ-MAIL-SUB-01)
   'settings.accounts.hint':

@@ -452,7 +452,8 @@ func newSeparationFixture(t *testing.T, s store.Store, tag string) separationFix
 	identityID := tag + "-identity"
 	if err := s.Meta().InsertJMAPIdentity(ctx, store.JMAPIdentity{
 		ID: identityID, PrincipalID: parent.ID, Email: tag + "@external.test",
-		Name: "External " + tag, MayDelete: true,
+		Name: "External " + tag, VerifiedAtUs: 1,
+		MayDelete: true,
 	}); err != nil {
 		t.Fatalf("InsertJMAPIdentity: %v", err)
 	}

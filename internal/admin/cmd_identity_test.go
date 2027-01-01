@@ -626,3 +626,38 @@ func TestCLIIdentityReissueCode_NotFound(t *testing.T) {
 		t.Fatalf("expected 'not found' in error, got: %v", err)
 	}
 }
+
+// re #615: sub-accounts whose address is not verified are listed and left
+// as they are; `identity verify` takes them off the list.
+func TestCLIIdentityList_UnverifiedSubAccounts(t *testing.T) {
+	t.Parallel()
+	cfgPath, _ := minimalConfigFixture(t)
+	st := openIdentityTestStore(t, cfgPath)
+	ctx := context.Background()
+	p := seedPrincipalDirect(t, st, "alice@test.local")
+	sub, err := st.Meta().InsertSubPrincipal(ctx, p.ID, store.Principal{CanonicalEmail: "victim@outside.test"})
+	if err != nil {
+		t.Fatalf("InsertSubPrincipal: %v", err)
+	}
+	seedIdentityRow(t, st, sub.ID, "sub-ident", "victim@outside.test")
+
+	stdout, _, err := runIdentity(t, cfgPath, "identity", "list", "--unverified-sub-accounts")
+	if err != nil {
+		t.Fatalf("identity list: %v", err)
+	}
+	for _, want := range []string{"victim@outside.test", "alice@test.local", "sub-ident"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("output missing %q:\n%s", want, stdout)
+		}
+	}
+	if _, _, err := runIdentity(t, cfgPath, "identity", "verify", "sub-ident"); err != nil {
+		t.Fatalf("identity verify: %v", err)
+	}
+	stdout, _, err = runIdentity(t, cfgPath, "identity", "list", "--unverified-sub-accounts")
+	if err != nil {
+		t.Fatalf("identity list: %v", err)
+	}
+	if !strings.Contains(stdout, "(no unverified sub-accounts)") {
+		t.Errorf("verified sub-account still listed:\n%s", stdout)
+	}
+}

@@ -101,6 +101,7 @@ func newIdentityUnverifyCmd() *cobra.Command {
 // newIdentityListCmd implements REQ-IDENT-52.
 func newIdentityListCmd() *cobra.Command {
 	var principalRef string
+	var unverifiedSubAccounts bool
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "list JMAP Identities with verification status (REQ-IDENT-52)",
@@ -108,15 +109,60 @@ func newIdentityListCmd() *cobra.Command {
 			"is one principal; otherwise every principal in the store is " +
 			"included. The synthesised default identity is rendered as the " +
 			"first row of each principal's group (id \"default\", marked " +
-			"verified by construction).",
+			"verified by construction). With --unverified-sub-accounts, " +
+			"lists the sub-accounts whose address no verified Identity " +
+			"proves.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if unverifiedSubAccounts {
+				return runIdentityListUnverifiedSubAccounts(cmd)
+			}
 			return runIdentityList(cmd, principalRef)
 		},
 	}
 	cmd.Flags().StringVar(&principalRef, "principal", "",
 		"restrict listing to one principal (email or numeric id)")
+	cmd.Flags().BoolVar(&unverifiedSubAccounts, "unverified-sub-accounts", false,
+		"list sub-accounts whose address is not verified")
+	cmd.MarkFlagsMutuallyExclusive("principal", "unverified-sub-accounts")
 	return cmd
+}
+
+// runIdentityListUnverifiedSubAccounts prints the sub-accounts whose
+// canonical address no verified Identity proves.
+func runIdentityListUnverifiedSubAccounts(cmd *cobra.Command) error {
+	g := globals(cmd.Context())
+	cfg, err := requireConfig(g)
+	if err != nil {
+		return err
+	}
+	ctx := cmd.Context()
+	st, err := openStore(ctx, cfg, discardLogger(), clock.NewReal())
+	if err != nil {
+		return fmt.Errorf("identity list: open store: %w", err)
+	}
+	defer st.Close()
+
+	subs, err := store.ListUnverifiedSubAccounts(ctx, st.Meta())
+	if err != nil {
+		return fmt.Errorf("identity list: %w", err)
+	}
+	w := cmd.OutOrStdout()
+	if len(subs) == 0 {
+		fmt.Fprintln(w, "(no unverified sub-accounts)")
+		return nil
+	}
+	t := cliout.NewTable(w)
+	t.Header("SUB-ACCOUNT-ID", "ADDRESS", "PARENT-ID", "PARENT", "IDENTITY-ID")
+	for _, s := range subs {
+		identityID := s.IdentityID
+		if identityID == "" {
+			identityID = "-"
+		}
+		t.Row(strconv.FormatUint(uint64(s.SubAccount.ID), 10), s.SubAccount.CanonicalEmail,
+			strconv.FormatUint(uint64(s.Parent.ID), 10), s.Parent.CanonicalEmail, identityID)
+	}
+	return t.Flush()
 }
 
 // newIdentityReissueCodeCmd implements a testing aid: it re-issues the

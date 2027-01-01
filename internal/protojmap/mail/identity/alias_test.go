@@ -379,6 +379,9 @@ func testAliasSurvivesSeparation(t *testing.T, h *handlerSet, p store.Principal)
 		t.Fatalf("create rejected: %+v", serr)
 	}
 
+	if err := h.store.Meta().MarkIdentityVerified(context.Background(), created.ID); err != nil {
+		t.Fatalf("MarkIdentityVerified: %v", err)
+	}
 	args, _ := json.Marshal(map[string]any{
 		"accountId": protojmap.AccountIDForPrincipal(p.ID),
 		"update":    map[string]any{created.ID: map[string]any{"separated": true}},

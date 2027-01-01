@@ -821,6 +821,13 @@ func (h *handlerSet) applySeparationUpdate(
 	// identity has moved accountId by the time this returns) and sweep
 	// its mail in the background (REQ-SUBACCT-09).
 	newMig, err := store.SeparateIdentity(ctx, h.store, target.ID, rowID)
+	if errors.Is(err, store.ErrIdentityNotVerified) {
+		return separationResult{}, &setError{
+			Type:        "forbidden",
+			Properties:  []string{"separated"},
+			Description: "this identity's address is not verified; verify it before separating the identity",
+		}
+	}
 	if err != nil {
 		return separationResult{}, &setError{Type: "invalidProperties", Description: err.Error()}
 	}
