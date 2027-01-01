@@ -1289,6 +1289,8 @@ type IMAPImportAccountRow struct {
 	UpdatedAt          int64  `json:"updated_at"`
 	// migration 0129 (re #607).
 	RefusedSinceUs int64 `json:"refused_since_us"`
+	// migration 0130 (re #602).
+	OAuthProvider string `json:"oauth_provider"`
 }
 
 // IMAPImportFolderMapRow mirrors one row of the imapimport_folder_map

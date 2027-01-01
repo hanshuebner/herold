@@ -579,6 +579,7 @@ func Run(t *testing.T, f Factory) {
 		{"IMAPImport_ExcludedFolders", testIMAPImport_ExcludedFolders},
 		{"IMAPImport_OwnAddresses", testIMAPImport_OwnAddresses},
 		{"IMAPImport_LearnedAddresses", testIMAPImport_LearnedAddresses},
+		{"IMAPImport_OAuthCredential", testIMAPImport_OAuthCredential},
 		{"IMAPImport_MessageStateByFolderAndDelete", testIMAPImport_MessageStateByFolderAndDelete},
 		// -- re #29: label-preserving Restore (email_pretrash_mailboxes) -----
 		{"PreTrash_SnapshotOnTrashAdd_EmptyForNoCustomMailbox", testPreTrashSnapshotOnTrashAddEmptyForNoCustomMailbox},

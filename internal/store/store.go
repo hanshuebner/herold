@@ -3388,6 +3388,14 @@ type Metadata interface {
 	// when id is absent.
 	SetIMAPImportAccountState(ctx context.Context, id string, state IMAPImportAccountState, lastError string, lastSuccessAt *time.Time) error
 
+	// SetIMAPImportOAuthCredential records the outcome of a consent flow on
+	// an existing row owned by principalID: it stores the sealed refresh
+	// token and the provider that issued it, sets the auth method to
+	// xoauth2, clears the refused sign-in and returns an errored account to
+	// enabled with an empty last_error. Every other column keeps its value.
+	// It never inserts: a missing or foreign row yields ErrNotFound.
+	SetIMAPImportOAuthCredential(ctx context.Context, principalID PrincipalID, id, provider string, credentialCT []byte) error
+
 	// SetIMAPImportProvenanceMailbox caches the per-account provenance
 	// label mailbox id on the account row (REQ-IMAP-IMP-100..101). The
 	// worker calls this once, when it first enables the account and

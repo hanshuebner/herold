@@ -1612,3 +1612,90 @@ func mustCreateIMAPImportAccount(t *testing.T, s store.Store, pid store.Principa
 	}
 	return acc
 }
+
+// testIMAPImport_OAuthCredential verifies the consent write: it changes the
+// credential columns of an existing row of the owner, revives an errored
+// account, never inserts, and a later host or auth method change detaches the
+// provider (re #602).
+func testIMAPImport_OAuthCredential(t *testing.T, s store.Store) {
+	t.Helper()
+	ctx := ctxT(t)
+	p := mustInsertPrincipal(t, s, "imap-oauth@example.com")
+	other := mustInsertPrincipal(t, s, "imap-oauth-other@example.com")
+	acc, err := s.Meta().CreateIMAPImportAccount(ctx, store.IMAPImportAccountCreate{
+		PrincipalID: p.ID, AccountName: "OAuth", Host: "imap.example.com", Port: 993,
+		TLSMode: store.IMAPImportTLSModeImplicit, Username: "u",
+		AuthMethod: store.IMAPImportAuthMethodPassword, CredentialCT: []byte("v1:pw"),
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	get := func() store.IMAPImportAccount {
+		t.Helper()
+		got, err := s.Meta().GetIMAPImportAccount(ctx, acc.ID)
+		if err != nil {
+			t.Fatalf("get: %v", err)
+		}
+		return got
+	}
+	if got := get(); got.OAuthProvider != "" {
+		t.Fatalf("new row provider = %q", got.OAuthProvider)
+	}
+	if err := s.Meta().SetIMAPImportAccountState(ctx, acc.ID, store.IMAPImportAccountStateErrored, "boom", nil); err != nil {
+		t.Fatalf("errored: %v", err)
+	}
+	if _, err := s.Meta().SetExternalAccountRefused(ctx, store.ExternalAccountRef{Kind: store.ExternalAccountIMAP, ID: acc.ID}, true); err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	if err := s.Meta().SetIMAPImportOAuthCredential(ctx, other.ID, acc.ID, "google", []byte("v1:x")); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("foreign owner: %v", err)
+	}
+	if err := s.Meta().SetIMAPImportOAuthCredential(ctx, p.ID, acc.ID, "google", []byte("plain")); err == nil {
+		t.Fatal("unsealed credential accepted")
+	}
+	if err := s.Meta().SetIMAPImportOAuthCredential(ctx, p.ID, acc.ID, "google", []byte("v1:rt")); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	got := get()
+	if got.OAuthProvider != "google" || got.AuthMethod != store.IMAPImportAuthMethodXOAuth2 ||
+		string(got.CredentialCT) != "v1:rt" || got.State != store.IMAPImportAccountStateEnabled ||
+		got.LastError != "" || !got.RefusedSince.IsZero() || got.Host != "imap.example.com" {
+		t.Fatalf("after consent: %+v", got)
+	}
+	update := func(host string, method store.IMAPImportAuthMethod) store.IMAPImportAccount {
+		t.Helper()
+		if _, err := s.Meta().UpdateIMAPImportAccount(ctx, store.IMAPImportAccountUpdate{
+			ID: acc.ID, PrincipalID: p.ID, AccountName: "Renamed", Host: host, Port: 993,
+			TLSMode: store.IMAPImportTLSModeImplicit, Username: "u", AuthMethod: method,
+			State: store.IMAPImportAccountStateDisabled,
+		}); err != nil {
+			t.Fatalf("update: %v", err)
+		}
+		return get()
+	}
+	if got := update("imap.example.com", store.IMAPImportAuthMethodXOAuth2); got.OAuthProvider != "google" {
+		t.Fatalf("unrelated edit provider = %q", got.OAuthProvider)
+	}
+	if got := update("imap.other.example", store.IMAPImportAuthMethodXOAuth2); got.OAuthProvider != "" {
+		t.Fatalf("new host provider = %q", got.OAuthProvider)
+	}
+	if err := s.Meta().SetIMAPImportOAuthCredential(ctx, p.ID, acc.ID, "google", []byte("v1:rt2")); err != nil {
+		t.Fatalf("set again: %v", err)
+	}
+	// The disabled account stays disabled.
+	if got := get(); got.State != store.IMAPImportAccountStateDisabled {
+		t.Fatalf("state = %q", got.State)
+	}
+	if got := update("imap.other.example", store.IMAPImportAuthMethodPassword); got.OAuthProvider != "" {
+		t.Fatalf("password provider = %q", got.OAuthProvider)
+	}
+	if err := s.Meta().DeleteIMAPImportAccount(ctx, p.ID, acc.ID); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if err := s.Meta().SetIMAPImportOAuthCredential(ctx, p.ID, acc.ID, "google", []byte("v1:rt")); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("removed row: %v", err)
+	}
+	if _, err := s.Meta().GetIMAPImportAccount(ctx, acc.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("removed row reappeared: %v", err)
+	}
+}

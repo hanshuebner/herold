@@ -122,6 +122,10 @@ type IMAPImportAccount struct {
 	// OAuth refresh token) produced by internal/secrets.Seal. It carries
 	// the "v1:" prefix (REQ-IMAP-IMP-70 / ValidateIMAPImportCredentialCT).
 	CredentialCT []byte
+	// OAuthProvider names the [imap_import.oauth.<provider>] entry whose
+	// consent flow issued the refresh token in CredentialCT. Empty when no
+	// consent flow has run for this account.
+	OAuthProvider string
 	// State is the worker lifecycle state.
 	State IMAPImportAccountState
 	// LastSuccessAt is the most recent instant the worker completed a

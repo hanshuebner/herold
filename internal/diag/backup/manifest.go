@@ -1027,7 +1027,12 @@ const CurrentBackupVersion = 1
 //	imapimport_account (when the sign-in began to be refused, 0 = not) and
 //	jmap_states.external_account_state. No new table; the four row types
 //	gain one field each.
-const CurrentSchemaVersion = 129
+//
+// 130 — 0130_imapimport_oauth_provider.sql (issue #602). Adds
+//
+//	imapimport_account.oauth_provider (the consent client that issued the
+//	refresh token). No new table; IMAPImportAccountRow gains one field.
+const CurrentSchemaVersion = 130
 
 // Manifest is the metadata block written to <bundle>/manifest.json. It
 // summarises the backup so operators (and the verify subcommand) can
