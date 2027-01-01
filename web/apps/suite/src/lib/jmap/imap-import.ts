@@ -62,6 +62,11 @@ export interface IMAPImportAccount {
   /** True when a sealed credential is stored (credential is write-only). */
   hasCredential: boolean;
   /**
+   * True when the server has an OAuth consent client for this import, so
+   * the sign-in can be renewed at the provider (re #602).
+   */
+  oauthConsentAvailable?: boolean;
+  /**
    * Upstream folder names the worker never syncs (re #305). Omitted on
    * the wire when empty; treat a missing value as an empty list.
    */

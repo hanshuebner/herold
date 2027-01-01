@@ -16,7 +16,15 @@ const mocks = vi.hoisted(() => ({
   batch: vi.fn(),
   navigate: vi.fn(),
   refresh: vi.fn(async () => undefined),
+  post: vi.fn(),
+  assign: vi.fn(),
+  replace: vi.fn(),
+  toast: vi.fn(),
+  params: new Map<string, string>(),
+  current: '/mail',
 }));
+
+vi.mock('../toast/toast.svelte', () => ({ toast: { show: mocks.toast } }));
 
 vi.mock('../identities/identity-submission.svelte', () => ({
   submissionStore: { forIdentity: () => ({ refresh: mocks.refresh }) },
@@ -25,7 +33,19 @@ vi.mock('../jmap/imap-import-store.svelte', () => ({
   imapImportStore: { forIdentity: () => ({ refresh: mocks.refresh }) },
 }));
 
-vi.mock('../api/client', () => ({ get: mocks.get }));
+vi.mock('../api/client', () => ({
+  get: mocks.get,
+  post: mocks.post,
+  ApiError: class extends Error {
+    constructor(
+      readonly status: number,
+      message: string,
+      readonly detail: { type?: string } | null = null,
+    ) {
+      super(message);
+    }
+  },
+}));
 vi.mock('../auth/auth.svelte', () => ({
   registerAccountResetCallback: (cb: () => void) => mocks.resets.push(cb),
 }));
@@ -39,16 +59,19 @@ vi.mock('../mail/store.svelte', () => ({ mail: { mailAccountId: 'a1' } }));
 vi.mock('../router/router.svelte', () => ({
   router: {
     navigate: mocks.navigate,
-    replace: vi.fn(),
-    getParam: () => null,
+    replace: mocks.replace,
+    getParam: (k: string) => mocks.params.get(k) ?? null,
     matches: () => false,
-    current: '/mail',
+    get current() {
+      return mocks.current;
+    },
   },
 }));
 
 import ExternalAccountNotice from './ExternalAccountNotice.svelte';
 import { externalAccounts, type ExternalAccount } from './external-accounts.svelte';
-import { repair } from './repair';
+import { repair, settingsPathFor } from './repair';
+import { ApiError } from '../api/client';
 
 function account(over: Partial<ExternalAccount>): ExternalAccount {
   return {
@@ -69,7 +92,17 @@ beforeEach(() => {
   vi.clearAllMocks();
   externalAccounts.reset();
   sessionStorage.clear();
+  mocks.params.clear();
+  mocks.current = '/mail';
 });
+
+function imports(oauthConsentAvailable: boolean): void {
+  mocks.batch.mockResolvedValue({
+    responses: [
+      ['IMAPImport/get', { list: [{ id: '9', identityId: '42', oauthConsentAvailable }] }, 'c'],
+    ],
+  });
+}
 
 describe('externalAccounts', () => {
   it('keeps the refused accounts only', async () => {
@@ -132,22 +165,85 @@ describe('repair', () => {
     expect(mocks.navigate).toHaveBeenCalledWith('/settings/identities/7?repair=smtp');
   });
 
-  it.each(['password', 'oauth'] as const)(
-    'opens the credential field of an IMAP import (%s)',
-    async (auth) => {
-      mocks.batch.mockResolvedValue({
-        responses: [['IMAPImport/get', { list: [{ id: '9', identityId: '42' }] }, 'c']],
-      });
+  it.each([
+    ['password', false],
+    ['password', true],
+    ['oauth', false],
+  ] as const)(
+    'opens the credential field of an IMAP import (%s, consent client %s)',
+    async (auth, available) => {
+      imports(available);
       await repair(account({ kind: 'imap', id: '9', auth }));
+      expect(mocks.post).not.toHaveBeenCalled();
       expect(mocks.navigate).toHaveBeenCalledWith('/settings/identities/42?repair=imap');
     },
   );
+
+  it('starts the IMAP consent and returns to the current route', async () => {
+    imports(true);
+    window.location.hash = '#/mail?tab=x&repair=imap';
+    const assign = vi.spyOn(window.location, 'assign').mockImplementation(mocks.assign);
+    mocks.post.mockResolvedValue({ auth_url: 'https://idp.example/auth' });
+    await repair(account({ kind: 'imap', id: '9', auth: 'oauth' }));
+    expect(mocks.post).toHaveBeenCalledWith('/api/v1/me/imap-imports/9/oauth/start', {
+      return_url: '/#/mail?tab=x',
+    });
+    expect(mocks.assign).toHaveBeenCalledWith('https://idp.example/auth');
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    assign.mockRestore();
+  });
+
+  it('opens the import form when the server has no consent client', async () => {
+    imports(true);
+    mocks.post.mockRejectedValue(
+      new ApiError(409, 'no client', {
+        type: 'https://netzhansa.com/problems/imap_oauth_consent_unavailable',
+      }),
+    );
+    await repair(account({ kind: 'imap', id: '9', auth: 'oauth' }));
+    expect(mocks.navigate).toHaveBeenCalledWith('/settings/identities/42?repair=imap');
+  });
+
+  it('names the settings location of each kind without leaving the page', async () => {
+    imports(true);
+    expect(await settingsPathFor(account({ kind: 'calendar', id: 'google', auth: 'oauth' }))).toBe(
+      '/settings/calendar?repair=calendar',
+    );
+    expect(await settingsPathFor(account({ auth: 'oauth', provider: 'gmail' }))).toBe(
+      '/settings/identities/7?repair=smtp',
+    );
+    expect(await settingsPathFor(account({ kind: 'imap', id: '9', auth: 'oauth' }))).toBe(
+      '/settings/identities/42?repair=imap',
+    );
+    expect(await settingsPathFor(account({ kind: 'imap', id: '10' }))).toBeNull();
+    expect(mocks.startOAuth).not.toHaveBeenCalled();
+    expect(mocks.connectGoogle).not.toHaveBeenCalled();
+    expect(mocks.post).not.toHaveBeenCalled();
+  });
 });
 
 describe('ExternalAccountNotice', () => {
   it('renders no notice while no sign-in is refused', () => {
     render(ExternalAccountNotice);
     expect(screen.queryByTestId('external-account-notice')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    'connected',
+    'cancelled',
+    'expired',
+    'removed',
+    'no_refresh_token',
+    'signin_refused',
+    'server_unreachable',
+    'failed',
+  ])('reports the consent outcome %s and removes it from the route', (outcome) => {
+    mocks.params.set('imap_oauth', outcome);
+    mocks.current = `/settings?imap_oauth=${outcome}`;
+    render(ExternalAccountNotice);
+    const shown = mocks.toast.mock.calls[0]![0] as { message: string };
+    expect(shown.message).not.toContain('externalAccounts.');
+    expect(mocks.replace).toHaveBeenCalledWith('/settings');
   });
 
   it('lists every refused account with its action and cannot be dismissed', async () => {
@@ -167,7 +263,7 @@ describe('ExternalAccountNotice', () => {
     expect(screen.getAllByRole('button').map((b) => b.textContent?.trim())).toEqual([
       'Reconnect',
       'Enter new password',
-      'Enter new token',
+      'Reconnect',
     ]);
     expect(
       screen.getByRole('button', { name: /Enter new password: s@x/ }),

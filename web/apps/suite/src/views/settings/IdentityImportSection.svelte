@@ -30,6 +30,7 @@
   import { t } from '../../lib/i18n/i18n.svelte';
   import Button from '@herold/design-system/Button.svelte';
   import type { Identity } from '../../lib/mail/types';
+  import { startImportConsent } from '../../lib/external-accounts/repair';
   import type {
     IMAPImportTLSMode,
     IMAPImportAuthMethod,
@@ -187,8 +188,44 @@
     validationErrors = {};
   }
 
+  // ── OAuth consent (re #602) ──────────────────────────────────────────────
+
+  let consentAvailable = $derived(
+    account?.authMethod === 'xoauth2' && account.oauthConsentAvailable === true,
+  );
+  let reconnect = $state<HTMLElement | null>(null);
+  let reconnecting = $state(false);
+
+  async function startReconnect(): Promise<void> {
+    if (!account || reconnecting) return;
+    reconnecting = true;
+    saveError = null;
+    try {
+      if (!(await startImportConsent(account.id))) openEditForm();
+    } catch (err) {
+      toast.show({
+        message: t('externalAccounts.repairFailed', {
+          error: err instanceof Error ? err.message : String(err),
+        }),
+        kind: 'error',
+        timeoutMs: 8000,
+      });
+    } finally {
+      reconnecting = false;
+    }
+  }
+
   $effect(() => {
     if (!focusCredential || !account) return;
+    // With a consent flow the repair at hand is the reconnect button.
+    if (consentAvailable && !formOpen) {
+      const button = reconnect?.querySelector('button');
+      if (!button) return;
+      button.scrollIntoView({ block: 'nearest' });
+      button.focus({ preventScroll: true });
+      onfocused?.();
+      return;
+    }
     if (!formOpen) {
       untrack(openEditForm);
       return;
@@ -535,6 +572,19 @@
       </div>
 
       <div class="status-actions">
+        {#if consentAvailable}
+          <span bind:this={reconnect}>
+            <Button
+              variant="primary"
+              compact
+              testid="import-reconnect-btn"
+              disabled={reconnecting}
+              onclick={() => void startReconnect()}
+            >
+              {t('settings.import.reconnect')}
+            </Button>
+          </span>
+        {/if}
         <Button
           variant="secondary"
           compact

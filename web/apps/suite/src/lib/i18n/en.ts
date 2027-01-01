@@ -2438,7 +2438,32 @@ export const en = {
   'externalAccounts.imap': '{account}: mail is no longer imported.',
   'externalAccounts.reconnect': 'Reconnect',
   'externalAccounts.enterPassword': 'Enter new password',
-  'externalAccounts.enterToken': 'Enter new token',
+  'externalAccounts.notFound':
+    'This external account was not found. It may have been removed, or it belongs to another user.',
+  'externalAccounts.toSettings':
+    'Open account settings',
+  'externalAccounts.opening':
+    'Opening the account settings...',
+  'externalAccounts.loadFailed':
+    'Could not load the external account: {error}',
+  'externalAccounts.imapOutcome.connected':
+    'Mail import reconnected.',
+  'externalAccounts.imapOutcome.cancelled':
+    'Reconnect cancelled. Mail import stays stopped.',
+  'externalAccounts.imapOutcome.expired':
+    'The reconnect took too long and has expired. Please start it again.',
+  'externalAccounts.imapOutcome.removed':
+    'This mail import no longer exists.',
+  'externalAccounts.imapOutcome.noRefreshToken':
+    'The provider did not grant lasting access. Please reconnect and allow offline access.',
+  'externalAccounts.imapOutcome.signinRefused':
+    'The mail server refused the sign-in. Check that you chose the account this import reads.',
+  'externalAccounts.imapOutcome.serverUnreachable':
+    'The mail server could not be reached. Please try again later.',
+  'externalAccounts.imapOutcome.failed':
+    'Reconnecting the mail import failed.',
+  'settings.import.reconnect': 'Reconnect',
+  'settings.submission.reconnect': 'Reconnect',
   'externalAccounts.repairFailed': 'Could not start the reconnect: {error}',
   'settings.import.fieldRefreshToken': 'Refresh token',
 } as const;

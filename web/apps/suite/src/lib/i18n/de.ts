@@ -2467,7 +2467,32 @@ export const de = {
   'externalAccounts.imap': '{account}: Es werden keine Nachrichten mehr importiert.',
   'externalAccounts.reconnect': 'Neu verbinden',
   'externalAccounts.enterPassword': 'Neues Passwort eingeben',
-  'externalAccounts.enterToken': 'Neues Token eingeben',
+  'externalAccounts.notFound':
+    'Dieses externe Konto wurde nicht gefunden. Es wurde möglicherweise entfernt oder gehört einem anderen Benutzer.',
+  'externalAccounts.toSettings':
+    'Kontoeinstellungen öffnen',
+  'externalAccounts.opening':
+    'Kontoeinstellungen werden geöffnet ...',
+  'externalAccounts.loadFailed':
+    'Das externe Konto konnte nicht geladen werden: {error}',
+  'externalAccounts.imapOutcome.connected':
+    'Der Nachrichtenimport ist wieder verbunden.',
+  'externalAccounts.imapOutcome.cancelled':
+    'Neuverbindung abgebrochen. Der Nachrichtenimport bleibt angehalten.',
+  'externalAccounts.imapOutcome.expired':
+    'Die Neuverbindung hat zu lange gedauert und ist abgelaufen. Bitte starten Sie sie erneut.',
+  'externalAccounts.imapOutcome.removed':
+    'Dieser Nachrichtenimport existiert nicht mehr.',
+  'externalAccounts.imapOutcome.noRefreshToken':
+    'Der Anbieter hat keinen dauerhaften Zugriff erteilt. Bitte verbinden Sie neu und erlauben Sie den Offline-Zugriff.',
+  'externalAccounts.imapOutcome.signinRefused':
+    'Der Mailserver hat die Anmeldung abgelehnt. Prüfen Sie, ob Sie das Konto gewählt haben, das dieser Import liest.',
+  'externalAccounts.imapOutcome.serverUnreachable':
+    'Der Mailserver war nicht erreichbar. Bitte versuchen Sie es später erneut.',
+  'externalAccounts.imapOutcome.failed':
+    'Der Nachrichtenimport konnte nicht neu verbunden werden.',
+  'settings.import.reconnect': 'Neu verbinden',
+  'settings.submission.reconnect': 'Neu verbinden',
   'externalAccounts.repairFailed': 'Die Neuverbindung konnte nicht gestartet werden: {error}',
   'settings.import.fieldRefreshToken': 'Refresh-Token',
 } as const;

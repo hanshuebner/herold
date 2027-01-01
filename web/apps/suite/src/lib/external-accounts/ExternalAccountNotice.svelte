@@ -10,12 +10,48 @@
   import { router } from '../router/router.svelte';
   import { toast } from '../toast/toast.svelte';
   import { externalAccounts, type ExternalAccount } from './external-accounts.svelte';
-  import { CALENDAR_REPAIR_KEY, repair, repairAction } from './repair';
+  import {
+    CALENDAR_REPAIR_KEY,
+    IMAP_OUTCOME_PARAM,
+    repair,
+    repairAction,
+  } from './repair';
 
   let busy = $state<string | null>(null);
 
+  const IMAP_OUTCOMES = {
+    connected: 'externalAccounts.imapOutcome.connected',
+    cancelled: 'externalAccounts.imapOutcome.cancelled',
+    expired: 'externalAccounts.imapOutcome.expired',
+    removed: 'externalAccounts.imapOutcome.removed',
+    no_refresh_token: 'externalAccounts.imapOutcome.noRefreshToken',
+    signin_refused: 'externalAccounts.imapOutcome.signinRefused',
+    server_unreachable: 'externalAccounts.imapOutcome.serverUnreachable',
+    failed: 'externalAccounts.imapOutcome.failed',
+  } as const;
+
+  /** Reports the outcome an IMAP import consent returned with, once. */
+  function reportImportOutcome(): void {
+    const outcome = router.getParam(IMAP_OUTCOME_PARAM);
+    if (!outcome) return;
+    const key = Object.hasOwn(IMAP_OUTCOMES, outcome)
+      ? IMAP_OUTCOMES[outcome as keyof typeof IMAP_OUTCOMES]
+      : IMAP_OUTCOMES.failed;
+    toast.show({
+      message: t(key),
+      kind: outcome === 'connected' ? undefined : 'error',
+      timeoutMs: outcome === 'connected' ? 6000 : 15000,
+    });
+    router.replace(
+      router.current
+        .replace(new RegExp(`([?&])${IMAP_OUTCOME_PARAM}=[^&]*&?`), '$1')
+        .replace(/[?&]$/, ''),
+    );
+  }
+
   onMount(() => {
     untrack(() => {
+      reportImportOutcome();
       if (!sessionStorage.getItem(CALENDAR_REPAIR_KEY)) return;
       const outcome = router.getParam('calendar_grant');
       if (!outcome) return;
@@ -54,7 +90,6 @@
   function label(a: ExternalAccount): string {
     const action = repairAction(a);
     if (action === 'password') return t('externalAccounts.enterPassword');
-    if (action === 'token') return t('externalAccounts.enterToken');
     return t('externalAccounts.reconnect');
   }
 

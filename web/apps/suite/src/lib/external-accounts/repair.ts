@@ -1,16 +1,18 @@
 /**
  * The repair behind each entry of the refused sign-in notice (re #602): the
  * OAuth consent flow where herold has one, otherwise the settings form that
- * takes the new password or refresh token.
+ * takes the new password or refresh token. The same settings views back the
+ * `/settings/external-accounts/<kind>/<id>` route.
  */
 
 import { startOAuth, type OAuthProvider } from '../api/identity-submission';
+import { ApiError, post } from '../api/client';
 import { submissionStore } from '../identities/identity-submission.svelte';
 import { connectGoogle } from '../invite/google';
 import { jmap, strict } from '../jmap/client';
 import { imapImportStore } from '../jmap/imap-import-store.svelte';
 import { Capability } from '../jmap/types';
-import type { IMAPImportGetResponse } from '../jmap/imap-import';
+import type { IMAPImportAccount, IMAPImportGetResponse } from '../jmap/imap-import';
 import { mail } from '../mail/store.svelte';
 import { router } from '../router/router.svelte';
 import type { ExternalAccount } from './external-accounts.svelte';
@@ -21,15 +23,16 @@ import type { ExternalAccount } from './external-accounts.svelte';
  */
 export const CALENDAR_REPAIR_KEY = 'herold_repair_calendar';
 
-/** Query parameter that makes the identity editor open the credential field. */
+/** Query parameter that makes a settings view bring the repair to hand. */
 export const REPAIR_PARAM = 'repair';
 
-export type RepairAction = 'reconnect' | 'password' | 'token';
+/** Query parameter with the outcome of an IMAP import consent. */
+export const IMAP_OUTCOME_PARAM = 'imap_oauth';
+
+export type RepairAction = 'reconnect' | 'password';
 
 export function repairAction(account: ExternalAccount): RepairAction {
-  if (account.auth === 'password') return 'password';
-  // herold has no consent flow for an IMAP import.
-  return account.kind === 'imap' ? 'token' : 'reconnect';
+  return account.auth === 'password' ? 'password' : 'reconnect';
 }
 
 function editorPath(identityId: string, kind: 'smtp' | 'imap'): string {
@@ -37,10 +40,10 @@ function editorPath(identityId: string, kind: 'smtp' | 'imap'): string {
 }
 
 /**
- * The identity an IMAP import belongs to, with the editor's cached view of
- * the import refetched: it may predate the import or its last change.
+ * The IMAP import with this id, with the editor's cached view of it refetched:
+ * it may predate the import or its last change. Null when there is none.
  */
-async function importIdentity(importId: string): Promise<string> {
+async function findImport(importId: string): Promise<IMAPImportAccount | null> {
   const accountId = mail.mailAccountId;
   if (!accountId) throw new Error('no mail account');
   const { responses } = await jmap.batch((b) => {
@@ -49,9 +52,64 @@ async function importIdentity(importId: string): Promise<string> {
   strict(responses);
   const result = responses[0]?.[1] as IMAPImportGetResponse | undefined;
   const found = result?.list?.find((a) => a.id === importId);
-  if (!found) throw new Error(`IMAP import ${importId} not found`);
+  if (!found) return null;
   await imapImportStore.forIdentity(found.identityId, accountId).refresh();
-  return found.identityId;
+  return found;
+}
+
+/**
+ * The settings location that holds the repair of `account`, with the data of
+ * that view refetched. Null when the account no longer exists.
+ */
+export async function settingsPathFor(account: ExternalAccount): Promise<string | null> {
+  switch (account.kind) {
+    case 'calendar':
+      return `/settings/calendar?${REPAIR_PARAM}=calendar`;
+    case 'smtp':
+      await submissionStore.forIdentity(account.id).refresh();
+      return editorPath(account.id, 'smtp');
+    case 'imap': {
+      const found = await findImport(account.id);
+      return found ? editorPath(found.identityId, 'imap') : null;
+    }
+  }
+}
+
+/** The current location without the parameters a repair adds to it. */
+function returnLocation(): string {
+  const l = window.location;
+  const [path, query] = l.hash.split('?');
+  const kept = (query ?? '')
+    .split('&')
+    .filter(
+      (p) => p && !p.startsWith(`${REPAIR_PARAM}=`) && !p.startsWith(`${IMAP_OUTCOME_PARAM}=`),
+    );
+  const hash = kept.length ? `${path}?${kept.join('&')}` : path;
+  return l.pathname + l.search + hash;
+}
+
+/**
+ * Starts the consent flow of an IMAP import, which leaves the page. Returns
+ * false when the server has no consent client for the import.
+ */
+export async function startImportConsent(importId: string): Promise<boolean> {
+  try {
+    const res = await post<{ auth_url: string }>(
+      `/api/v1/me/imap-imports/${encodeURIComponent(importId)}/oauth/start`,
+      { return_url: returnLocation() },
+    );
+    window.location.assign(res.auth_url);
+    return true;
+  } catch (err) {
+    if (
+      err instanceof ApiError &&
+      err.status === 409 &&
+      String(err.detail?.type ?? '').endsWith('imap_oauth_consent_unavailable')
+    ) {
+      return false;
+    }
+    throw err;
+  }
 }
 
 export async function repair(account: ExternalAccount): Promise<void> {
@@ -65,10 +123,21 @@ export async function repair(account: ExternalAccount): Promise<void> {
         await startOAuth(account.id, account.provider as OAuthProvider, { announce: false });
         return;
       }
-      await submissionStore.forIdentity(account.id).refresh();
-      router.navigate(editorPath(account.id, 'smtp'));
+      break;
+    case 'imap': {
+      const found = await findImport(account.id);
+      if (!found) throw new Error(`IMAP import ${account.id} not found`);
+      if (
+        account.auth === 'oauth' &&
+        found.oauthConsentAvailable &&
+        (await startImportConsent(account.id))
+      ) {
+        return;
+      }
+      router.navigate(editorPath(found.identityId, 'imap'));
       return;
-    case 'imap':
-      router.navigate(editorPath(await importIdentity(account.id), 'imap'));
+    }
   }
+  const path = await settingsPathFor(account);
+  if (path) router.navigate(path);
 }
