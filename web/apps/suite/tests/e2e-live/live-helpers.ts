@@ -4,6 +4,7 @@
  * See playwright.live.config.ts for how to run these.
  */
 
+import { readFileSync } from 'node:fs';
 import { expect, type Page, type APIRequestContext } from '@playwright/test';
 
 export const ALICE = 'alice@example.local';
@@ -212,4 +213,44 @@ export async function findEmailIdsBySubject(
     )
     .toBeGreaterThan(0);
   return ids;
+}
+
+/** The report of the instance's fake identity provider. */
+function idpReport(stateDir: string): Record<string, string> {
+  return Object.fromEntries(
+    readFileSync(`${stateDir}/fakeidp.report`, 'utf8')
+      .split('\n')
+      .filter((l) => l.includes('='))
+      .map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]),
+  );
+}
+
+/** Tokens of the fake identity provider, by its consent flow. */
+export async function idpTokens(
+  page: Page,
+  stateDir: string,
+): Promise<{ access_token: string; refresh_token: string; token_endpoint: string }> {
+  const report = idpReport(stateDir);
+  const redirect = 'http://127.0.0.1:1/callback';
+  const consent = await page.request.get(
+    `${report.auth_url}?response_type=code&client_id=${report.client_id}` +
+      `&redirect_uri=${encodeURIComponent(redirect)}&access_type=offline`,
+    { maxRedirects: 0 },
+  );
+  const code = new URL(consent.headers()['location']!).searchParams.get('code')!;
+  const res = await page.request.post(report.token_url!, {
+    form: {
+      grant_type: 'authorization_code',
+      code,
+      redirect_uri: redirect,
+      client_id: report.client_id!,
+      client_secret: report.client_secret!,
+    },
+  });
+  return { ...(await res.json()), token_endpoint: report.token_url! };
+}
+
+/** The address that revokes every grant of the fake identity provider. */
+export function idpRevokeUrl(stateDir: string): string {
+  return idpReport(stateDir).token_url!.replace(/\/token$/, '/_revoke');
 }

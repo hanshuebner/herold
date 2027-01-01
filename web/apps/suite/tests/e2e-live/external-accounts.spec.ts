@@ -15,9 +15,16 @@
  * identities whose sign-in is refused; this spec repairs both.
  */
 
-import { readFileSync } from 'node:fs';
 import { test, expect, type Page } from '@playwright/test';
-import { login, jmapSession, jmapCall, ALICE, ALICE_PASSWORD } from './live-helpers';
+import {
+  login,
+  jmapSession,
+  jmapCall,
+  idpTokens,
+  idpRevokeUrl,
+  ALICE,
+  ALICE_PASSWORD,
+} from './live-helpers';
 
 function env(name: string): string {
   const value = process.env[name];
@@ -73,39 +80,6 @@ async function accounts(
   page: Page,
 ): Promise<Array<{ kind: string; id: string; account: string; state: string }>> {
   return (await getJson(page, '/api/v1/me/external-accounts')).items;
-}
-
-/** A refresh token of the fake identity provider, by its consent flow. */
-async function refreshToken(page: Page): Promise<string> {
-  const report = Object.fromEntries(
-    readFileSync(`${env('STATE_DIR')}/fakeidp.report`, 'utf8')
-      .split('\n')
-      .filter((l) => l.includes('='))
-      .map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]),
-  );
-  const redirect = 'http://127.0.0.1:1/callback';
-  const consent = await page.request.get(
-    `${report.auth_url}?response_type=code&client_id=${report.client_id}` +
-      `&redirect_uri=${encodeURIComponent(redirect)}&access_type=offline`,
-    { maxRedirects: 0 },
-  );
-  const code = new URL(consent.headers()['location']!).searchParams.get('code')!;
-  const res = await page.request.post(report.token_url!, {
-    form: {
-      grant_type: 'authorization_code',
-      code,
-      redirect_uri: redirect,
-      client_id: report.client_id!,
-      client_secret: report.client_secret!,
-    },
-  });
-  return (await res.json()).refresh_token;
-}
-
-function idpRevoke(): string {
-  const report = readFileSync(`${env('STATE_DIR')}/fakeidp.report`, 'utf8');
-  const token = /^token_url=(.*)$/m.exec(report)![1]!;
-  return token.replace(/\/token$/, '/_revoke');
 }
 
 async function imapSet(page: Page, args: Record<string, unknown>): Promise<void> {
@@ -272,11 +246,11 @@ test('refused sign-ins: notice, repair from it, notice gone', async ({ page }) =
   await test.step('IMAP OAuth', async () => {
     const id = await importId(page);
     await imapSet(page, {
-      update: { [id]: { authMethod: 'xoauth2', credential: await refreshToken(page) } },
+      update: { [id]: { authMethod: 'xoauth2', credential: (await idpTokens(page, env('STATE_DIR'))).refresh_token } },
     });
     await page.goto('/#/mail');
     await mark(page);
-    await control(page, idpRevoke());
+    await control(page, idpRevokeUrl(env('STATE_DIR')));
     await reconnectImport(page);
     await expect(entry(page, 'imap')).toBeVisible(slow);
     expect(await marked(page)).toBe(true);
@@ -342,7 +316,7 @@ test('refused sign-ins: notice, repair from it, notice gone', async ({ page }) =
     )!;
     await page.goto('/#/mail');
     await mark(page);
-    await control(page, idpRevoke());
+    await control(page, idpRevokeUrl(env('STATE_DIR')));
     await control(page, `${env('FAKEGCAL_URL')}/_revoke`);
     await control(page, `http://${env('FAKESMTP_HTTP_ADDR')}/_reject?on=true`);
     await testSubmission(page, oauth.id);
