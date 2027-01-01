@@ -82,6 +82,11 @@ type SpamClassifier interface {
 	// Never returns an error; implementations log failures themselves
 	// and proceed.
 	RecordVerdict(ctx context.Context, principalID store.PrincipalID, messageID store.MessageID, msg mailparse.Message, classification spam.Classification, accountID string)
+
+	// RecordOutcome writes the spam-log record of an imported message
+	// (REQ-FILT-150): junk reports that it was filed into Junk. A no-op
+	// when no classifier call was made. Never returns an error.
+	RecordOutcome(ctx context.Context, principalID store.PrincipalID, msg mailparse.Message, classification spam.Classification, junk bool)
 }
 
 // noopSpamClassifier is a SpamClassifier that never classifies. It is the
@@ -96,6 +101,9 @@ func (noopSpamClassifier) Classify(context.Context, store.PrincipalID, mailparse
 }
 
 func (noopSpamClassifier) RecordVerdict(context.Context, store.PrincipalID, store.MessageID, mailparse.Message, spam.Classification, string) {
+}
+
+func (noopSpamClassifier) RecordOutcome(context.Context, store.PrincipalID, mailparse.Message, spam.Classification, bool) {
 }
 
 // importSpamTarget is the routing decision resolveImportSpamTarget returns.

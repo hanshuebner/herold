@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -687,4 +688,29 @@ func (f *fakeSpamInvokerFunc) Call(_ context.Context, plugin, _ string, params a
 		return err
 	}
 	return json.Unmarshal(raw, result)
+}
+
+// TestIMAPImportSpamAdapter_RecordOutcome verifies the spam-log record of
+// an imported message (re #626): the importing principal is the
+// recipient, and a message no classifier call was made for is not
+// recorded.
+func TestIMAPImportSpamAdapter_RecordOutcome(t *testing.T) {
+	ctx := context.Background()
+	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	st := sqlitetest.Open(t, clk)
+	adapter := newIMAPImportSpamAdapter(nil, "spam-plug", st, clk, slog.Default())
+	p, _ := seedPrincipalAndMessage(t, ctx, st, "spam-outcome-01@example.com")
+	msg := buildSpamTestMessage(t)
+
+	adapter.RecordOutcome(ctx, p.ID, msg, spam.Classification{Verdict: spam.Unclassified, Score: -1}, false)
+	adapter.RecordOutcome(ctx, p.ID, msg, spam.Classification{Verdict: spam.Spam, Score: 0.9}, true)
+
+	got, err := st.Meta().ListSpamLog(ctx, store.SpamLogFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("ListSpamLog: %v", err)
+	}
+	if len(got) != 1 || got[0].Outcome != store.SpamOutcomeJunk || got[0].Source != "imap-import" ||
+		!slices.Equal(got[0].Recipients, []string{p.CanonicalEmail}) {
+		t.Errorf("spam log = %+v", got)
+	}
 }

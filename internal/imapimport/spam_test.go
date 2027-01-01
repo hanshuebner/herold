@@ -15,6 +15,7 @@ package imapimport
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -40,6 +41,8 @@ type fakeSpamClassifier struct {
 	lastRecordedVerd spam.Verdict
 	lastRecordedPID  store.PrincipalID
 	lastRecordedMID  store.MessageID
+	// outcomesJunk holds the junk flag of every RecordOutcome call.
+	outcomesJunk []bool
 }
 
 func (f *fakeSpamClassifier) Classify(context.Context, store.PrincipalID, mailparse.Message, string) spam.Classification {
@@ -215,6 +218,13 @@ func TestSpamVerdictRoutesLiveInboxArrival(t *testing.T) {
 			if gotMID != msg.ID {
 				t.Errorf("recorded message id = %v, want %v", gotMID, msg.ID)
 			}
+			wantJunk := tc.wantMailbox == "Junk"
+			fc.mu.Lock()
+			outcomes := slices.Clone(fc.outcomesJunk)
+			fc.mu.Unlock()
+			if !slices.Equal(outcomes, []bool{wantJunk}) {
+				t.Errorf("RecordOutcome junk flags = %v, want [%v]", outcomes, wantJunk)
+			}
 		})
 	}
 }
@@ -323,4 +333,10 @@ func TestSpamClassifierUnclassifiedDegradesToInbox(t *testing.T) {
 	if _, err := ha.Store.Meta().GetLLMClassification(ctx, msg.ID); err == nil {
 		t.Errorf("GetLLMClassification succeeded for an unclassified message; want not-found")
 	}
+}
+
+func (f *fakeSpamClassifier) RecordOutcome(_ context.Context, _ store.PrincipalID, _ mailparse.Message, _ spam.Classification, junk bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.outcomesJunk = append(f.outcomesJunk, junk)
 }

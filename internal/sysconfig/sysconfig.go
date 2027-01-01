@@ -130,6 +130,9 @@ type SpamConfig struct {
 	// every decisive-signal resolution lands on Spam regardless of
 	// score.
 	SuspectBelowConfidence float64 `toml:"suspect_below_confidence,omitempty"`
+	// LogRetentionDays is how long the spam log keeps a record of a
+	// classified message (REQ-FILT-154). 0 selects the default of 90.
+	LogRetentionDays int `toml:"log_retention_days,omitempty"`
 }
 
 // PerformanceConfig configures the response-time budget enforced by
@@ -3353,6 +3356,9 @@ func Validate(c *Config) error {
 	// threshold; the classifier's score is defined on [0,1] (REQ-FILT-20
 	// / the plugin's "score" field), so any other value is an operator
 	// typo.
+	if d := c.Spam.LogRetentionDays; d < 0 {
+		return fmt.Errorf("sysconfig: [spam] log_retention_days %d must not be negative", d)
+	}
 	if v := c.Spam.SuspectBelowConfidence; v < 0 || v > 1 {
 		return fmt.Errorf("sysconfig: [spam] suspect_below_confidence %v must be between 0 and 1", v)
 	}

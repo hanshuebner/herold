@@ -23,6 +23,7 @@ import (
 	"github.com/hanshuebner/herold/internal/maillist"
 	"github.com/hanshuebner/herold/internal/observe"
 	"github.com/hanshuebner/herold/internal/sasl"
+	"github.com/hanshuebner/herold/internal/spamlog"
 	"github.com/hanshuebner/herold/internal/srs"
 	"github.com/hanshuebner/herold/internal/store"
 	"github.com/hanshuebner/herold/internal/taggedaddr"
@@ -90,6 +91,14 @@ type session struct {
 	// store.Message.IngestSourceRef alongside IngestSource = "smtp" (re
 	// #143, maintainer finding #2).
 	ingestSourceRef string
+
+	// spamAttempted, spamDelivery and spamOverride collect, over one
+	// transaction, what the spam log records about it (REQ-FILT-150):
+	// whether the classifier was called, where the copies went, and the
+	// filter that kept a spam verdict out of Junk.
+	spamAttempted bool
+	spamDelivery  spamlog.Delivery
+	spamOverride  string
 }
 
 // envelope accumulates MAIL FROM + RCPT TO state for one in-flight

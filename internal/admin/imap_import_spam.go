@@ -34,6 +34,7 @@ import (
 	"github.com/hanshuebner/herold/internal/observe"
 	"github.com/hanshuebner/herold/internal/sieve"
 	"github.com/hanshuebner/herold/internal/spam"
+	"github.com/hanshuebner/herold/internal/spamlog"
 	"github.com/hanshuebner/herold/internal/store"
 )
 
@@ -314,6 +315,32 @@ func (a *imapImportSpamAdapter) RecordVerdict(ctx context.Context, principalID s
 			slog.String("err", err.Error()),
 		)
 	}
+}
+
+// RecordOutcome implements imapimport.SpamClassifier: the spam-log
+// record of one imported message. The import has no SMTP envelope, so
+// the recipient is the importing principal. An Unclassified verdict
+// without a Reason means no classifier call was made.
+func (a *imapImportSpamAdapter) RecordOutcome(ctx context.Context, principalID store.PrincipalID, msg mailparse.Message, classification spam.Classification, junk bool) {
+	if classification.Verdict == spam.Unclassified && classification.Reason == "" {
+		return
+	}
+	var recipients []string
+	if p, err := a.st.Meta().GetPrincipalByID(ctx, principalID); err == nil {
+		recipients = []string{p.CanonicalEmail}
+	} else {
+		a.logger.WarnContext(ctx, "imap-import spam: resolve principal for spam log",
+			slog.String("activity", observe.ActivityInternal),
+			slog.Uint64("principal_id", uint64(principalID)),
+			slog.String("err", err.Error()))
+	}
+	spamlog.Record(ctx, a.st.Meta(), a.logger, a.clk.Now(), spamlog.Message{
+		Source:     string(store.IngestSourceIMAPImport),
+		Class:      classification,
+		Delivery:   spamlog.Delivery{Junk: junk, Delivered: !junk},
+		Parsed:     msg,
+		Recipients: recipients,
+	})
 }
 
 // ownAddressesComplete reports whether accountID's own-address set is

@@ -877,6 +877,13 @@ func (w *accountWorker) ingestMessage(
 		w.opts.spamClassifier.RecordVerdict(ctx, principalID, assignedMsgID, msg, classification, account.ID)
 	}
 
+	// The spam log record (REQ-FILT-150) is written for the inserted
+	// message, with the mailbox it was filed into.
+	if classified {
+		w.opts.spamClassifier.RecordOutcome(ctx, principalID, msg, classification,
+			disposition == store.DeliveryDispositionJunk)
+	}
+
 	// Fresh insert: the message is a new member of effectiveMailbox.
 	return true, true, assignedMsgID, mb.ID, effectiveMailbox, nil
 }

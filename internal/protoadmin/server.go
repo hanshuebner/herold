@@ -201,6 +201,9 @@ type CategoriseJobStatus struct {
 
 // Options configures a Server.
 type Options struct {
+	// SpamLogRetentionDays is the configured [spam] log_retention_days,
+	// reported by the spam statistics; zero means the default.
+	SpamLogRetentionDays int
 	// TLSStore holds certificates for Implicit-TLS listeners. Required
 	// when any listener uses ListenerModeImplicit.
 	TLSStore *heroldtls.Store

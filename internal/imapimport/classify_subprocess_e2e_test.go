@@ -524,3 +524,6 @@ func TestClassifySubprocess_BudgetCutoff_FakeClock(t *testing.T) {
 		})
 	}
 }
+
+func (a *testSpamAdapter) RecordOutcome(context.Context, store.PrincipalID, mailparse.Message, spam.Classification, bool) {
+}

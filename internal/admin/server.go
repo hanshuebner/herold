@@ -94,6 +94,7 @@ import (
 	"github.com/hanshuebner/herold/internal/sieve"
 	"github.com/hanshuebner/herold/internal/snooze"
 	"github.com/hanshuebner/herold/internal/spam"
+	"github.com/hanshuebner/herold/internal/spamlog"
 	"github.com/hanshuebner/herold/internal/store"
 	"github.com/hanshuebner/herold/internal/storefts"
 	"github.com/hanshuebner/herold/internal/storepg"
@@ -1115,8 +1116,9 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 	}
 
 	adminServerOpts := protoadmin.Options{
-		ServerVersion: "0.1.0",
-		Health:        health,
+		ServerVersion:        "0.1.0",
+		Health:               health,
+		SpamLogRetentionDays: cfg.Spam.LogRetentionDays,
 		// BaseURL pins the canonical public origin (defaults to
 		// "https://<hostname>" when [server] public_base_url is unset) that
 		// Location headers, Origin validation, and the OIDC/OAuth callback
@@ -1637,6 +1639,15 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 		}
 		return nil
 	})
+
+	// Spam log retention sweeper (REQ-FILT-154).
+	spamLogWorker := spamlog.NewWorker(spamlog.Options{
+		Store:         st,
+		Logger:        logger.With("subsystem", "spamlog"),
+		Clock:         clk,
+		RetentionDays: cfg.Spam.LogRetentionDays,
+	})
+	g.Go(func() error { return spamLogWorker.Run(gctx) })
 
 	// Mailing-list archive retention sweeper (epic #187, REQ-MLIST-74).
 	// Hard-deletes archived posts once a list's configured age and/or

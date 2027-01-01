@@ -14,6 +14,7 @@ import (
 	"github.com/hanshuebner/herold/internal/mailparse"
 	"github.com/hanshuebner/herold/internal/observe"
 	"github.com/hanshuebner/herold/internal/spam"
+	"github.com/hanshuebner/herold/internal/spamlog"
 	"github.com/hanshuebner/herold/internal/store"
 )
 
@@ -174,6 +175,9 @@ func (s *Server) IngestBytes(ctx context.Context, req IngestRequest) error {
 	// single call as the relay-in path, classifyMessage in deliver.go).
 	var classification spam.Classification
 	var ownAddresses []string
+	var spamAttempted bool
+	var spamDelivery spamlog.Delivery
+	var spamOverride string
 	if s.spam != nil {
 		recipients := make([]recipientRef, len(req.Recipients))
 		for i, rc := range req.Recipients {
@@ -182,6 +186,7 @@ func (s *Server) IngestBytes(ctx context.Context, req IngestRequest) error {
 		attempt := classifyMessage(ctx, s, msg, &authResults, recipients)
 		classification = attempt.Classification
 		ownAddresses = attempt.OwnAddresses
+		spamAttempted = attempt.Attempted
 		// Stamp spam verdict onto authResults for audit consistency.
 		authResults.Spam = &mailauth.SpamResult{
 			Verdict: classification.Verdict.String(),
@@ -315,6 +320,12 @@ func (s *Server) IngestBytes(ctx context.Context, req IngestRequest) error {
 			sentBySelf:  rc.SentBySelf,
 		}
 		ok, derr := fakeSess.deliverOne(ctx, rcEntry, finalBytes, blobRef, msg, authResults, classification, ownAddresses)
+		spamDelivery.Junk = spamDelivery.Junk || fakeSess.spamDelivery.Junk
+		spamDelivery.Delivered = spamDelivery.Delivered || fakeSess.spamDelivery.Delivered
+		spamDelivery.Forwarded = spamDelivery.Forwarded || fakeSess.spamDelivery.Forwarded
+		if fakeSess.spamOverride != "" {
+			spamOverride = fakeSess.spamOverride
+		}
 		if derr != nil {
 			s.log.ErrorContext(ctx, "ingest: delivery failed",
 				slog.String("activity", observe.ActivitySystem),
@@ -355,6 +366,23 @@ func (s *Server) IngestBytes(ctx context.Context, req IngestRequest) error {
 
 	if !anyOK {
 		return fmt.Errorf("protosmtp.IngestBytes: delivery failed for every recipient")
+	}
+	// A failed delivery is retried and classified again, so only a
+	// delivered message is recorded.
+	if spamAttempted {
+		rcpts := make([]string, len(req.Recipients))
+		for i, rc := range req.Recipients {
+			rcpts[i] = rc.Addr
+		}
+		classification.DeliveryOverride = spamOverride
+		spamlog.Record(ctx, s.store.Meta(), s.log, s.clk.Now(), spamlog.Message{
+			Source:     source,
+			Class:      classification,
+			Delivery:   spamDelivery,
+			Parsed:     msg,
+			MailFrom:   req.MailFrom,
+			Recipients: rcpts,
+		})
 	}
 	return nil
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/hanshuebner/herold/internal/queue"
 	"github.com/hanshuebner/herold/internal/sieve"
 	"github.com/hanshuebner/herold/internal/spam"
+	"github.com/hanshuebner/herold/internal/spamlog"
 	"github.com/hanshuebner/herold/internal/srs"
 	"github.com/hanshuebner/herold/internal/store"
 )
@@ -104,8 +105,13 @@ func (sess *session) finishMessage(spill *os.File) {
 	// Refuse ahead of external-image rewriting and the blob write, so a
 	// refused message leaves nothing behind. Every other verdict,
 	// including a classifier failure, is forwarded (REQ-FLOW-112).
+	sess.spamDelivery = spamlog.Delivery{}
+	sess.spamOverride = ""
+	sess.spamAttempted = clsAttempt.Attempted
 	if forwardOnly && classification.Verdict == spam.Spam {
 		sess.refuseSpamForward(ctx, msg, classification)
+		sess.spamDelivery.Refused = true
+		sess.recordSpamOutcome(ctx, msg, classification)
 		sess.resetEnvelope()
 		return
 	}
@@ -258,6 +264,7 @@ func (sess *session) finishMessageWithBlob(
 			// processor, which verifies the token and classifies the
 			// failure.
 			sess.expandMailingListBounce(ctx, rc, finalBytes)
+			sess.spamDelivery.Delivered = true
 			anyOK = true
 			continue
 		}
@@ -272,6 +279,7 @@ func (sess *session) finishMessageWithBlob(
 			// the queue's loopback deliverer, where their own Sieve
 			// applies to their own copy).
 			sess.expandMailingList(ctx, rc, msg, finalBytes, authResults)
+			sess.spamDelivery.Delivered = true
 			anyOK = true
 			continue
 		}
@@ -296,6 +304,7 @@ func (sess *session) finishMessageWithBlob(
 			}
 			sess.auditAttPolPassed(ctx, rc, msg)
 			sess.dispatchSynthetic(ctx, rc, msg, finalBytes, blobRef)
+			sess.spamDelivery.Delivered = true
 			anyOK = true
 			continue
 		}
@@ -307,6 +316,7 @@ func (sess *session) finishMessageWithBlob(
 				// redirect; no local mailbox delivery applies (there is
 				// no owning principal).
 				if ok := sess.queueForward(ctx, rc, rc.externalForward, finalBytes, "alias_external"); ok {
+					sess.spamDelivery.Forwarded = true
 					anyOK = true
 				}
 				continue
@@ -322,6 +332,7 @@ func (sess *session) finishMessageWithBlob(
 				// which a DSN always carries as "<>") unchanged rather
 				// than SRS-wrapping it again.
 				if ok := sess.queueForward(ctx, rc, rc.srsBounceTo, finalBytes, "srs_bounce"); ok {
+					sess.spamDelivery.Forwarded = true
 					anyOK = true
 				}
 				continue
@@ -335,6 +346,7 @@ func (sess *session) finishMessageWithBlob(
 			switch sess.mode {
 			case SubmissionSTARTTLS, SubmissionImplicitTLS:
 				if ok := sess.queueOutboundFromSubmission(ctx, rc, msg, finalBytes); ok {
+					sess.spamDelivery.Forwarded = true
 					anyOK = true
 				}
 			default:
@@ -450,7 +462,41 @@ func (sess *session) finishMessageWithBlob(
 		slog.Int("recipients", len(sess.envelope.rcpts)),
 		slog.Uint64("principal_id", uint64(sess.authPrincipal)))
 	sess.writeReply(reply)
+	sess.recordSpamOutcome(ctx, msg, classification)
 	sess.resetEnvelope()
+}
+
+// recordSpamOutcome writes the spam-log record of the classified message
+// of the current transaction (REQ-FILT-150). The reply is flushed first,
+// so the write adds nothing to the time the sender waits for it. Nothing
+// is recorded when no classifier call was made.
+func (sess *session) recordSpamOutcome(ctx context.Context, msg mailparse.Message, classification spam.Classification) {
+	if !sess.spamAttempted {
+		return
+	}
+	if sess.writer != nil {
+		// A flush failure surfaces on the session's next flush.
+		_ = sess.writer.Flush()
+	}
+	source := "smtp"
+	if sess.mode == SubmissionSTARTTLS || sess.mode == SubmissionImplicitTLS {
+		source = "submission"
+	}
+	rcpts := make([]string, len(sess.envelope.rcpts))
+	for i, rc := range sess.envelope.rcpts {
+		rcpts[i] = rc.addr
+	}
+	if classification.DeliveryOverride == "" {
+		classification.DeliveryOverride = sess.spamOverride
+	}
+	spamlog.Record(ctx, sess.srv.store.Meta(), sess.log, sess.srv.clk.Now(), spamlog.Message{
+		Source:     source,
+		Class:      classification,
+		Delivery:   sess.spamDelivery,
+		Parsed:     msg,
+		MailFrom:   sess.envelope.mailFrom,
+		Recipients: rcpts,
+	})
 }
 
 // deliverOne handles the per-recipient filter + persist path.
@@ -506,6 +552,7 @@ func (sess *session) deliverOne(
 		if rules, rerr := sess.srv.store.Meta().ListManagedRules(ctx, rc.principalID, store.ManagedRuleFilter{}); rerr == nil {
 			if label, merr := sieve.NeverSpamOverrideLabel(rules, msg); merr == nil && label != "" {
 				classification.DeliveryOverride = label
+				sess.spamOverride = label
 			}
 		}
 	}
@@ -547,6 +594,10 @@ func (sess *session) deliverOne(
 		if sess.queueSieveRedirect(ctx, rc, addr, finalBytes) {
 			anyRedirectQueued = true
 		}
+	}
+
+	if anyRedirectQueued {
+		sess.spamDelivery.Forwarded = true
 	}
 
 	if discarded && len(targets) == 0 {
@@ -644,6 +695,7 @@ func (sess *session) deliverOne(
 	// The check only runs for local principals (principalID != 0).
 	if rc.principalID != 0 {
 		if sess.tryConsumeReaction(ctx, rc.principalID, msg, classification) {
+			sess.spamDelivery.Delivered = true
 			return true, nil
 		}
 	}
@@ -729,6 +781,7 @@ func (sess *session) deliverOne(
 		if handled, derr := sess.dedupOntoExistingMessage(ctx, rc, msg, blobRef, messageMailboxes, classification); derr != nil {
 			return false, derr
 		} else if handled {
+			sess.markFiled(disposition)
 			return true, nil
 		}
 	}
@@ -772,6 +825,7 @@ func (sess *session) deliverOne(
 		}
 		return false, ierr
 	}
+	sess.markFiled(disposition)
 	// Persist the LLM classification record for transparency (REQ-FILT-66 /
 	// REQ-FILT-216 / G14). Only when at least one LLM was invoked, OR
 	// (re #326) the invocation was attempted and failed:
@@ -815,6 +869,15 @@ func (sess *session) deliverOne(
 			rc.principalID, sess.envelope.mailFrom, msg)
 	}
 	return true, nil
+}
+
+// markFiled notes for the spam log that a copy was stored with disposition.
+func (sess *session) markFiled(disposition store.MessageDeliveryDisposition) {
+	if disposition == store.DeliveryDispositionJunk {
+		sess.spamDelivery.Junk = true
+	} else {
+		sess.spamDelivery.Delivered = true
+	}
 }
 
 // dedupOntoExistingMessage looks up whether rc.principalID already holds a
