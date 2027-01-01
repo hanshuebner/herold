@@ -115,6 +115,9 @@ describe('sanitizeHtml color-pair resolution scales linearly with nesting depth 
           `fitted exponent=${exponent.toFixed(3)} -- growth looks quadratic`,
       ).toBeLessThan(1.6);
     },
-    20000,
+    // Hang guard only: the assertion on the fitted exponent is what judges
+    // the sanitizer. The samples' wall time varies severalfold with CI host
+    // load, so the limit leaves ample headroom above it.
+    120_000,
   );
 });
