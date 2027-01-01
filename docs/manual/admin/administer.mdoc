@@ -483,8 +483,12 @@ the address belongs to that user, then choose.
 When the output names an Identity:
 
 - **The address is the user's.** Run `herold identity verify
-  <identity-id>`. The sub-account sends with its address again and leaves
-  the list.
+  <identity-id>`. The sub-account leaves the list. With an address in a
+  local domain it sends with the address again. With an address in a
+  foreign domain it also needs external SMTP submission configured for
+  the Identity. That configuration can be set only while the Identity
+  belongs to the user: when it is missing, the user merges the sub-account
+  back, configures external submission, and separates the Identity again.
 - **It is not, and the mail is wanted.** Ask the user to merge the
   sub-account back into their account in the Suite, keeping its mail. The
   Identity returns to the user unverified.
