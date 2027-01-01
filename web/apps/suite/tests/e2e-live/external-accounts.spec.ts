@@ -4,8 +4,9 @@
  * The refused sign-in notice against the instance's fakes: it appears without
  * a reload, its button repairs the account, and it goes. Covers the calendar
  * grant, external SMTP with a password and with OAuth, an IMAP import with a
- * password and with OAuth, several accounts at once, and a temporary failure
- * that raises nothing.
+ * password and with OAuth, all three kinds at once, the OAuth consents at
+ * phone width, the route to one account's repair, and a temporary failure that
+ * raises nothing.
  *
  * Requires an instance started with HEROLD_DEV_EXTERNAL_SUBMISSION=1 and, in
  * the environment, SUITE_URL, STATE_DIR, FAKEGCAL_URL, FAKESMTP_HTTP_ADDR,
@@ -16,7 +17,7 @@
 
 import { readFileSync } from 'node:fs';
 import { test, expect, type Page } from '@playwright/test';
-import { login, jmapSession, jmapCall } from './live-helpers';
+import { login, jmapSession, jmapCall, ALICE, ALICE_PASSWORD } from './live-helpers';
 
 function env(name: string): string {
   const value = process.env[name];
@@ -118,6 +119,20 @@ async function reconnectImport(page: Page): Promise<void> {
   await imapSet(page, { update: { [id]: { state: 'enabled' } } });
 }
 
+const PHONE = { width: 390, height: 760 };
+const DESKTOP = { width: 1280, height: 720 };
+
+async function testSubmission(page: Page, identityId: string): Promise<void> {
+  const csrf = (await page.context().cookies()).find((c) => c.name === 'herold_public_csrf');
+  await page.request.post(`/api/v1/identities/${identityId}/submission/test`, {
+    headers: { 'X-CSRF-Token': csrf!.value },
+  });
+}
+
+/** The repair route of one account, as the Android app opens it. */
+const route = (kind: string, id: string) =>
+  `/#/settings/external-accounts/${kind}/${encodeURIComponent(id)}`;
+
 /** Marks the document, to tell that no reload happened. */
 const mark = (page: Page) =>
   page.evaluate(() => ((window as unknown as { marked: boolean }).marked = true));
@@ -160,20 +175,22 @@ test('refused sign-ins: notice, repair from it, notice gone', async ({ page }) =
   });
 
   await test.step('SMTP OAuth: consent from the notice', async () => {
+    await page.setViewportSize(PHONE);
     await page.goto('/#/mail');
-    await page.getByRole('button', { name: /Reconnect: alice-oauth/ }).click();
+    const button = page.getByRole('button', { name: /Reconnect: alice-oauth/ });
+    await expect(button).toBeInViewport();
+    await shotAsIs(page, '04-smtp-oauth-refused-phone');
+    await button.click();
     await expect(page.getByTestId('external-account-repair')).toHaveCount(0, slow);
     await expect(page).toHaveURL(/#\/mail/);
-    await shot(page, '04-none');
+    await shotAsIs(page, '04-smtp-oauth-repaired-phone');
+    await page.setViewportSize(DESKTOP);
   });
 
   await test.step('SMTP password refused while the page is open', async () => {
     await mark(page);
     await control(page, `http://${env('FAKESMTP_HTTP_ADDR')}/_reject?on=true`);
-    const csrf = (await page.context().cookies()).find((c) => c.name === 'herold_public_csrf');
-    await page.request.post(`/api/v1/identities/${IMPORT_IDENTITY}/submission/test`, {
-      headers: { 'X-CSRF-Token': csrf!.value },
-    });
+    await testSubmission(page, IMPORT_IDENTITY);
     await expect(entry(page, 'smtp')).toContainText('alice-work@foreign.example');
     expect(await marked(page)).toBe(true);
     await shot(page, '05-smtp-refused-live');
@@ -246,13 +263,19 @@ test('refused sign-ins: notice, repair from it, notice gone', async ({ page }) =
     await expect(entry(page, 'imap')).toBeVisible(slow);
     expect(await marked(page)).toBe(true);
     await shot(page, '08-imap-oauth-refused');
-    await page.getByRole('button', { name: /Enter new token: import@/ }).click();
-    const field = page.getByTestId('import-field-credential');
-    await expect(field).toBeFocused();
-    await shot(page, '09-imap-token-form');
-    await field.fill(await refreshToken(page));
-    await page.getByTestId('import-save-btn').click();
+    // The route brings the reconnect button to hand and stays on the page.
+    await page.goto(route('imap', await importId(page)));
+    await expect(page.getByTestId('import-reconnect-btn')).toBeFocused();
+    await expect(page).toHaveURL(/#\/settings\/identities\/800002$/);
+    await shot(page, '09-imap-route-reconnect');
+    await page.setViewportSize(PHONE);
+    await page.goto('/#/mail');
+    await page.getByRole('button', { name: /Reconnect: import@/ }).click();
+    await expect(page.getByText('Mail import reconnected.')).toBeVisible(slow);
+    await expect(page).toHaveURL(/#\/mail$/);
     await expect(entry(page, 'imap')).toHaveCount(0, slow);
+    await shotAsIs(page, '09-imap-oauth-repaired-phone');
+    await page.setViewportSize(DESKTOP);
   });
 
   await test.step('calendar: consent from the notice', async () => {
@@ -265,10 +288,62 @@ test('refused sign-ins: notice, repair from it, notice gone', async ({ page }) =
     await expect(entry(page, 'calendar')).toContainText('user@gmail.example', slow);
     expect(await marked(page)).toBe(true);
     await shot(page, '10-calendar-refused');
+    await page.setViewportSize(PHONE);
     await page.getByRole('button', { name: /Reconnect: Google Calendar/ }).click();
     await expect(page.getByTestId('external-account-repair')).toHaveCount(0, slow);
     await expect(page).toHaveURL(/#\/calendar$/);
-    await shot(page, '11-calendar-repaired');
+    await shotAsIs(page, '11-calendar-repaired-phone');
+    await page.setViewportSize(DESKTOP);
+  });
+
+  await test.step('three kinds at once, each repaired from the notice', async () => {
+    const oauth = (await accounts(page)).find(
+      (a) => a.kind === 'smtp' && a.account.startsWith('alice-oauth'),
+    )!;
+    await page.goto('/#/mail');
+    await mark(page);
+    await control(page, idpRevoke());
+    await control(page, `${env('FAKEGCAL_URL')}/_revoke`);
+    await control(page, `http://${env('FAKESMTP_HTTP_ADDR')}/_reject?on=true`);
+    await testSubmission(page, oauth.id);
+    await reconnectImport(page);
+    for (const kind of ['calendar', 'smtp', 'imap']) {
+      await expect(entry(page, kind)).toBeVisible(slow);
+    }
+    await control(page, `http://${env('FAKESMTP_HTTP_ADDR')}/_reject?on=false`);
+    expect(await marked(page)).toBe(true);
+    await shot(page, '12-three-kinds');
+    await page.setViewportSize(PHONE);
+    const box = await page.locator('main .content-body').boundingBox();
+    expect(box!.height).toBeGreaterThan(300);
+    await page.setViewportSize(DESKTOP);
+    for (const [kind, name] of [
+      ['smtp', /Reconnect: alice-oauth/],
+      ['imap', /Reconnect: import@/],
+      ['calendar', /Reconnect: Google Calendar/],
+    ] as const) {
+      await page.getByRole('button', { name }).click();
+      await expect(entry(page, kind)).toHaveCount(0, slow);
+    }
+    await expect(notice(page)).toHaveCount(0);
+    await shot(page, '13-three-kinds-repaired');
+  });
+
+  await test.step('route: password field, cold load after signing in, unknown id', async () => {
+    await page.context().clearCookies();
+    await page.goto('about:blank');
+    await page.goto(`/?signin=password${route('smtp', IMPORT_IDENTITY).slice(1)}`);
+    await page.locator('#email').fill(ALICE);
+    await page.locator('#password').fill(ALICE_PASSWORD);
+    await page.locator('.submit-btn').click();
+    await expect(page.locator('input[id^="sub-password-"]')).toBeFocused(slow);
+    await shot(page, '14-route-after-sign-in');
+    await page.goto(route('calendar', 'google'));
+    await expect(page.getByTestId('calendar-account')).toBeVisible();
+    await expect(page).toHaveURL(/#\/settings\/calendar$/);
+    await page.goto(route('imap', 'no-such/import'));
+    await expect(page.getByTestId('external-account-missing')).toBeVisible();
+    await shot(page, '15-route-unknown');
   });
 
   await test.step('leave the account as it was', async () => {
