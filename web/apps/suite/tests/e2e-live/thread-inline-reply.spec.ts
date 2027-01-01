@@ -217,6 +217,7 @@ test.describe('inline reply and its thread (issue #618)', () => {
     const minimize = page.getByRole('button', { name: /minimi[sz]e/i }).first();
     const restore = (subject: string) =>
       page.getByRole('button', { name: 'Restore compose' }).filter({ hasText: subject }).click();
+    await expect(floating).toBeFocused();
     await page.keyboard.type('reply to older');
     await minimize.click();
     await restore('Re: Newer');

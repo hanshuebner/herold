@@ -104,6 +104,7 @@ test('confirm at the provider in the suite and the admin app', async ({ page, br
   let bobId = '';
   const run = Date.now();
   const domain = `stepup-${run}.test`;
+  const account = `new@${domain}`;
   const inPopup = `kept-in-popup-${run}`;
   const overRedirect = `kept-over-redirect-${run}`;
   try {
@@ -191,6 +192,14 @@ test('confirm at the provider in the suite and the admin app', async ({ page, br
       headers: await csrfHeaders(root),
     });
     expect(granted.ok()).toBe(true);
+    // An admin creates accounts in the domains they manage (re #634).
+    for (const [path, data] of [
+      ['/api/v1/domains', { name: domain }],
+      [`/api/v1/principals/${bobId}/managed-domains`, { domain }],
+    ] as const) {
+      const res = await adminPage.request.post(path, { data, headers: await csrfHeaders(root) });
+      expect(res.ok(), path).toBe(true);
+    }
 
     // Entry without elevation, full page: the browser returns to the place.
     await signInAtProvider(page);
@@ -206,20 +215,21 @@ test('confirm at the provider in the suite and the admin app', async ({ page, br
     // Entry without elevation, popup.
     const plain = await page.context().newPage();
     await signInAtProvider(plain);
-    await plain.goto('/admin/#/domains');
+    await plain.goto('/admin/#/principals');
     const plainEntry = plain.getByRole('dialog').getByRole('button', { name: confirmButton });
     await expect(plainEntry).toBeFocused();
     const entryPopup = plain.waitForEvent('popup');
     await plain.keyboard.press('Enter');
     await (await entryPopup).waitForEvent('close');
-    await expect(plain.getByRole('button', { name: 'New domain' })).toBeVisible();
+    await expect(plain.getByRole('button', { name: 'New account' })).toBeVisible();
 
     // A save that is refused while its dialog holds input. The refusal is
     // injected: the session's elevation is fresh at this point.
-    await plain.getByRole('button', { name: 'New domain' }).click();
-    await plain.locator('#cd-name').fill(domain);
+    await plain.getByRole('button', { name: 'New account' }).click();
+    await plain.locator('#cp-email').fill(account);
+    await plain.locator('#cp-password').fill(PASSWORD);
     let refused = false;
-    await plain.route('**/api/v1/domains', async (route) => {
+    await plain.route('**/api/v1/principals', async (route) => {
       if (refused || route.request().method() !== 'POST') return route.continue();
       refused = true;
       await route.fulfill({
@@ -231,15 +241,15 @@ test('confirm at the provider in the suite and the admin app', async ({ page, br
         }),
       });
     });
-    await plain.locator('#cd-name').press('Enter');
+    await plain.locator('#cp-email').press('Enter');
     const over = plain.locator('[data-stepup-dialog]').getByRole('button', { name: confirmButton });
     await expect(over).toBeFocused();
-    await expect(plain.locator('#cd-name')).toHaveValue(domain);
+    await expect(plain.locator('#cp-email')).toHaveValue(account);
     await shot(plain, '07-admin-over-dialog');
     const savePopup = plain.waitForEvent('popup');
     await over.click();
     await (await savePopup).waitForEvent('close');
-    await expect(plain.getByRole('cell', { name: domain })).toBeVisible();
+    await expect(plain.getByRole('cell', { name: account })).toBeVisible();
     await shot(plain, '08-admin-saved');
   } finally {
     const headers = await csrfHeaders(root);
