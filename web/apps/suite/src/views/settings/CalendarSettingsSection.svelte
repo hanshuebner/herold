@@ -78,6 +78,21 @@
     unsubscribeEvents();
   });
 
+  /**
+   * The repair the refused sign-in route asks for (re #602): the connect or
+   * reconnect button takes the focus.
+   */
+  let section = $state<HTMLElement | null>(null);
+  $effect(() => {
+    if (router.getParam('repair') !== 'calendar' || !view || !section) return;
+    const button = section.querySelector<HTMLButtonElement>(
+      '[data-testid="calendar-reconnect"], [data-testid="calendar-connect"]',
+    );
+    button?.scrollIntoView({ block: 'nearest' });
+    button?.focus({ preventScroll: true });
+    untrack(() => router.replace('/settings/calendar'));
+  });
+
   async function connect(): Promise<void> {
     busy = true;
     error = null;
@@ -133,6 +148,7 @@
   }
 </script>
 
+<div class="calendar-section" bind:this={section}>
 <h3>{t('settings.calendar.google')}</h3>
 
 {#if outcome}
@@ -218,8 +234,13 @@
     </Button>
   </div>
 {/if}
+</div>
 
 <style>
+  /* The section's children lay out in the settings column itself. */
+  .calendar-section {
+    display: contents;
+  }
   .calendars {
     list-style: none;
     margin: 0;

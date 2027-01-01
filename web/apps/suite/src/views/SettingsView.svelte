@@ -52,6 +52,7 @@
   import { toast } from '../lib/toast/toast.svelte';
   import type { Identity } from '../lib/mail/types';
   import { OAUTH_PENDING_KEY } from '../lib/api/identity-submission';
+  import ExternalAccountRoute from '../lib/external-accounts/ExternalAccountRoute.svelte';
 
   // Hydrate the sounds toggle from localStorage on mount.
   sounds.hydrate();
@@ -356,7 +357,10 @@
   </nav>
 
   <section class="content" aria-label={SECTIONS.find((s) => s.id === activeSection)?.label}>
-    {#if activeSection === 'account' && editIdentityId}
+    {#if router.parts[1] === 'external-accounts'}
+      <ExternalAccountRoute />
+
+    {:else if activeSection === 'account' && editIdentityId}
       <!-- REQ-SET-IDENT-10: the per-identity editor is a dedicated
            sub-page at /#/settings/identities/:id, rendered inside the
            settings content column. -->

@@ -55,12 +55,15 @@
   let { identity, onchange, focusPassword = false, onfocused }: Props = $props();
 
   let passwordInput = $state<HTMLInputElement | null>(null);
+  let reconnect = $state<HTMLElement | null>(null);
   $effect(() => {
-    if (!focusPassword || !passwordInput) return;
+    // An OAuth sign-in has the reconnect button in place of the field.
+    const target = passwordInput ?? reconnect?.querySelector('button');
+    if (!focusPassword || !target) return;
     // 'nearest' scrolls the settings column alone; centring would also shift
     // the clipped shell around it and hide the top bar.
-    passwordInput.scrollIntoView({ block: 'nearest' });
-    passwordInput.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'nearest' });
+    target.focus({ preventScroll: true });
     onfocused?.();
   });
 
@@ -673,6 +676,22 @@
 
           {#if saveError}
             <p class="form-error" role="alert">{saveError}</p>
+          {/if}
+
+          {#if oauthConfiguredProvider && (handle.data?.state !== 'ok' || focusPassword)}
+            <div bind:this={reconnect}>
+              <Button
+                variant="primary"
+                testid="submission-reconnect"
+                onclick={() => void startOAuthFlow(oauthConfiguredProvider!)}
+                disabled={oauthStarting !== null || saving || removing}
+              >
+                {t('settings.submission.reconnect')}
+              </Button>
+              {#if oauthError}
+                <p class="form-error" role="alert">{oauthError}</p>
+              {/if}
+            </div>
           {/if}
 
           <div class="form-actions">
