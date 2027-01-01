@@ -430,7 +430,7 @@ func requireSelfOnly(w http.ResponseWriter, r *http.Request, caller store.Princi
 		"path", r.URL.Path,
 		"reason", "self-only surface; admin impersonation disallowed")
 	writeProblem(w, r, http.StatusForbidden, "forbidden",
-		"submission credentials may only be accessed by the owning principal", "")
+		"submission credentials may only be accessed by the owning account", "")
 	return false
 }
 
@@ -452,7 +452,7 @@ func (s *Server) requireNotSubPrincipal(w http.ResponseWriter, r *http.Request, 
 	}
 	if target.Kind == store.PrincipalKindSubAccount {
 		writeProblem(w, r, http.StatusBadRequest, "validation_failed",
-			"sub-principal cannot hold credentials", "")
+			"sub-account cannot hold credentials", "")
 		return false
 	}
 	return true

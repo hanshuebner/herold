@@ -47,7 +47,7 @@ func (d *Directory) EnrollTOTP(ctx context.Context, pid PrincipalID) (secret, pr
 		if errors.Is(err, store.ErrNotFound) {
 			return "", "", fmt.Errorf("%w: account %d", ErrNotFound, pid)
 		}
-		return "", "", fmt.Errorf("directory: load principal: %w", err)
+		return "", "", fmt.Errorf("directory: load account: %w", err)
 	}
 	if p.Flags.Has(store.PrincipalFlagTOTPEnabled) {
 		return "", "", ErrTOTPAlreadyEnabled
@@ -81,7 +81,7 @@ func (d *Directory) ConfirmTOTP(ctx context.Context, pid PrincipalID, code strin
 		if errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("%w: account %d", ErrNotFound, pid)
 		}
-		return fmt.Errorf("directory: load principal: %w", err)
+		return fmt.Errorf("directory: load account: %w", err)
 	}
 	if len(p.TOTPSecret) == 0 {
 		return ErrTOTPNotEnrolled
@@ -113,7 +113,7 @@ func (d *Directory) VerifyTOTP(ctx context.Context, pid PrincipalID, code string
 		if errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("%w: account %d", ErrNotFound, pid)
 		}
-		return fmt.Errorf("directory: load principal: %w", err)
+		return fmt.Errorf("directory: load account: %w", err)
 	}
 	if !p.Flags.Has(store.PrincipalFlagTOTPEnabled) || len(p.TOTPSecret) == 0 {
 		return ErrTOTPNotEnrolled
@@ -146,7 +146,7 @@ func (d *Directory) DisableTOTP(ctx context.Context, pid PrincipalID, password s
 		if errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("%w: account %d", ErrNotFound, pid)
 		}
-		return fmt.Errorf("directory: load principal: %w", err)
+		return fmt.Errorf("directory: load account: %w", err)
 	}
 	if !verifyPassword(p.PasswordHash, password) {
 		return ErrUnauthorized

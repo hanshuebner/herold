@@ -394,7 +394,7 @@ func (r *RP) beginLink(ctx context.Context, pid PrincipalID, providerID Provider
 		return "", "", err
 	}
 	if pid == 0 {
-		return "", "", fmt.Errorf("%w: principal required", ErrInvalidState)
+		return "", "", fmt.Errorf("%w: account required", ErrInvalidState)
 	}
 	prov, cfg, secret, err := r.lookupProvider(ctx, providerID)
 	if err != nil {
@@ -604,7 +604,7 @@ func (r *RP) CompleteSignIn(ctx context.Context, state, code string) (PrincipalI
 	// carries no more enumeration signal than an unlinked subject does.
 	p, perr := r.meta.GetPrincipalByID(ctx, link.PrincipalID)
 	if perr != nil {
-		return 0, fmt.Errorf("directoryoidc: load principal: %w", perr)
+		return 0, fmt.Errorf("directoryoidc: load account: %w", perr)
 	}
 	if !p.IsAuthenticatable() {
 		r.logger.LogAttrs(ctx, slog.LevelWarn, "directoryoidc.sign_in.rejected",
@@ -748,7 +748,7 @@ func (r *RP) autoProvisionAndSignIn(ctx context.Context, pending pendingAuth, su
 		r.auditAutoProvisionRefused(ctx, pending.providerID, "address_collision")
 		return 0, ErrAutoProvisionRefused
 	} else if !errors.Is(cerr, store.ErrNotFound) {
-		return 0, fmt.Errorf("directoryoidc: lookup principal for autoprovision: %w", cerr)
+		return 0, fmt.Errorf("directoryoidc: lookup account for autoprovision: %w", cerr)
 	}
 	if _, aerr := r.meta.ResolveAlias(ctx, localPart, domain); aerr == nil {
 		r.auditAutoProvisionRefused(ctx, pending.providerID, "address_collision")
@@ -774,7 +774,7 @@ func (r *RP) autoProvisionAndSignIn(ctx context.Context, pending pendingAuth, su
 		if errors.Is(cerr, store.ErrConflict) {
 			return 0, ErrAutoProvisionRefused
 		}
-		return 0, fmt.Errorf("directoryoidc: auto-provision principal: %w", cerr)
+		return 0, fmt.Errorf("directoryoidc: auto-provision account: %w", cerr)
 	}
 
 	if lerr := r.meta.LinkOIDC(ctx, store.OIDCLink{
@@ -794,7 +794,7 @@ func (r *RP) autoProvisionAndSignIn(ctx context.Context, pending pendingAuth, su
 			slog.Uint64("principal_id", uint64(pid)),
 			slog.String("err", lerr.Error()),
 		)
-		return 0, fmt.Errorf("directoryoidc: link auto-provisioned principal: %w", lerr)
+		return 0, fmt.Errorf("directoryoidc: link auto-provisioned account: %w", lerr)
 	}
 
 	r.logger.LogAttrs(ctx, slog.LevelInfo, "directoryoidc.autoprovision",
@@ -942,7 +942,7 @@ func (r *RP) VerifyAccessToken(ctx context.Context, providerID, token string) (P
 	// more enumeration signal than an unlinked subject does.
 	p, perr := r.meta.GetPrincipalByID(ctx, link.PrincipalID)
 	if perr != nil {
-		return 0, fmt.Errorf("directoryoidc: load principal: %w", perr)
+		return 0, fmt.Errorf("directoryoidc: load account: %w", perr)
 	}
 	if !p.IsAuthenticatable() {
 		return 0, fmt.Errorf("%w: no link for sub", ErrNotFound)

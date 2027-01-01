@@ -232,7 +232,7 @@ func (d *Directory) createPrincipal(ctx context.Context, canon, passwordHash, di
 		if errors.Is(err, store.ErrConflict) {
 			return 0, fmt.Errorf("%w: %s", ErrConflict, canon)
 		}
-		return 0, fmt.Errorf("directory: insert principal: %w", err)
+		return 0, fmt.Errorf("directory: insert account: %w", err)
 	}
 	d.audit(ctx, p.ID, auditAction, slog.String("email", canon))
 	// Provision the standard mailbox set so JMAP / IMAP clients find an
@@ -326,7 +326,7 @@ func (d *Directory) GetPrincipalByEmail(ctx context.Context, email string) (Prin
 		return principalFromStore(p), nil
 	}
 	if !errors.Is(err, store.ErrNotFound) {
-		return Principal{}, fmt.Errorf("directory: lookup principal: %w", err)
+		return Principal{}, fmt.Errorf("directory: lookup account: %w", err)
 	}
 	// Fall back to alias resolution.
 	local, domain, ok := splitAddress(canon)
@@ -342,7 +342,7 @@ func (d *Directory) GetPrincipalByEmail(ctx context.Context, email string) (Prin
 	}
 	p, err = d.meta.GetPrincipalByID(ctx, pid)
 	if err != nil {
-		return Principal{}, fmt.Errorf("directory: load principal after alias: %w", err)
+		return Principal{}, fmt.Errorf("directory: load account after alias: %w", err)
 	}
 	return principalFromStore(p), nil
 }
@@ -358,7 +358,7 @@ func (d *Directory) GetPrincipalByID(ctx context.Context, pid PrincipalID) (Prin
 		if errors.Is(err, store.ErrNotFound) {
 			return Principal{}, fmt.Errorf("%w: account %d", ErrNotFound, pid)
 		}
-		return Principal{}, fmt.Errorf("directory: load principal: %w", err)
+		return Principal{}, fmt.Errorf("directory: load account: %w", err)
 	}
 	return principalFromStore(p), nil
 }
@@ -376,7 +376,7 @@ func (d *Directory) ListPrincipals(ctx context.Context, limit int, after Princip
 	}
 	rows, err := d.meta.ListPrincipals(ctx, after, limit)
 	if err != nil {
-		return nil, fmt.Errorf("directory: list principals: %w", err)
+		return nil, fmt.Errorf("directory: list accounts: %w", err)
 	}
 	out := make([]Principal, 0, len(rows))
 	for _, p := range rows {
@@ -399,7 +399,7 @@ func (d *Directory) UpdatePassword(ctx context.Context, pid PrincipalID, oldPass
 		if errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("%w: account %d", ErrNotFound, pid)
 		}
-		return fmt.Errorf("directory: load principal: %w", err)
+		return fmt.Errorf("directory: load account: %w", err)
 	}
 	if !verifyPassword(p.PasswordHash, oldPassword) {
 		return ErrUnauthorized
@@ -410,7 +410,7 @@ func (d *Directory) UpdatePassword(ctx context.Context, pid PrincipalID, oldPass
 	}
 	p.PasswordHash = hash
 	if err := d.meta.UpdatePrincipal(ctx, p); err != nil {
-		return fmt.Errorf("directory: update principal: %w", err)
+		return fmt.Errorf("directory: update account: %w", err)
 	}
 	d.audit(ctx, pid, "principal.password.change")
 	return nil
@@ -431,7 +431,7 @@ func (d *Directory) DeletePrincipal(ctx context.Context, pid PrincipalID) error 
 		if errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("%w: account %d", ErrNotFound, pid)
 		}
-		return fmt.Errorf("directory: delete principal: %w", err)
+		return fmt.Errorf("directory: delete account: %w", err)
 	}
 	d.audit(ctx, pid, "principal.delete")
 	return nil
@@ -490,7 +490,7 @@ func (d *Directory) Authenticate(ctx context.Context, email, password string) (P
 			observe.AuthAttemptsTotal.WithLabelValues("password", "fail").Inc()
 			return 0, ErrUnauthorized
 		}
-		return 0, fmt.Errorf("directory: load principal: %w", err)
+		return 0, fmt.Errorf("directory: load account: %w", err)
 	}
 	if p.Flags&store.PrincipalFlagDisabled != 0 {
 		d.rl.record(key)

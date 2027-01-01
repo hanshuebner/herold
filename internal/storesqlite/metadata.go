@@ -121,7 +121,7 @@ func (m *metadata) InsertPrincipal(ctx context.Context, p store.Principal) (stor
 			p.TOTPSecret, p.QuotaBytes, int64(p.Flags), usMicros(now), usMicros(now),
 			nullable(telemetry), nullablePrincipalID(p.ParentPrincipalID))
 		if err != nil {
-			return fmt.Errorf("principal %q: %w", strings.ToLower(p.CanonicalEmail), mapErr(err))
+			return fmt.Errorf("account %q: %w", strings.ToLower(p.CanonicalEmail), mapErr(err))
 		}
 		n, err := res.LastInsertId()
 		if err != nil {
@@ -307,7 +307,7 @@ func (m *metadata) InsertSubPrincipal(ctx context.Context, parentID store.Princi
 			int64(store.PrincipalKindSubAccount), strings.ToLower(p.CanonicalEmail), p.DisplayName,
 			int64(p.Flags), usMicros(now), usMicros(now), int64(parentID))
 		if err != nil {
-			return fmt.Errorf("sub-principal %q: %w", strings.ToLower(p.CanonicalEmail), mapErr(err))
+			return fmt.Errorf("sub-account %q: %w", strings.ToLower(p.CanonicalEmail), mapErr(err))
 		}
 		n, err := res.LastInsertId()
 		if err != nil {
@@ -687,7 +687,7 @@ func (m *metadata) LinkOIDC(ctx context.Context, link store.OIDCLink) error {
 			int64(link.PrincipalID), link.ProviderName, link.Subject,
 			link.EmailAtProvider, usMicros(now))
 		if err != nil {
-			return fmt.Errorf("OIDC link principal %d provider %q subject %q: %w", link.PrincipalID, link.ProviderName, link.Subject, mapErr(err))
+			return fmt.Errorf("OIDC link account %d provider %q subject %q: %w", link.PrincipalID, link.ProviderName, link.Subject, mapErr(err))
 		}
 		return nil
 	})
@@ -3610,7 +3610,7 @@ func cleanupOwnedMailData(ctx context.Context, tx *sql.Tx, pid int64, now time.T
 // without an owner is not obviously valid, so DeletePrincipal refuses
 // deterministically rather than either cascading the list away or
 // surfacing the backend's raw constraint-violation error.
-func checkNoOwnedMailingLists(ctx context.Context, tx *sql.Tx, pid int64) error {
+func checkNoOwnedMailingLists(ctx context.Context, tx *sql.Tx, pid int64, address string) error {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT posting_address FROM mailing_list WHERE owner_id = ? ORDER BY posting_address`, pid)
 	if err != nil {
@@ -3631,8 +3631,8 @@ func checkNoOwnedMailingLists(ctx context.Context, tx *sql.Tx, pid int64) error 
 	if len(addrs) == 0 {
 		return nil
 	}
-	return fmt.Errorf("principal %d owns mailing list(s) %s; reassign or delete them first: %w",
-		pid, strings.Join(addrs, ", "), store.ErrConflict)
+	return fmt.Errorf("account %s owns mailing list(s) %s; reassign or delete them first: %w",
+		address, strings.Join(addrs, ", "), store.ErrConflict)
 }
 
 func (m *metadata) DeletePrincipal(ctx context.Context, pid store.PrincipalID) error {
@@ -3641,9 +3641,9 @@ func (m *metadata) DeletePrincipal(ctx context.Context, pid store.PrincipalID) e
 	return m.runTx(ctx, func(tx *sql.Tx) error {
 		// Confirm existence up-front so the caller can distinguish
 		// "already gone" from "nothing to do".
-		var exists int64
+		var address string
 		err := tx.QueryRowContext(ctx,
-			`SELECT 1 FROM principals WHERE id = ?`, int64(pid)).Scan(&exists)
+			`SELECT canonical_email FROM principals WHERE id = ?`, int64(pid)).Scan(&address)
 		if err != nil {
 			return mapErr(err)
 		}
@@ -3673,7 +3673,7 @@ func (m *metadata) DeletePrincipal(ctx context.Context, pid store.PrincipalID) e
 		// pre-check for lists this principal still owns and refuse with
 		// a named ErrConflict before the DELETE below would otherwise
 		// hit the raw, backend-specific constraint violation.
-		if err := checkNoOwnedMailingLists(ctx, tx, int64(pid)); err != nil {
+		if err := checkNoOwnedMailingLists(ctx, tx, int64(pid), address); err != nil {
 			return err
 		}
 		for _, sid := range subIDs {

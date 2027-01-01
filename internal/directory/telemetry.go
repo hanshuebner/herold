@@ -42,7 +42,7 @@ func (d *Directory) SetTelemetry(ctx context.Context, pid PrincipalID, enabled *
 		if errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("%w: account %d", ErrNotFound, pid)
 		}
-		return fmt.Errorf("directory: load principal: %w", err)
+		return fmt.Errorf("directory: load account: %w", err)
 	}
 
 	// Record before-value for the audit log.
@@ -59,7 +59,7 @@ func (d *Directory) SetTelemetry(ctx context.Context, pid PrincipalID, enabled *
 
 	p.ClientlogTelemetryEnabled = enabled
 	if err := d.meta.UpdatePrincipal(ctx, p); err != nil {
-		return fmt.Errorf("directory: update principal telemetry: %w", err)
+		return fmt.Errorf("directory: update account telemetry: %w", err)
 	}
 
 	var afterStr string

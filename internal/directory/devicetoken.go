@@ -229,7 +229,7 @@ func (d *Directory) authenticateWithOptionalTOTP(ctx context.Context, email, pas
 	}
 	p, err := d.meta.GetPrincipalByID(ctx, pid)
 	if err != nil {
-		return 0, fmt.Errorf("directory: load principal: %w", err)
+		return 0, fmt.Errorf("directory: load account: %w", err)
 	}
 	if p.Flags.Has(store.PrincipalFlagDisabled) {
 		return 0, ErrUnauthorized

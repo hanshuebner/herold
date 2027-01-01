@@ -223,7 +223,7 @@ func (d *Directory) IssueAuthorizationCodeWithVerifiedPassword(ctx context.Conte
 		if errors.Is(err, store.ErrNotFound) {
 			return "", ErrUnauthorized
 		}
-		return "", fmt.Errorf("directory: load principal: %w", err)
+		return "", fmt.Errorf("directory: load account: %w", err)
 	}
 	if !p.IsAuthenticatable() {
 		return "", ErrUnauthorized
@@ -271,7 +271,7 @@ func (d *Directory) IssueAuthorizationCodeForFederatedPrincipal(ctx context.Cont
 	}
 	p, err := d.meta.GetPrincipalByID(ctx, pid)
 	if err != nil {
-		return "", fmt.Errorf("directory: load principal: %w", err)
+		return "", fmt.Errorf("directory: load account: %w", err)
 	}
 	// REQ-SUBACCT-02: a sub-principal is never authenticatable, on any
 	// credential kind -- including the federated-OIDC leg of the OAuth2
