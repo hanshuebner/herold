@@ -3791,6 +3791,11 @@ func (m *metadata) DeletePrincipal(ctx context.Context, pid store.PrincipalID) e
 				return err
 			}
 		}
+		// A sub-principal's refused external accounts are reported on its
+		// parent, which stays.
+		if err := forgetSubPrincipalRefusalsTx(ctx, tx, pid, now); err != nil {
+			return err
+		}
 		if err := cleanupOwnedMailData(ctx, tx, int64(pid), now); err != nil {
 			return err
 		}

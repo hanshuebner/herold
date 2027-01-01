@@ -50,6 +50,8 @@ import (
 
 // oauthStateEntry is one pending OAuth flow, keyed by the state token value.
 type oauthStateEntry struct {
+	// OwnerID is the principal that owned the identity at the start.
+	OwnerID store.PrincipalID
 	// IdentityID is the JMAP Identity id the flow is for.
 	IdentityID string
 	// Provider is the normalised (lowercase) provider name.
@@ -141,7 +143,8 @@ func generatePKCE() (verifier, challenge string, err error) {
 // Optional query parameter: return_url (the suite settings URL to redirect to
 // after the callback completes).
 //
-// Gated by requireSelfOnly: the caller must own the identity.
+// Gated by requireOwnerOrParent: the caller must own the identity or be the
+// parent of the owning sub-account.
 func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 	identityID := r.PathValue("id")
 	if identityID == "" {
@@ -159,7 +162,7 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if !requireSelfOnly(w, r, caller, ownerID) {
+	if !s.requireOwnerOrParent(w, r, caller, ownerID) {
 		return
 	}
 	if !s.requireSelfServiceElevation(w, r, caller) {
@@ -203,6 +206,7 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 	displayMode := r.URL.Query().Get("display")
 	stateTok, err := storeOAuthState(oauthStateEntry{
 		IdentityID:   identityID,
+		OwnerID:      ownerID,
 		Provider:     providerName,
 		CodeVerifier: verifier,
 		ExpiresAt:    s.clk.Now().Add(5 * time.Minute),
@@ -363,8 +367,8 @@ func exchangeCode(ctx context.Context, httpClient *http.Client, tokenURL, client
 // Authorization comes from the opaque state token alone (CSPRNG, 128 bits,
 // single-use, 5-min TTL, bound to a specific IdentityID) — the same trust
 // model used by GET /api/v1/oidc/callback. The start endpoint
-// (handleOAuthStart) retains its auth+requireSelfOnly gate, so only the
-// owning principal can ever generate a state token for a given identity.
+// (handleOAuthStart) retains its auth+requireOwnerOrParent gate, so only the
+// owning principal or its parent can ever generate a state token for a given identity.
 func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	stateTok := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
@@ -408,7 +412,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Recover the identity from the state token. Ownership is established by
-	// the fact that only handleOAuthStart (which is auth1+requireSelfOnly
+	// the fact that only handleOAuthStart (which is auth+requireOwnerOrParent
 	// gated) can create a valid state token for this IdentityID.
 	identityID := entry.IdentityID
 	identity, err := resolveIdentity(r.Context(), s.store.Meta(), identityID)
@@ -425,6 +429,15 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ownerID := identity.PrincipalID
+	// The consent applies to the owner the flow was started for.
+	moved := func() {
+		failResp(http.StatusConflict, "identity_moved",
+			"the identity changed its account while the sign-in was in progress; start again")
+	}
+	if ownerID != entry.OwnerID {
+		moved()
+		return
+	}
 
 	prov, ok := s.opts.OAuthProviders[entry.Provider]
 	if !ok {
@@ -533,6 +546,11 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The exchange and the probe take time: check the owner again at the write.
+	if cur, err := resolveIdentityOwner(r.Context(), s.store.Meta(), identityID); err != nil || cur != entry.OwnerID {
+		moved()
+		return
+	}
 	if err := s.store.Meta().UpsertIdentitySubmission(r.Context(), sub); err != nil {
 		if isPopup {
 			writePopupCompletion(w, false, "failed to persist credentials")

@@ -108,7 +108,7 @@ func (s *Server) handleIMAPImportOAuthStart(w http.ResponseWriter, r *http.Reque
 		s.writeStoreError(w, r, err)
 		return
 	}
-	if !requireSelfOnly(w, r, caller, account.PrincipalID) {
+	if !s.requireOwnerOrParent(w, r, caller, account.PrincipalID) {
 		return
 	}
 	var req imapOAuthStartRequest

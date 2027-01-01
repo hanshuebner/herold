@@ -439,6 +439,24 @@ func requireSelfOnly(w http.ResponseWriter, r *http.Request, caller store.Princi
 	return false
 }
 
+// requireOwnerOrParent returns 403 unless the caller is the target principal or
+// the parent of the target sub-principal (REQ-SUBACCT-04). It gates the
+// external-account credentials of REQ-AUTH-EXT-ACCOUNT-01; every other caller,
+// admins included, is refused as by requireSelfOnly.
+func (s *Server) requireOwnerOrParent(w http.ResponseWriter, r *http.Request, caller store.Principal, target store.PrincipalID) bool {
+	if caller.ID != target {
+		p, err := s.store.Meta().GetPrincipalByID(r.Context(), target)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.writeStoreError(w, r, err)
+			return false
+		}
+		if err == nil && p.IsSubAccount() && p.ParentPrincipalID == caller.ID {
+			return true
+		}
+	}
+	return requireSelfOnly(w, r, caller, target)
+}
+
 // requireNotSubPrincipal loads the principal identified by pid and refuses
 // with 400 when it is a sub-principal (REQ-SUBACCT-02: "no credential may
 // be set on it"). Apply at every endpoint that would set or link a

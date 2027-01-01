@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/hanshuebner/herold/internal/protojmap"
 	"github.com/hanshuebner/herold/internal/store"
 )
 
@@ -31,6 +32,10 @@ type externalAccountPayload struct {
 	Account string `json:"account"`
 	// URL is the Suite route that repairs the account.
 	URL string `json:"url"`
+	// SubAccountID and SubAccount are the JMAP accountId and canonical address
+	// of the sub-account that owns the account, absent for the recipient's own.
+	SubAccountID string `json:"subAccountId,omitempty"`
+	SubAccount   string `json:"subAccount,omitempty"`
 }
 
 // refusedAccount is one account of a principal whose sign-in is refused.
@@ -38,6 +43,9 @@ type refusedAccount struct {
 	ref     store.ExternalAccountRef
 	account string
 	since   time.Time
+	// subID and subName are set for an account of a sub-account.
+	subID   string
+	subName string
 }
 
 // buildExternalAccountPayload builds the notice for the change-feed row that
@@ -66,6 +74,8 @@ func buildExternalAccountPayload(ctx context.Context, st store.Store, ev store.S
 			Account:         a.account,
 			URL: "/#/settings/external-accounts/" +
 				url.PathEscape(string(a.ref.Kind)) + "/" + url.PathEscape(a.ref.ID),
+			SubAccountID: a.subID,
+			SubAccount:   a.subName,
 		})
 		if err != nil {
 			return buildPayloadResult{}, fmt.Errorf("webpush: marshal external account payload: %w", err)
@@ -76,10 +86,35 @@ func buildExternalAccountPayload(ctx context.Context, st store.Store, ev store.S
 	return buildPayloadResult{}, errUnsupportedKind
 }
 
-// refusedAccounts lists pid's calendar grants, external SMTP submissions and
-// IMAP imports that carry a refused sign-in. The account names follow GET
+// refusedAccounts lists the refused accounts of pid and of its sub-accounts,
+// whose change rows are recorded on pid. The account names follow GET
 // /api/v1/me/external-accounts.
 func refusedAccounts(ctx context.Context, st store.Store, pid store.PrincipalID) ([]refusedAccount, error) {
+	out, err := ownRefusedAccounts(ctx, st, pid)
+	if err != nil {
+		return nil, err
+	}
+	subs, err := st.Meta().ListSubPrincipals(ctx, pid)
+	if err != nil {
+		return nil, fmt.Errorf("webpush: list sub-accounts: %w", err)
+	}
+	for _, sp := range subs {
+		own, err := ownRefusedAccounts(ctx, st, sp.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range own {
+			a.subID = string(protojmap.AccountIDForPrincipal(sp.ID))
+			a.subName = sp.CanonicalEmail
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+// ownRefusedAccounts lists pid's calendar grants, external SMTP submissions and
+// IMAP imports that carry a refused sign-in.
+func ownRefusedAccounts(ctx context.Context, st store.Store, pid store.PrincipalID) ([]refusedAccount, error) {
 	meta := st.Meta()
 	var out []refusedAccount
 

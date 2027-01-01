@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hanshuebner/herold/internal/calendargrant"
+	"github.com/hanshuebner/herold/internal/protojmap"
 	"github.com/hanshuebner/herold/internal/store"
 )
 
@@ -24,6 +25,16 @@ type externalAccountDTO struct {
 	Provider string                    `json:"provider,omitempty"`
 	State    string                    `json:"state"` // "ok" | "refused"
 	Since    *time.Time                `json:"since,omitempty"`
+	// SubAccount names the caller's sub-account that owns the entry, and is
+	// absent for the caller's own.
+	SubAccount *externalSubAccountDTO `json:"sub_account,omitempty"`
+}
+
+// externalSubAccountDTO identifies a sub-account by its JMAP accountId and
+// canonical address.
+type externalSubAccountDTO struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 const (
@@ -40,8 +51,8 @@ func (a *externalAccountDTO) refused(since time.Time) {
 }
 
 // handleListExternalAccounts handles GET /api/v1/me/external-accounts: the
-// caller's own calendar grants, external SMTP submissions and IMAP imports,
-// each with whether its sign-in is refused.
+// calendar grants, external SMTP submissions and IMAP imports of the caller and
+// of the caller's sub-accounts, each with whether its sign-in is refused.
 func (s *Server) handleListExternalAccounts(w http.ResponseWriter, r *http.Request) {
 	caller, ok := principalFrom(r.Context())
 	if !ok {
@@ -52,6 +63,26 @@ func (s *Server) handleListExternalAccounts(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		s.writeStoreError(w, r, err)
 		return
+	}
+	subs, err := s.store.Meta().ListSubPrincipals(r.Context(), caller.ID)
+	if err != nil {
+		s.writeStoreError(w, r, fmt.Errorf("list sub-accounts: %w", err))
+		return
+	}
+	for _, sp := range subs {
+		own, err := s.externalAccounts(r.Context(), sp.ID)
+		if err != nil {
+			s.writeStoreError(w, r, err)
+			return
+		}
+		ref := &externalSubAccountDTO{
+			ID:   string(protojmap.AccountIDForPrincipal(sp.ID)),
+			Name: sp.CanonicalEmail,
+		}
+		for i := range own {
+			own[i].SubAccount = ref
+		}
+		items = append(items, own...)
 	}
 	writeJSON(w, http.StatusOK, pageDTO[externalAccountDTO]{Items: items})
 }

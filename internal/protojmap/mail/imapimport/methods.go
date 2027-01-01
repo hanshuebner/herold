@@ -150,17 +150,11 @@ func toStoreFolderMap(accountID string, in []folderMapEntryIn) ([]store.IMAPImpo
 	return entries, nil
 }
 
-// validateAccountID checks the inbound accountId against the
-// authenticated principal.
-func validateAccountID(p store.Principal, requested jmapID) *protojmap.MethodError {
-	if requested == "" {
-		return protojmap.NewMethodError("invalidArguments", "accountId is required")
-	}
-	if requested != string(protojmap.AccountIDForPrincipal(p.ID)) {
-		return protojmap.NewMethodError("accountNotFound",
-			"requested account is not accessible to the caller")
-	}
-	return nil
+// resolveAccountID returns the principal the inbound accountId names: the
+// caller or one of the caller's sub-accounts. A mailbox-ACL grant opens nothing
+// here (protojmap.ResolveOwnAccount).
+func (h *handlerSet) resolveAccountID(ctx context.Context, p store.Principal, requested jmapID) (store.PrincipalID, *protojmap.MethodError) {
+	return protojmap.ResolveOwnAccount(ctx, h.store.Meta(), p.ID, protojmap.Id(requested))
 }
 
 // -- IMAPImport/get --------------------------------------------------
@@ -180,22 +174,23 @@ func (g getHandler) Execute(ctx context.Context, args json.RawMessage) (any, *pr
 	if !ok {
 		return nil, protojmap.NewMethodError("forbidden", "no authenticated principal")
 	}
-	if e := validateAccountID(p, req.AccountID); e != nil {
+	pid, e := g.h.resolveAccountID(ctx, p, req.AccountID)
+	if e != nil {
 		return nil, e
 	}
-	state, err := g.h.currentState(ctx, p.ID)
+	state, err := g.h.currentState(ctx, pid)
 	if err != nil {
 		return nil, protojmap.NewMethodError("serverFail", err.Error())
 	}
 	resp := getResponse{
-		AccountID: string(protojmap.AccountIDForPrincipal(p.ID)),
+		AccountID: string(protojmap.AccountIDForPrincipal(pid)),
 		State:     state,
 		List:      []jmapIMAPImportAccount{},
 		NotFound:  []jmapID{},
 	}
 	if req.IDs == nil {
 		// Return all accounts for this principal.
-		rows, lerr := g.h.store.Meta().ListIMAPImportAccountsByPrincipal(ctx, p.ID)
+		rows, lerr := g.h.store.Meta().ListIMAPImportAccountsByPrincipal(ctx, pid)
 		if lerr != nil {
 			return nil, protojmap.NewMethodError("serverFail", lerr.Error())
 		}
@@ -209,7 +204,7 @@ func (g getHandler) Execute(ctx context.Context, args json.RawMessage) (any, *pr
 		return resp, nil
 	}
 	// Fetch by IDs: load all and index for O(1) lookup.
-	all, lerr := g.h.store.Meta().ListIMAPImportAccountsByPrincipal(ctx, p.ID)
+	all, lerr := g.h.store.Meta().ListIMAPImportAccountsByPrincipal(ctx, pid)
 	if lerr != nil {
 		return nil, protojmap.NewMethodError("serverFail", lerr.Error())
 	}
@@ -254,17 +249,18 @@ func (c changesHandler) Execute(ctx context.Context, args json.RawMessage) (any,
 	if !ok {
 		return nil, protojmap.NewMethodError("forbidden", "no authenticated principal")
 	}
-	if e := validateAccountID(p, req.AccountID); e != nil {
+	pid, e := c.h.resolveAccountID(ctx, p, req.AccountID)
+	if e != nil {
 		return nil, e
 	}
 	if req.SinceState == "" {
 		return nil, protojmap.NewMethodError("invalidArguments", "sinceState is required")
 	}
-	now, err := c.h.currentState(ctx, p.ID)
+	now, err := c.h.currentState(ctx, pid)
 	if err != nil {
 		return nil, protojmap.NewMethodError("serverFail", err.Error())
 	}
-	accountID := string(protojmap.AccountIDForPrincipal(p.ID))
+	accountID := string(protojmap.AccountIDForPrincipal(pid))
 	resp := changesResponse{
 		AccountID: accountID,
 		OldState:  req.SinceState,
@@ -277,7 +273,7 @@ func (c changesHandler) Execute(ctx context.Context, args json.RawMessage) (any,
 		// No drift: nothing changed.
 		return resp, nil
 	}
-	rows, lerr := c.h.store.Meta().ListIMAPImportAccountsByPrincipal(ctx, p.ID)
+	rows, lerr := c.h.store.Meta().ListIMAPImportAccountsByPrincipal(ctx, pid)
 	if lerr != nil {
 		return nil, protojmap.NewMethodError("serverFail", lerr.Error())
 	}
@@ -302,10 +298,11 @@ func (s setHandler) Execute(ctx context.Context, args json.RawMessage) (any, *pr
 	if !ok {
 		return nil, protojmap.NewMethodError("forbidden", "no authenticated principal")
 	}
-	if e := validateAccountID(p, req.AccountID); e != nil {
+	pid, e := s.h.resolveAccountID(ctx, p, req.AccountID)
+	if e != nil {
 		return nil, e
 	}
-	oldState, err := s.h.currentState(ctx, p.ID)
+	oldState, err := s.h.currentState(ctx, pid)
 	if err != nil {
 		return nil, protojmap.NewMethodError("serverFail", err.Error())
 	}
@@ -314,7 +311,7 @@ func (s setHandler) Execute(ctx context.Context, args json.RawMessage) (any, *pr
 			"server state does not match ifInState")
 	}
 	resp := setResponse{
-		AccountID: string(protojmap.AccountIDForPrincipal(p.ID)),
+		AccountID: string(protojmap.AccountIDForPrincipal(pid)),
 		OldState:  oldState,
 	}
 
@@ -403,10 +400,10 @@ func (s setHandler) Execute(ctx context.Context, args json.RawMessage) (any, *pr
 		// the store enforces 0-or-1 account per identity at insert time.
 		if in.IdentityID != "" {
 			ident, ierr := s.h.store.Meta().GetJMAPIdentity(ctx, in.IdentityID)
-			if ierr != nil || ident.PrincipalID != p.ID {
+			if ierr != nil || ident.PrincipalID != pid {
 				setNotCreated(&resp, clientID, "invalidProperties",
 					[]string{"identityId"},
-					"identityId does not reference an Identity owned by the caller")
+					"identityId does not reference an Identity owned by the account")
 				continue
 			}
 		}
@@ -473,7 +470,7 @@ func (s setHandler) Execute(ctx context.Context, args json.RawMessage) (any, *pr
 
 		create := store.IMAPImportAccountCreate{
 			IdentityID:        in.IdentityID,
-			PrincipalID:       p.ID,
+			PrincipalID:       pid,
 			AccountName:       in.AccountName,
 			Host:              in.Host,
 			Port:              in.Port,
@@ -543,7 +540,7 @@ func (s setHandler) Execute(ctx context.Context, args json.RawMessage) (any, *pr
 	}
 
 	// Load current accounts for update validation.
-	existing, lerr := s.h.store.Meta().ListIMAPImportAccountsByPrincipal(ctx, p.ID)
+	existing, lerr := s.h.store.Meta().ListIMAPImportAccountsByPrincipal(ctx, pid)
 	if lerr != nil {
 		return nil, protojmap.NewMethodError("serverFail", lerr.Error())
 	}
@@ -580,7 +577,7 @@ func (s setHandler) Execute(ctx context.Context, args json.RawMessage) (any, *pr
 		// Apply patch onto a copy of the existing record.
 		upd := store.IMAPImportAccountUpdate{
 			ID:                prior.ID,
-			PrincipalID:       p.ID,
+			PrincipalID:       pid,
 			IdentityID:        prior.IdentityID, // owning Identity is immutable here
 			AccountName:       prior.AccountName,
 			Host:              prior.Host,
@@ -736,7 +733,7 @@ func (s setHandler) Execute(ctx context.Context, args json.RawMessage) (any, *pr
 
 	deleteImportedMail := req.DeleteImportedMail != nil && *req.DeleteImportedMail
 	for _, id := range req.Destroy {
-		_, derr := store.RemoveIMAPImportAccount(ctx, s.h.store, p.ID, id, deleteImportedMail)
+		_, derr := store.RemoveIMAPImportAccount(ctx, s.h.store, pid, id, deleteImportedMail)
 		if derr != nil {
 			if errors.Is(derr, store.ErrNotFound) {
 				if resp.NotDestroyed == nil {
@@ -757,12 +754,12 @@ func (s setHandler) Execute(ctx context.Context, args json.RawMessage) (any, *pr
 	// leaves the state unchanged.
 	mutated := len(resp.Created) > 0 || len(resp.Updated) > 0 || len(resp.Destroyed) > 0
 	if mutated {
-		if _, ierr := s.h.store.Meta().IncrementJMAPState(ctx, p.ID,
+		if _, ierr := s.h.store.Meta().IncrementJMAPState(ctx, pid,
 			store.JMAPStateKindIMAPImport); ierr != nil {
 			return nil, protojmap.NewMethodError("serverFail", ierr.Error())
 		}
 	}
-	newState, err := s.h.currentState(ctx, p.ID)
+	newState, err := s.h.currentState(ctx, pid)
 	if err != nil {
 		return nil, protojmap.NewMethodError("serverFail", err.Error())
 	}

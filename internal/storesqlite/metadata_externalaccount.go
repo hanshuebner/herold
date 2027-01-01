@@ -69,10 +69,31 @@ func setExternalRefusedTx(ctx context.Context, tx *sql.Tx, ref store.ExternalAcc
 	return true, bumpExternalAccountStateTx(ctx, tx, store.PrincipalID(pid), entityID, op, now)
 }
 
+// externalStatePrincipalTx returns the principal that signs in for the
+// external accounts of pid: the parent of a sub-principal, which cannot sign in
+// itself (REQ-SUBACCT-02), and pid otherwise.
+func externalStatePrincipalTx(ctx context.Context, tx *sql.Tx, pid store.PrincipalID) (store.PrincipalID, error) {
+	var owner int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COALESCE(parent_principal_id, id) FROM principals WHERE id = ?`,
+		int64(pid)).Scan(&owner); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return pid, nil
+		}
+		return 0, mapErr(err)
+	}
+	return store.PrincipalID(owner), nil
+}
+
 // bumpExternalAccountStateTx advances the ExternalAccount JMAP state and
 // appends the change-feed row that arms the push flush, with the EntityID and
-// Op that ExternalAccountRef.ChangeEntityID describes.
+// Op that ExternalAccountRef.ChangeEntityID describes. Both are recorded on
+// externalStatePrincipalTx(pid).
 func bumpExternalAccountStateTx(ctx context.Context, tx *sql.Tx, pid store.PrincipalID, entityID uint64, op store.ChangeOp, now time.Time) error {
+	pid, err := externalStatePrincipalTx(ctx, tx, pid)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO jmap_states (principal_id, external_account_state, updated_at_us)
 		VALUES (?, 1, ?)
@@ -133,8 +154,10 @@ func forgetIdentityImportRefusalsTx(ctx context.Context, tx *sql.Tx, now time.Ti
 	return nil
 }
 
-// announceRefusedMoveTx advances the ExternalAccount state of both principals
-// when a refused account is about to move from its owner to newPID.
+// announceRefusedMoveTx advances the ExternalAccount state when a refused
+// account is about to move from its owner to newPID: once on each principal
+// that externalStatePrincipalTx names, and once when both resolve to the same
+// one, as in a move between a parent and its sub-principal.
 func announceRefusedMoveTx(ctx context.Context, tx *sql.Tx, ref store.ExternalAccountRef, newPID store.PrincipalID, now time.Time) error {
 	read, _, key, err := externalAccountQueries(ref)
 	if err != nil {
@@ -153,5 +176,58 @@ func announceRefusedMoveTx(ctx context.Context, tx *sql.Tx, ref store.ExternalAc
 	if err := bumpExternalAccountStateTx(ctx, tx, store.PrincipalID(pid), 0, store.ChangeOpUpdated, now); err != nil {
 		return err
 	}
+	from, err := externalStatePrincipalTx(ctx, tx, store.PrincipalID(pid))
+	if err != nil {
+		return err
+	}
+	to, err := externalStatePrincipalTx(ctx, tx, newPID)
+	if err != nil {
+		return err
+	}
+	if from == to {
+		return nil
+	}
 	return bumpExternalAccountStateTx(ctx, tx, newPID, 0, store.ChangeOpUpdated, now)
+}
+
+// forgetSubPrincipalRefusalsTx clears the refusals of the external accounts of
+// pid when it is a sub-principal about to be deleted, so that their
+// disappearance advances the parent's state. The accounts of any other
+// principal vanish together with the state that reports them.
+func forgetSubPrincipalRefusalsTx(ctx context.Context, tx *sql.Tx, pid store.PrincipalID, now time.Time) error {
+	owner, err := externalStatePrincipalTx(ctx, tx, pid)
+	if err != nil || owner == pid {
+		return err
+	}
+	if err := forgetIdentityImportRefusalsTx(ctx, tx, now,
+		`SELECT id FROM imapimport_account WHERE principal_id = ?`, int64(pid)); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx,
+		`SELECT s.identity_id FROM identity_submission s
+		   JOIN jmap_identities i ON i.id = s.identity_id
+		  WHERE i.principal_id = ?`, int64(pid))
+	if err != nil {
+		return mapErr(err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return mapErr(err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return mapErr(err)
+	}
+	rows.Close()
+	for _, id := range ids {
+		if err := forgetExternalRefusedTx(ctx, tx,
+			store.ExternalAccountRef{Kind: store.ExternalAccountSMTP, ID: id}, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }

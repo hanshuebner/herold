@@ -85,8 +85,8 @@ func isSyntheticDefault(identityID string) bool {
 
 // handleGetSubmission implements GET /api/v1/identities/{id}/submission.
 // Returns the submission config for the identity without any credential
-// material (REQ-AUTH-EXT-SUBMIT-04). Gated by requireSelfOnly: the caller
-// must own the identity.
+// material (REQ-AUTH-EXT-SUBMIT-04). Gated by requireOwnerOrParent: the caller
+// must own the identity or be the parent of the owning sub-account.
 //
 // Always includes available_oauth_providers (server-level, identity-independent)
 // and domain_authoritative (identity-specific) in the response (re #73, #74).
@@ -141,7 +141,7 @@ func (s *Server) handleGetSubmission(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if !requireSelfOnly(w, r, caller, identity.PrincipalID) {
+	if !s.requireOwnerOrParent(w, r, caller, identity.PrincipalID) {
 		return
 	}
 
@@ -267,7 +267,7 @@ func (s *Server) isDomainAuthoritative(ctx context.Context, domain string) (bool
 //  4. Upsert the row in the store.
 //  5. Emit an audit log entry.
 //
-// Gated by requireSelfOnly (REQ-AUTH-EXT-SUBMIT-04). No TOTP step-up is
+// Gated by requireOwnerOrParent (REQ-AUTH-EXT-SUBMIT-04). No TOTP step-up is
 // required: saving external-SMTP credentials is a routine end-user
 // self-service operation, not a privileged action (issue #119).
 func (s *Server) handlePutSubmission(w http.ResponseWriter, r *http.Request) {
@@ -298,7 +298,7 @@ func (s *Server) handlePutSubmission(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if !requireSelfOnly(w, r, caller, identity.PrincipalID) {
+	if !s.requireOwnerOrParent(w, r, caller, identity.PrincipalID) {
 		return
 	}
 	if !s.requireSelfServiceElevation(w, r, caller) {
@@ -421,7 +421,7 @@ func (s *Server) handlePutSubmission(w http.ResponseWriter, r *http.Request) {
 		fmt.Sprintf("identity:%s", identityID),
 		store.OutcomeSuccess, "",
 		map[string]string{
-			"principal_id": fmt.Sprintf("%d", caller.ID),
+			"principal_id": fmt.Sprintf("%d", identity.PrincipalID),
 			"identity_id":  identityID,
 			"auth_method":  req.SubmitAuthMethod,
 		})
@@ -431,7 +431,7 @@ func (s *Server) handlePutSubmission(w http.ResponseWriter, r *http.Request) {
 
 // handleDeleteSubmission implements DELETE /api/v1/identities/{id}/submission.
 // Removes the submission config; subsequent submissions revert to herold's
-// outbound queue (REQ-AUTH-EXT-SUBMIT-04). Gated by requireSelfOnly.
+// outbound queue (REQ-AUTH-EXT-SUBMIT-04). Gated by requireOwnerOrParent.
 func (s *Server) handleDeleteSubmission(w http.ResponseWriter, r *http.Request) {
 	identityID := r.PathValue("id")
 	if identityID == "" {
@@ -461,7 +461,7 @@ func (s *Server) handleDeleteSubmission(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
-	if !requireSelfOnly(w, r, caller, ownerID) {
+	if !s.requireOwnerOrParent(w, r, caller, ownerID) {
 		return
 	}
 
@@ -478,7 +478,7 @@ func (s *Server) handleDeleteSubmission(w http.ResponseWriter, r *http.Request) 
 		fmt.Sprintf("identity:%s", identityID),
 		store.OutcomeSuccess, "",
 		map[string]string{
-			"principal_id": fmt.Sprintf("%d", caller.ID),
+			"principal_id": fmt.Sprintf("%d", ownerID),
 			"identity_id":  identityID,
 		})
 
@@ -603,7 +603,7 @@ type submissionTestResponse struct {
 // diagnostic. A misconfigured or unreachable endpoint yields ok=false with the
 // diagnostic in detail — never a bare status (re #113).
 //
-// Gated by requireSelfOnly: the caller must own the identity. Returns 404 when
+// Gated by requireOwnerOrParent: the caller must own the identity. Returns 404 when
 // the identity does not exist, 422 when no submission row is configured, and
 // 503 when external submission is not configured on this server.
 func (s *Server) handleTestSubmission(w http.ResponseWriter, r *http.Request) {
@@ -629,7 +629,7 @@ func (s *Server) handleTestSubmission(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if !requireSelfOnly(w, r, caller, identity.PrincipalID) {
+	if !s.requireOwnerOrParent(w, r, caller, identity.PrincipalID) {
 		return
 	}
 
@@ -698,7 +698,7 @@ func (s *Server) handleTestSubmission(w http.ResponseWriter, r *http.Request) {
 		fmt.Sprintf("identity:%s", identityID),
 		outcomeToAuditResult(ok), outcome.Diagnostic,
 		map[string]string{
-			"principal_id": fmt.Sprintf("%d", caller.ID),
+			"principal_id": fmt.Sprintf("%d", identity.PrincipalID),
 			"identity_id":  identityID,
 			"category":     string(outcome.State),
 		})
