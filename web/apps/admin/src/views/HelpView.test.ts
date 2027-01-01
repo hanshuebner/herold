@@ -16,7 +16,7 @@
  * direct dependency and adding it only for tests would be wasteful.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/svelte';
 import type { ManualBundle } from '@herold/manual';
 
@@ -105,6 +105,13 @@ function setHash(hash: string): void {
 // ---------------------------------------------------------------------------
 
 describe('HelpView', () => {
+  // The first import transforms HelpView.svelte and its dependency tree, which
+  // takes seconds on a loaded CI runner. Load it here, under its own timeout,
+  // so each test's import resolves from the module cache.
+  beforeAll(async () => {
+    await import('./HelpView.svelte');
+  }, 60_000);
+
   beforeEach(() => {
     // Start each test on the help route so the router's state is /help.
     setHash('#/help');
