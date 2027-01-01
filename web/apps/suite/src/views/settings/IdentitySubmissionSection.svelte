@@ -57,8 +57,10 @@
   let passwordInput = $state<HTMLInputElement | null>(null);
   $effect(() => {
     if (!focusPassword || !passwordInput) return;
-    passwordInput.scrollIntoView({ block: 'center' });
-    passwordInput.focus();
+    // 'nearest' scrolls the settings column alone; centring would also shift
+    // the clipped shell around it and hide the top bar.
+    passwordInput.scrollIntoView({ block: 'nearest' });
+    passwordInput.focus({ preventScroll: true });
     onfocused?.();
   });
 

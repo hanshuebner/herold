@@ -194,8 +194,10 @@
       return;
     }
     if (!credentialInput) return;
-    credentialInput.scrollIntoView({ block: 'center' });
-    credentialInput.focus();
+    // 'nearest' scrolls the settings column alone; centring would also shift
+    // the clipped shell around it and hide the top bar.
+    credentialInput.scrollIntoView({ block: 'nearest' });
+    credentialInput.focus({ preventScroll: true });
     onfocused?.();
   });
 
