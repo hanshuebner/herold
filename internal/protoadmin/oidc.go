@@ -421,6 +421,7 @@ func (s *Server) handleBeginOIDCLink(w http.ResponseWriter, r *http.Request) {
 		s.writeOIDCError(w, r, err)
 		return
 	}
+	s.rp.Require(state, s.flowStarter(r))
 	s.setOIDCFlowCookie(w, state)
 	writeJSON(w, http.StatusOK, beginOIDCLinkResponse{AuthURL: authURL, State: state})
 }

@@ -102,6 +102,8 @@ type calendarGrantState struct {
 	verifier  string
 	returnURL string
 	expires   time.Time
+	// stillValid is the check of flowStarter.
+	stillValid func(context.Context) bool
 }
 
 // calendarStates holds the pending consent flows. Protected by mu.
@@ -474,6 +476,7 @@ func (s *Server) handleBeginCalendarGrant(w http.ResponseWriter, r *http.Request
 	now := s.clk.Now()
 	calendarStatesRegistry.put(stateTok, calendarGrantState{
 		pid: pid, verifier: verifier, returnURL: req.ReturnURL, expires: now.Add(calendarGrantStateTTL),
+		stillValid: s.flowStarter(r),
 	}, now)
 
 	authURL, err := url.Parse(client.AuthURL)
@@ -583,6 +586,11 @@ func (s *Server) handleCalendarGrantCallback(w http.ResponseWriter, r *http.Requ
 		s.loggerFrom(r.Context()).Error("protoadmin.calendar_grant.read_failed",
 			"activity", observe.ActivityInternal, "principal_id", uint64(st.pid), "err", previousErr)
 		redirect("failed")
+		return
+	}
+	if !st.stillValid(r.Context()) {
+		s.appendAudit(r.Context(), "calendar.grant.create", subject, store.OutcomeFailure, flowEndedReason, nil)
+		redirect("expired")
 		return
 	}
 	if err := s.store.Meta().UpsertCalendarGrant(r.Context(), store.CalendarGrant{

@@ -72,6 +72,8 @@ type oauthStateEntry struct {
 	// to ReturnURL or returning 204. Used by the "Verbindung testen" popup
 	// flow in the Suite settings (re #131).
 	DisplayMode string
+	// StillValid is the check of flowStarter.
+	StillValid func(context.Context) bool
 }
 
 // oauthStateStore is the server-wide in-memory state store.
@@ -216,6 +218,7 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt:    s.clk.Now().Add(5 * time.Minute),
 		ReturnURL:    returnURL,
 		DisplayMode:  displayMode,
+		StillValid:   s.flowStarter(r),
 	})
 	if err != nil {
 		s.loggerFrom(r.Context()).Error("protoadmin.oauth_start.state_failed",
@@ -555,6 +558,10 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	// The exchange and the probe take time: check the owner again at the write.
 	if cur, err := resolveIdentityOwner(r.Context(), s.store.Meta(), identityID); err != nil || cur != entry.OwnerID {
 		moved()
+		return
+	}
+	if !entry.StillValid(r.Context()) {
+		failResp(http.StatusBadRequest, "oauth_state_invalid", flowEndedReason)
 		return
 	}
 	if err := s.store.Meta().UpsertIdentitySubmission(r.Context(), sub); err != nil {

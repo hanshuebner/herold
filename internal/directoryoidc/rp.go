@@ -183,6 +183,19 @@ type pendingAuth struct {
 	// went out on the authorization request; the token request sends it
 	// back so a stolen authorization code is useless on its own.
 	pkceVerifier string
+	// stillValid, when set, is asked before a link is stored.
+	stillValid func(context.Context) bool
+}
+
+// Require makes the link flow of state complete only while stillValid
+// holds (re #642).
+func (r *RP) Require(state string, stillValid func(context.Context) bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if p, ok := r.pending[state]; ok {
+		p.stillValid = stillValid
+		r.pending[state] = p
+	}
 }
 
 // FlowKind reports whether a pending state was opened by BeginLink,
@@ -556,6 +569,9 @@ func (r *RP) CompleteLink(ctx context.Context, state, code string) (PrincipalID,
 			slog.String("err", err.Error()),
 		)
 		return 0, err
+	}
+	if pending.stillValid != nil && !pending.stillValid(ctx) {
+		return 0, fmt.Errorf("%w: the sign-in that started the link ended", ErrInvalidState)
 	}
 	emailAtProvider, _ := claims["email"].(string)
 	if err := r.meta.LinkOIDC(ctx, store.OIDCLink{

@@ -87,6 +87,19 @@ func Authenticate(ctx context.Context, meta store.Metadata, now time.Time, token
 	return p, key, nil
 }
 
+// Live reports whether the key id of account pid still signs in at now.
+func Live(ctx context.Context, meta store.Metadata, now time.Time, id store.APIKeyID, pid store.PrincipalID) bool {
+	key, err := meta.GetAPIKeyByID(ctx, id)
+	if err != nil || key.PrincipalID != pid || (!key.ExpiresAt.IsZero() && !now.Before(key.ExpiresAt)) {
+		return false
+	}
+	if key.CreatedBy != 0 {
+		ok, err := makerReaches(ctx, meta, now, key.CreatedBy, pid)
+		return err == nil && ok
+	}
+	return true
+}
+
 func makerReaches(ctx context.Context, meta store.Metadata, now time.Time, maker, pid store.PrincipalID) (bool, error) {
 	m, err := meta.GetPrincipalByID(ctx, maker)
 	if errors.Is(err, store.ErrNotFound) {

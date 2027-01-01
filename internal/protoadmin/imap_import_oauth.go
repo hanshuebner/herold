@@ -18,6 +18,7 @@ package protoadmin
 // The state store is per process, like that of the sibling OAuth flows.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,6 +56,8 @@ type imapOAuthState struct {
 	binding   string
 	returnURL string
 	expires   time.Time
+	// stillValid is the check of flowStarter.
+	stillValid func(context.Context) bool
 }
 
 // imapOAuthStates holds the pending consent flows, shared by every Server in
@@ -161,6 +164,7 @@ func (s *Server) handleIMAPImportOAuthStart(w http.ResponseWriter, r *http.Reque
 	putIMAPOAuthState(stateTok, imapOAuthState{
 		pid: account.PrincipalID, starter: caller.ID, accountID: account.ID, provider: name,
 		verifier: verifier, binding: binding, returnURL: req.ReturnURL, expires: now.Add(imapOAuthStateTTL),
+		stillValid: s.flowStarter(r),
 	}, now)
 
 	q := authURL.Query()
@@ -293,6 +297,10 @@ func (s *Server) handleIMAPImportOAuthCallback(w http.ResponseWriter, r *http.Re
 	sealed, err := secrets.Seal(s.opts.IMAPImportDataKey, []byte(tr.RefreshToken))
 	if err != nil {
 		fail("failed", "sealing the refresh token failed")
+		return
+	}
+	if !st.stillValid(r.Context()) {
+		fail("expired", flowEndedReason)
 		return
 	}
 	if err := s.store.Meta().SetIMAPImportOAuthCredential(r.Context(), st.pid, st.accountID, st.provider, sealed); err != nil {
