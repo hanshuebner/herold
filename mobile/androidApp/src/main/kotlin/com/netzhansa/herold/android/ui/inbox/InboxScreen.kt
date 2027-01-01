@@ -113,6 +113,7 @@ import com.netzhansa.herold.shared.actions.SnoozeWakeMessages
 import com.netzhansa.herold.shared.domain.Email
 import com.netzhansa.herold.shared.domain.Keywords
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import com.netzhansa.herold.shared.domain.MailboxRoles
 import com.netzhansa.herold.shared.inbox.CategoryLanes
@@ -577,7 +578,9 @@ fun InboxScreen(
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
                 },
-                modifier = Modifier.fillMaxSize(),
+                // The resting indicator waits above the list, over the
+                // notice; clipped, it takes no touches meant for that.
+                modifier = Modifier.fillMaxSize().clipToBounds(),
             ) {
         Column(modifier = Modifier.fillMaxSize()) {
             if (destination == MailDestination.Snoozed) {

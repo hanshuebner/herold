@@ -19,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.Lifecycle
+import androidx.test.espresso.Espresso
 import androidx.test.espresso.intent.Intents
 import androidx.test.espresso.intent.Intents.intended
 import androidx.test.espresso.intent.Intents.intending
@@ -146,11 +147,12 @@ class ExternalAccountNoticeAcceptanceTest {
             compose.awaitTag("external-account-text-smtp-${last.id}")
             compose.awaitTag("external-account-more")
             compose.captureScreen("603-font150-more")
-            compose.waitUntil(TIMEOUT_MS) {
-                val more = compose.onAllNodesWithTag("external-account-more")
-                if (more.fetchSemanticsNodes().isNotEmpty()) more.onFirst().performClick()
+            val more = compose.onAllNodesWithTag("external-account-more")
+            var presses = 0
+            while (more.fetchSemanticsNodes().isNotEmpty()) {
+                check(presses++ < accounts.size) { "the button never reaches the last account" }
+                more.onFirst().performClick()
                 compose.waitForIdle()
-                more.fetchSemanticsNodes().isEmpty()
             }
             compose.onNodeWithTag("external-account-repair-smtp-${last.id}").assertIsDisplayed()
             compose.captureScreen("603-font150-last")
@@ -262,6 +264,8 @@ class ExternalAccountNoticeAcceptanceTest {
         compose.waitForIdle()
         compose.onNodeWithTag("external-account-repair-smtp-$BROKEN").assertIsDisplayed()
         compose.captureScreen(shot)
+        // The keyboard of the search field takes a back of its own.
+        Espresso.closeSoftKeyboard()
         Gestures.pressBack(compose)
         compose.awaitTag("inbox-list")
     }
