@@ -15,6 +15,8 @@
 <script lang="ts">
   import { Dialog as BitsDialog } from 'bits-ui';
   import { t } from '../i18n/i18n.svelte';
+  import { adminStepUp } from '../auth/step-up.svelte';
+  import { auth } from '../auth/auth.svelte';
 
   interface Props {
     open?: boolean;
@@ -35,6 +37,10 @@
     trigger,
     children,
   }: Props = $props();
+
+  // The step-up modal lies above this dialog: while it is up, clicks there
+  // leave the dialog and its input open.
+  let stepUpOpen = $derived(adminStepUp.visible || auth.status === 'step_up_pending');
 </script>
 
 <BitsDialog.Root bind:open>
@@ -50,7 +56,11 @@
 
   <BitsDialog.Portal>
     <BitsDialog.Overlay class="dialog-overlay" />
-    <BitsDialog.Content class="dialog-content" style="--dialog-width: {width}">
+    <BitsDialog.Content
+      class="dialog-content"
+      style="--dialog-width: {width}"
+      interactOutsideBehavior={stepUpOpen ? 'ignore' : 'close'}
+    >
       <div class="dialog-header">
         <BitsDialog.Title class="dialog-title">{title}</BitsDialog.Title>
         {#if description}

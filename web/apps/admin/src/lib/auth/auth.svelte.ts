@@ -27,6 +27,7 @@
 import { router } from '../router/router.svelte';
 import { t } from '../i18n/i18n.svelte';
 import { readAdminCsrfToken } from '../api/client';
+import { parseStepUpMethods, type StepUpMethods } from '@herold/design-system/step-up';
 
 export type AuthStatus =
   | 'idle'
@@ -54,6 +55,8 @@ interface AuthMeResponse {
   roles?: string[];
   /** RFC 3339 timestamp when current TOTP elevation expires, or null. */
   elevation_expires_at?: string | null;
+  /** How the account can confirm a step-up. */
+  step_up_methods?: unknown;
   /**
    * Rolling idle deadline as an RFC 3339 UTC timestamp. The SPA arms a
    * setTimeout against this so the login page appears the moment the idle
@@ -110,6 +113,8 @@ class Auth {
    * 'admin' or 'superadmin' grants access to the admin SPA.
    */
   roles = $state<string[]>([]);
+  /** How the account can confirm a step-up, or null when unknown. */
+  stepUpMethods = $state<StepUpMethods | null>(null);
   /**
    * When the current TOTP elevation expires, or null when no elevation is
    * active. Updated by updateElevation() after a successful step-up.
@@ -292,6 +297,7 @@ class Auth {
       }
 
       this.roles = roles;
+      this.stepUpMethods = parseStepUpMethods(me.step_up_methods);
       this.elevationExpiresAt = this.#parseElevation(me.elevation_expires_at);
       this.principal = {
         id: me.principal_id,

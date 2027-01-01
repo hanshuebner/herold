@@ -1,5 +1,6 @@
 /**
- * TOTP step-up store for the admin SPA (REQ-AS-20..25, re #79).
+ * Step-up store for the admin SPA: TOTP code or confirmation at an OIDC
+ * provider (REQ-AS-20..29, re #79, re #628).
  *
  * Two activation paths:
  *
@@ -21,6 +22,15 @@
  * auth1, never authAdmin, so it will not itself trigger step_up_required).
  */
 
+import {
+  confirmAtProvider,
+  takeStepUpReturn,
+  restoreFields,
+  type ProviderAttempt,
+  type StepUpMethods,
+  type StepUpOutcome,
+  type StepUpReason,
+} from '@herold/design-system/step-up';
 import { auth } from './auth.svelte';
 import { readAdminCsrfToken, setAdminOnStepUpRequired } from '../api/client';
 import { t } from '../i18n/i18n.svelte';
@@ -40,8 +50,22 @@ class AdminStepUpStore {
   error = $state<string | null>(null);
   submitting = $state(false);
   lockoutUntil = $state<Date | null>(null);
+  /** step_up_methods of the request that opened the modal. */
+  requestMethods = $state<StepUpMethods | null>(null);
+  /** Id of the provider a confirmation is running at. */
+  waitingProvider = $state<string | null>(null);
+  /** Why the last confirmation at a provider did not succeed. */
+  providerReason = $state<StepUpReason | null>(null);
+  /** True after a confirmation that went through the full page. */
+  returned = $state(false);
 
   #pending: PendingElevation | null = null;
+  #attempt: ProviderAttempt | null = null;
+
+  /** How the account can confirm; null until the server has said. */
+  get methods(): StepUpMethods | null {
+    return this.requestMethods ?? auth.stepUpMethods;
+  }
 
   /**
    * Show the step-up modal for path 2 (API interceptor).
@@ -51,7 +75,8 @@ class AdminStepUpStore {
    * If the modal is already visible (concurrent callers), the new caller
    * joins the same session: both resolve or reject together.
    */
-  request(): Promise<void> {
+  request(methods: StepUpMethods | null = null): Promise<void> {
+    if (methods) this.requestMethods = methods;
     if (this.visible) {
       return new Promise<void>((resolve, reject) => {
         const prev = this.#pending;
@@ -63,10 +88,16 @@ class AdminStepUpStore {
     }
 
     this.visible = true;
-    this.enrollRequired = false;
-    this.error = null;
-    this.submitting = false;
-    this.lockoutUntil = null;
+    this.requestMethods = methods;
+    // The entry modal is the same dialog: a confirmation running in it goes on.
+    if (auth.status !== 'step_up_pending') {
+      this.enrollRequired = false;
+      this.error = null;
+      this.submitting = false;
+      this.lockoutUntil = null;
+      this.#stopProvider();
+      this.providerReason = null;
+    }
 
     return new Promise<void>((resolve, reject) => {
       this.#pending = { resolve, reject };
@@ -74,17 +105,67 @@ class AdminStepUpStore {
   }
 
   /**
+   * Confirm at a provider (REQ-AS-29). Call from the click handler itself:
+   * the popup is opened synchronously.
+   */
+  confirmProvider(providerId: string): void {
+    if (this.waitingProvider === providerId && this.#attempt?.focus()) return;
+    this.#stopProvider();
+    this.providerReason = null;
+    this.error = null;
+    this.waitingProvider = providerId;
+    this.#attempt = confirmAtProvider({
+      providerId,
+      csrfToken: readAdminCsrfToken,
+      onOutcome: (o) => void this.#providerOutcome(o),
+    });
+  }
+
+  async #providerOutcome(outcome: StepUpOutcome): Promise<void> {
+    this.waitingProvider = null;
+    if (!outcome.ok) {
+      this.providerReason = outcome.reason;
+      return;
+    }
+    this.#attempt = null;
+    auth.updateElevation(outcome.elevationExpiresAt);
+    await this.#grant();
+  }
+
+  #stopProvider(): void {
+    this.#attempt?.cancel();
+    this.#attempt = null;
+    this.waitingProvider = null;
+  }
+
+  /**
+   * Take up the result of a confirmation that went through the full page.
+   * Call once the session state is known.
+   */
+  resumeReturn(): void {
+    const back = takeStepUpReturn();
+    if (!back) return;
+    restoreFields(back.fields);
+    if (back.outcome.ok) {
+      auth.updateElevation(back.outcome.elevationExpiresAt);
+      this.returned = true;
+      return;
+    }
+    // Without elevation the entry modal is already up; otherwise open it.
+    if (auth.status !== 'step_up_pending') void this.request().catch(() => {});
+    this.providerReason = back.outcome.reason;
+  }
+
+  /**
    * Submit a TOTP code to POST /api/v1/auth/step-up.
-   * isBootstrap distinguishes path 1 (bootstrap) from path 2 (interceptor).
-   *
    * On 200: updates auth elevation state.
-   *   Path 1: calls auth.afterStepUp() (fetches server/status, transitions ready).
-   *   Path 2: resolves the pending Promise so client.ts can retry.
+   *   In the entry modal auth.afterStepUp() makes the app ready; waiting
+   *   requests resolve so client.ts can retry them.
    * On 401 (wrong code): shows inline error.
    * On 400 enroll_required: switches to enrollment prompt (REQ-AS-25).
    * On 429 (lockout): sets lockoutUntil for the countdown (REQ-AS-23).
    */
-  async submitCode(code: string, isBootstrap: boolean): Promise<void> {
+  async submitCode(code: string): Promise<void> {
     if (this.submitting) return;
     this.error = null;
     this.submitting = true;
@@ -107,12 +188,7 @@ class AdminStepUpStore {
       if (response.status === 200) {
         const body = (await response.json()) as { elevation_expires_at: string };
         auth.updateElevation(body.elevation_expires_at ?? null);
-        if (isBootstrap) {
-          this.#closeModal(false);
-          await auth.afterStepUp();
-        } else {
-          this.#grant();
-        }
+        await this.#grant();
         return;
       }
 
@@ -153,14 +229,12 @@ class AdminStepUpStore {
 
   /** Cancel the step-up. On bootstrap path: transitions to unauthenticated. */
   cancel(isBootstrap: boolean): void {
-    this.#closeModal(false);
-    if (isBootstrap) {
-      auth.handleUnauthorized();
-    } else {
-      const pending = this.#pending;
-      this.#pending = null;
-      pending?.reject();
-    }
+    this.#stopProvider();
+    this.#closeModal();
+    const pending = this.#pending;
+    this.#pending = null;
+    pending?.reject();
+    if (isBootstrap) auth.handleUnauthorized();
   }
 
   /** Clear lockout state (called when the countdown reaches zero). */
@@ -169,17 +243,21 @@ class AdminStepUpStore {
     this.error = null;
   }
 
-  #grant(): void {
+  async #grant(): Promise<void> {
+    this.#stopProvider();
     const pending = this.#pending;
     this.#pending = null;
-    this.#closeModal(false);
+    this.#closeModal();
+    if (auth.status === 'step_up_pending') await auth.afterStepUp();
     pending?.resolve();
   }
 
-  #closeModal(_keepEnrollRequired: boolean): void {
+  #closeModal(): void {
     this.visible = false;
     this.enrollRequired = false;
     this.error = null;
+    this.providerReason = null;
+    this.requestMethods = null;
     this.lockoutUntil = null;
   }
 }
@@ -190,4 +268,4 @@ export const adminStepUp = new AdminStepUpStore();
 // init. The client calls this callback when a post-bootstrap API request
 // returns 403 step_up_required. The callback returns a Promise<void> that
 // resolves when the user completes elevation and rejects when they cancel.
-setAdminOnStepUpRequired(() => adminStepUp.request());
+setAdminOnStepUpRequired((methods) => adminStepUp.request(methods));

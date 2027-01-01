@@ -22,7 +22,7 @@
  * not values the client can safely predict.
  */
 
-import { apiGet, apiPost, apiPut, apiDelete } from '../api/client';
+import { apiGet, apiPost, apiPut, apiPatch, apiDelete } from '../api/client';
 import { t } from '../i18n/i18n.svelte';
 
 export interface OIDCProviderRecord {
@@ -34,6 +34,10 @@ export interface OIDCProviderRecord {
   auto_provision: boolean;
   auto_provision_domain?: string;
   authz_trusted: boolean;
+  /** A fresh sign-in here counts as a second factor (REQ-AUTH-83). */
+  second_factor?: boolean;
+  /** The accepted amr values. */
+  second_factor_amr?: string[];
   created_at: string;
 }
 
@@ -133,6 +137,25 @@ class ProviderDetailState {
     if (result.ok && result.data) {
       this.rules = result.data.items ?? [];
     }
+  }
+
+  /**
+   * Save the second-factor setting (REQ-AUTH-83, superadmin-only
+   * server-side) and show what the server stored.
+   */
+  async setSecondFactor(id: string, enabled: boolean, amr: string[]): Promise<OpResult> {
+    const result = await apiPatch<OIDCProviderRecord>(
+      `/api/v1/oidc/providers/${encodeURIComponent(id)}`,
+      { second_factor: enabled, second_factor_amr: amr },
+    );
+    if (!result.ok) {
+      return {
+        ok: false,
+        errorMessage: result.errorMessage ?? t('oidcProviderDetail.error.setSecondFactorFailed'),
+      };
+    }
+    if (result.data) this.provider = result.data;
+    return { ok: true, errorMessage: null };
   }
 
   /**

@@ -30,6 +30,10 @@ const { mockSubmitCode, mockCancel, mockAdminStepUp } = vi.hoisted(() => {
     submitCode: mockSubmitCode,
     cancel: mockCancel,
     clearLockout: vi.fn(),
+    resumeReturn: vi.fn(),
+    methods: null,
+    waitingProvider: null,
+    providerReason: null,
   };
   return { mockSubmitCode, mockCancel, mockAdminStepUp };
 });
@@ -96,7 +100,7 @@ describe('AdminStepUpModal — auto-submit (re #133)', () => {
     await enterCode(b, '123456');
 
     await waitFor(() => {
-      expect(mockSubmitCode).toHaveBeenCalledWith('123456', false);
+      expect(mockSubmitCode).toHaveBeenCalledWith('123456');
     });
   });
 

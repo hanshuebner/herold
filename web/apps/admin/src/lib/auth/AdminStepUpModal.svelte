@@ -1,10 +1,10 @@
 <script lang="ts">
   /**
-   * TOTP step-up modal for the admin SPA (REQ-AS-20..25, re #79).
+   * Step-up modal for the admin SPA (REQ-AS-20..29, re #79, re #628).
    *
    * Handles two activation paths:
    *  - Bootstrap path (auth.status === 'step_up_pending'): blocks the entire
-   *    page until the operator completes TOTP elevation (REQ-AS-21).
+   *    page until the operator is elevated (REQ-AS-21).
    *  - API interceptor path (adminStepUp.visible): shown over the active
    *    admin view when a post-bootstrap request returns 403 step_up_required.
    *
@@ -15,10 +15,26 @@
   import { auth } from './auth.svelte';
   import { adminStepUp } from './step-up.svelte';
   import CodeInput from '@herold/design-system/CodeInput.svelte';
+  import ProviderStepUp from '@herold/design-system/ProviderStepUp.svelte';
   import { t } from '../i18n/i18n.svelte';
 
   let isBootstrap = $derived(auth.status === 'step_up_pending');
   let visible = $derived(isBootstrap || adminStepUp.visible);
+
+  let providers = $derived(adminStepUp.methods?.providers ?? []);
+  // Without step_up_methods the code field is the one way to confirm.
+  let showTotp = $derived(adminStepUp.methods?.totp ?? true);
+  let enrollRequired = $derived(
+    adminStepUp.enrollRequired ||
+      (adminStepUp.methods !== null && !showTotp && providers.length === 0),
+  );
+
+  // A full-page confirmation is taken up once the session state is known.
+  $effect(() => {
+    if (auth.status === 'ready' || auth.status === 'step_up_pending') {
+      untrack(() => adminStepUp.resumeReturn());
+    }
+  });
 
   let code = $state('');
   let lockoutSeconds = $state(0);
@@ -28,7 +44,7 @@
   // autofocus prop (it is inside the {#if visible} block and remounts on
   // each open).
   $effect(() => {
-    if (visible && !adminStepUp.enrollRequired) {
+    if (visible) {
       code = '';
     }
   });
@@ -96,7 +112,7 @@
     if (currentCode.length !== 6) return;
     untrack(() => {
       if (!adminStepUp.submitting && lockoutSeconds <= 0) {
-        void adminStepUp.submitCode(currentCode, isBootstrap).then(() => {
+        void adminStepUp.submitCode(currentCode).then(() => {
           code = '';
         });
       }
@@ -112,22 +128,30 @@
   function handleSubmit(e: SubmitEvent): void {
     e.preventDefault();
     if (code.length !== 6 || adminStepUp.submitting || lockoutSeconds > 0) return;
-    void adminStepUp.submitCode(code, isBootstrap);
+    void adminStepUp.submitCode(code);
   }
 </script>
 
 {#if visible}
-  <div class="backdrop" aria-hidden="true" onclick={() => adminStepUp.cancel(isBootstrap)}></div>
+  <!-- A stray click keeps a running confirmation, and on the entry modal the session. -->
+  <div
+    class="backdrop"
+    aria-hidden="true"
+    onclick={() => {
+      if (!isBootstrap && adminStepUp.waitingProvider === null) adminStepUp.cancel(false);
+    }}
+  ></div>
   <div class="modal-wrapper">
     <div
       class="modal"
+      data-stepup-dialog
       role="dialog"
       aria-modal="true"
       aria-labelledby="su-title"
       aria-describedby="su-desc"
     >
       <p class="wordmark">{t('shell.wordmark')}</p>
-      {#if adminStepUp.enrollRequired}
+      {#if enrollRequired}
         <!-- Enrollment required variant (REQ-AS-25) -->
         <h2 id="su-title" class="title">{t('stepup.enroll.title')}</h2>
         <p id="su-desc" class="body">
@@ -143,34 +167,53 @@
           </button>
         </div>
       {:else}
-        <!-- Code-entry variant (REQ-AS-20) -->
+        <!-- Confirmation at a provider and / or code entry (REQ-AS-20, -28) -->
         <h2 id="su-title" class="title">{t('stepup.code.title')}</h2>
         <p id="su-desc" class="body">
-          {t('stepup.code.body')}
+          {providers.length > 0 ? t('stepup.provider.body') : t('stepup.code.body')}
         </p>
 
+        {#if providers.length > 0}
+          <ProviderStepUp
+            {providers}
+            waiting={adminStepUp.waitingProvider}
+            error={adminStepUp.providerReason === null
+              ? null
+              : t(`stepup.provider.reason.${adminStepUp.providerReason}`)}
+            label={(name) => t('stepup.provider.confirm', { name })}
+            waitingText={t('stepup.provider.waiting')}
+            onconfirm={(id) => adminStepUp.confirmProvider(id)}
+          />
+        {/if}
+
         <form onsubmit={handleSubmit} class="form" novalidate>
-          <div class="field">
-            <span class="label">{t('stepup.code.label')}</span>
-            <CodeInput
-              bind:value={code}
-              disabled={adminStepUp.submitting || lockoutSeconds > 0}
-              invalid={adminStepUp.error !== null}
-              ariaLabel={t('stepup.code.label')}
-              testid="su-code"
-              autofocus
-            />
-            {#if adminStepUp.error}
-              <p id="su-error" class="error-text" role="alert" aria-live="polite">
-                {adminStepUp.error}
-              </p>
-            {/if}
-            {#if lockoutSeconds > 0}
-              <p class="lockout-text" role="status" aria-live="polite">
-                {t('stepup.lockout', { countdown: formatCountdown(lockoutSeconds) })}
-              </p>
-            {/if}
-          </div>
+          {#if showTotp}
+            <div class="field">
+              {#if providers.length > 0}
+                <span class="label">{t('stepup.provider.orCode')}</span>
+              {:else}
+                <span class="label">{t('stepup.code.label')}</span>
+              {/if}
+              <CodeInput
+                bind:value={code}
+                disabled={adminStepUp.submitting || lockoutSeconds > 0}
+                invalid={adminStepUp.error !== null}
+                ariaLabel={t('stepup.code.label')}
+                testid="su-code"
+                autofocus={providers.length === 0}
+              />
+              {#if adminStepUp.error}
+                <p id="su-error" class="error-text" role="alert" aria-live="polite">
+                  {adminStepUp.error}
+                </p>
+              {/if}
+              {#if lockoutSeconds > 0}
+                <p class="lockout-text" role="status" aria-live="polite">
+                  {t('stepup.lockout', { countdown: formatCountdown(lockoutSeconds) })}
+                </p>
+              {/if}
+            </div>
+          {/if}
 
           <div class="actions">
             <button
@@ -188,7 +231,34 @@
   </div>
 {/if}
 
+{#if adminStepUp.returned && !visible}
+  <div class="returned" role="status">
+    <span>{t('stepup.provider.returned')}</span>
+    <button type="button" class="btn btn-secondary" onclick={() => (adminStepUp.returned = false)}>
+      {t('stepup.provider.dismiss')}
+    </button>
+  </div>
+{/if}
+
 <style>
+  .returned {
+    position: fixed;
+    bottom: var(--spacing-05);
+    right: var(--spacing-05);
+    z-index: 90;
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-04);
+    max-width: 28rem;
+    padding: var(--spacing-04) var(--spacing-05);
+    background: var(--layer-02);
+    border: 1px solid var(--border-subtle-01);
+    border-radius: var(--radius-md);
+    color: var(--text-primary);
+    font-size: var(--type-body-compact-01-size);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  }
+
   .backdrop {
     position: fixed;
     inset: 0;

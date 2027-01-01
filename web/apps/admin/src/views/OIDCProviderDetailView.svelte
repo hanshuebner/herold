@@ -32,6 +32,37 @@
     }
   }
 
+  // -- second factor ---------------------------------------------------
+  let secondEnabled = $state(false);
+  let secondAmr = $state('');
+  let secondSubmitting = $state(false);
+  let secondError = $state<string | null>(null);
+  let secondSaved = $state(false);
+
+  // The form follows the stored setting, also after a save.
+  $effect(() => {
+    const p = providerDetail.provider;
+    if (!p) return;
+    secondEnabled = p.second_factor ?? false;
+    secondAmr = (p.second_factor_amr ?? []).join(', ');
+  });
+
+  async function saveSecondFactor(e: SubmitEvent): Promise<void> {
+    e.preventDefault();
+    if (secondSubmitting) return;
+    secondSubmitting = true;
+    secondError = null;
+    secondSaved = false;
+    const amr = secondAmr.split(/[\s,]+/).filter((v) => v !== '');
+    const result = await providerDetail.setSecondFactor(id, secondEnabled, amr);
+    secondSubmitting = false;
+    if (!result.ok) {
+      secondError = result.errorMessage;
+      return;
+    }
+    secondSaved = true;
+  }
+
   // -- Claim allowlist ----------------------------------------------------
   let newClaim = $state('');
   let allowlistSubmitting = $state(false);
@@ -225,6 +256,61 @@
             <span class="badge badge-untrusted">{t('oidcProviderDetail.trust.untrusted')}</span>
           {/if}
           <p class="field-hint">{t('oidcProviderDetail.trust.superadminOnly')}</p>
+        </div>
+      {/if}
+    </div>
+
+    <!-- second factor -->
+    <div class="section">
+      <h2 class="section-title">{t('oidcProviderDetail.secondFactor.title')}</h2>
+      <p class="section-desc">{t('oidcProviderDetail.secondFactor.description')}</p>
+
+      {#if superAdminState.isSuperAdmin}
+        <form class="second-factor-form" onsubmit={saveSecondFactor} novalidate>
+          <label class="check-row">
+            <input
+              type="checkbox"
+              id="second-factor-enabled"
+              bind:checked={secondEnabled}
+              onchange={() => (secondSaved = false)}
+              disabled={secondSubmitting}
+            />
+            <span>{t('oidcProviderDetail.secondFactor.enabled')}</span>
+          </label>
+          <label class="field-hint" for="second-factor-amr">
+            {t('oidcProviderDetail.secondFactor.amr')}
+          </label>
+          <div class="inline-add-form">
+            <input
+              type="text"
+              id="second-factor-amr"
+              class="input input-mono"
+              placeholder="phr"
+              bind:value={secondAmr}
+              oninput={() => (secondSaved = false)}
+              disabled={secondSubmitting}
+            />
+            <button type="submit" class="btn-secondary" disabled={secondSubmitting}>
+              {t('oidcProviderDetail.secondFactor.save')}
+            </button>
+          </div>
+          <p class="field-hint">{t('oidcProviderDetail.secondFactor.amrHint')}</p>
+          {#if secondError}
+            <p class="form-error" role="alert">{secondError}</p>
+          {/if}
+          {#if secondSaved}
+            <p class="field-hint" role="status">{t('oidcProviderDetail.secondFactor.saved')}</p>
+          {/if}
+        </form>
+      {:else}
+        <div class="trust-readonly">
+          {#if providerDetail.provider.second_factor}
+            <span class="badge badge-trusted">{t('oidcProviderDetail.secondFactor.yes')}</span>
+            <span class="mono">{(providerDetail.provider.second_factor_amr ?? []).join(', ')}</span>
+          {:else}
+            <span class="badge badge-untrusted">{t('oidcProviderDetail.secondFactor.no')}</span>
+          {/if}
+          <p class="field-hint">{t('oidcProviderDetail.secondFactor.superadminOnly')}</p>
         </div>
       {/if}
     </div>
@@ -453,6 +539,19 @@
 </Dialog>
 
 <style>
+  .second-factor-form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-03);
+  }
+
+  .check-row {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-03);
+    color: var(--text-primary);
+  }
+
   .detail-page {
     max-width: 1000px;
   }

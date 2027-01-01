@@ -19,6 +19,7 @@
  * waits for elevation, then retries the request once (REQ-AS-20..23, re #79).
  */
 
+import { parseStepUpMethods, type StepUpMethods } from '@herold/design-system/step-up';
 import { t } from '../i18n/i18n.svelte';
 
 export interface ApiResponse<T> {
@@ -50,9 +51,11 @@ export function readAdminCsrfToken(): string {
  * Resolves when elevation is granted, rejects when the user cancels.
  * Registered by step-up.svelte.ts at module init (REQ-AS-20, re #79).
  */
-let _onStepUpRequired: (() => Promise<void>) | null = null;
+let _onStepUpRequired: ((methods: StepUpMethods | null) => Promise<void>) | null = null;
 
-export function setAdminOnStepUpRequired(fn: () => Promise<void>): void {
+export function setAdminOnStepUpRequired(
+  fn: (methods: StepUpMethods | null) => Promise<void>,
+): void {
   _onStepUpRequired = fn;
 }
 
@@ -116,6 +119,7 @@ async function request<T>(
     // Peek at the body to detect step_up_required (REQ-AS-20, re #79).
     type ForbiddenDetail = {
       step_up_required?: boolean;
+      step_up_methods?: unknown;
       message?: string;
       title?: string;
       detail?: string;
@@ -129,7 +133,7 @@ async function request<T>(
 
     if (detail?.step_up_required && !_retry && _onStepUpRequired) {
       try {
-        await _onStepUpRequired();
+        await _onStepUpRequired(parseStepUpMethods(detail.step_up_methods));
         // Elevation granted; retry exactly once.
         return request<T>(method, path, body, true);
       } catch {

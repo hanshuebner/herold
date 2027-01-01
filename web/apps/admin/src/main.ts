@@ -9,6 +9,7 @@
 
 import { install, wrapFetch } from '@herold/clientlog';
 import { mount } from 'svelte';
+import { receiveStepUpReturn } from '@herold/design-system/step-up';
 import App from './App.svelte';
 import { auth } from './lib/auth/auth.svelte';
 import { keyboard } from './lib/keyboard/engine.svelte';
@@ -70,6 +71,10 @@ if (!target) {
   });
   throw new Error('#app element missing from index.html');
 }
+
+// The result of a step-up that went through the full page (REQ-AS-29),
+// read before the app is up.
+receiveStepUpReturn();
 
 // One global keydown listener for the whole admin shell.
 keyboard.init();
