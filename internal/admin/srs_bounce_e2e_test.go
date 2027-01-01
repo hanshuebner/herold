@@ -7,6 +7,7 @@ package admin
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"net"
 	"os"
@@ -31,9 +32,11 @@ type scriptedSink struct {
 	ln         net.Listener
 	refuseRcpt string
 	refuseData string
-	mu         sync.Mutex
-	txns       []sinkTxn
-	wg         sync.WaitGroup
+	// rcptReply overrides the reply to a refused recipient.
+	rcptReply string
+	mu        sync.Mutex
+	txns      []sinkTxn
+	wg        sync.WaitGroup
 }
 
 func newScriptedSink(t *testing.T, refuseRcpt, refuseData string) *scriptedSink {
@@ -92,7 +95,7 @@ func (s *scriptedSink) serve(conn net.Conn) {
 		case strings.HasPrefix(verb, "RCPT TO:"):
 			to = sinkPath(line)
 			if s.refuseRcpt != "" && strings.EqualFold(to, s.refuseRcpt) {
-				say("550 5.1.1 no such user")
+				say(cmp.Or(s.rcptReply, "550 5.1.1 no such user"))
 				continue
 			}
 			say("250 2.1.5 ok")

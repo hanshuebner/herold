@@ -1152,6 +1152,7 @@ func (q *Queue) emitDSN(ctx context.Context, item store.QueueItem, outcome Deliv
 		OriginalHeaders: headers,
 		Now:             q.clk.Now(),
 		WillRetryUntil:  willRetryUntil,
+		LocalFailure:    kind == DSNKindFailure && !outcome.RecipientRejected,
 	})
 	if err != nil {
 		q.opts.Logger.ErrorContext(ctx, "queue: build DSN failed",

@@ -58,7 +58,18 @@ type RecipientStatus struct {
 	RemoteMTA         string
 	FinalRecipient    string
 	OriginalRecipient string
+	// LocalFailure is set by the FailureOrigin field: the reporting
+	// server decided the failure itself.
+	LocalFailure bool
 }
+
+// FailureOrigin is the per-recipient extension field (RFC 3464 section
+// 2.4) herold writes with the value FailureOriginLocal when a failure was
+// not decided by the recipient's server.
+const (
+	FailureOrigin      = "X-Herold-Failure-Origin"
+	FailureOriginLocal = "local"
+)
 
 // Report is the result of parsing one inbound message as a delivery
 // status notification.
@@ -149,6 +160,7 @@ func classifyDeliveryStatus(body []byte) Report {
 			RemoteMTA:         stripTypedPrefix(g.Get("Remote-MTA")),
 			FinalRecipient:    stripTypedPrefix(g.Get("Final-Recipient")),
 			OriginalRecipient: stripTypedPrefix(g.Get("Original-Recipient")),
+			LocalFailure:      strings.EqualFold(strings.TrimSpace(g.Get(FailureOrigin)), FailureOriginLocal),
 		}
 		if rs == (RecipientStatus{}) {
 			// A trailing empty block (e.g. blank lines after the last

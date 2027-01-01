@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	dsnfields "github.com/hanshuebner/herold/internal/dsn"
 	"github.com/hanshuebner/herold/internal/mailhdr"
 	"github.com/hanshuebner/herold/internal/store"
 )
@@ -84,6 +85,8 @@ type dsnInput struct {
 	Now             time.Time
 	MessageID       string // optional; generated when empty
 	Subject         string // optional override
+	// LocalFailure marks a failure the recipient's server did not decide.
+	LocalFailure bool
 }
 
 // DSNInput is the exported form of dsnInput for callers outside the queue
@@ -230,6 +233,9 @@ func buildDSN(in dsnInput) ([]byte, error) {
 	}
 	if in.DiagnosticCode != "" {
 		buf.WriteString(mailhdr.Fold("Diagnostic-Code", in.DiagnosticCode))
+	}
+	if in.LocalFailure {
+		writeHeader(&buf, dsnfields.FailureOrigin, dsnfields.FailureOriginLocal)
 	}
 	if in.Kind == DSNKindDelay && !in.WillRetryUntil.IsZero() {
 		writeHeader(&buf, "Will-Retry-Until",

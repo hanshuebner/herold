@@ -25,6 +25,9 @@ import (
 
 // aliasOutbound records what the outbound SMTP deliverer is asked to send.
 type aliasOutbound struct {
+	// outcome, when non-nil, answers every delivery.
+	outcome *queue.DeliveryOutcome
+
 	mu     sync.Mutex
 	reqs   []queue.DeliveryRequest
 	bodies []string
@@ -39,6 +42,9 @@ func (a *aliasOutbound) Deliver(_ context.Context, req queue.DeliveryRequest) (q
 	defer a.mu.Unlock()
 	a.reqs = append(a.reqs, req)
 	a.bodies = append(a.bodies, string(body))
+	if a.outcome != nil {
+		return *a.outcome, nil
+	}
 	return queue.DeliveryOutcome{Status: queue.DeliveryStatusSuccess}, nil
 }
 
@@ -100,7 +106,7 @@ func newAliasFixture(t *testing.T, st store.Store, wrap func(addressResolver) ad
 // newAliasFixtureMeta is newAliasFixture with meta as the metadata store of
 // the loopback deliverer and the locality checker. The queue and the
 // directory use st.
-func newAliasFixtureMeta(t *testing.T, st store.Store, meta store.Metadata, wrap func(addressResolver) addressResolver) *aliasFixture {
+func newAliasFixtureMeta(t *testing.T, st store.Store, meta store.Metadata, wrap func(addressResolver) addressResolver, mods ...func(*queue.Options)) *aliasFixture {
 	t.Helper()
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -119,7 +125,7 @@ func newAliasFixtureMeta(t *testing.T, st store.Store, meta store.Metadata, wrap
 	f := &aliasFixture{st: st, out: &aliasOutbound{}, ing: &aliasIngester{}, dir: dir, clk: clk, ctx: ctx, t: t, apid: pid}
 	f.signer = maillist.NewTokenSigner([]byte(strings.Repeat("k", 32)))
 	f.bounces = &switchBounces{next: maillist.NewBounceProcessor(st.Meta(), st.Blobs(), f.signer, clk, discardLog())}
-	f.q = queue.New(queue.Options{
+	opts := queue.Options{
 		Store: st,
 		Deliverer: loopbackDeliverer{
 			inner: f.out, smtp: f.ing, meta: meta, dir: res, clk: clk, log: discardLog(),
@@ -135,7 +141,11 @@ func newAliasFixtureMeta(t *testing.T, st store.Store, meta store.Metadata, wrap
 		Hostname:              "example.local",
 		ShutdownGrace:         2 * time.Second,
 		Retry:                 queue.RetryPolicy{Schedule: []time.Duration{time.Hour}},
-	})
+	}
+	for _, mod := range mods {
+		mod(&opts)
+	}
+	f.q = queue.New(opts)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

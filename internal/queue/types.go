@@ -133,6 +133,10 @@ type DeliveryOutcome struct {
 	// "Diagnostic-Code:" field (RFC 3464 §2.3.6). Truncate long server
 	// banners at the source.
 	Detail string
+	// RecipientRejected says the recipient's mail server permanently
+	// refused this recipient or this message. It is false for failures
+	// decided on this side, including an exhausted retry schedule.
+	RecipientRejected bool
 }
 
 // Deliverer is the wire-side outbound SMTP surface. The orchestrator

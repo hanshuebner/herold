@@ -69,6 +69,8 @@ func (d outboundDeliverer) Deliver(ctx context.Context, req queue.DeliveryReques
 		Code:         out.SMTPCode,
 		EnhancedCode: out.EnhancedCode,
 		Detail:       out.Diagnostic,
+
+		RecipientRejected: out.RecipientRejected,
 	}
 	switch out.Status {
 	case protosmtp.DeliverySuccess:
@@ -227,6 +229,8 @@ func (d loopbackDeliverer) processListBounce(ctx context.Context, req queue.Deli
 		List:  res.list,
 		Token: res.token,
 		Raw:   raw,
+
+		FromQueue: true,
 	})
 	if err != nil {
 		return queue.DeliveryOutcome{

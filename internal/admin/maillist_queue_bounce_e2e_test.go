@@ -18,7 +18,18 @@ import (
 	"github.com/hanshuebner/herold/internal/store"
 )
 
-func runMailingListQueueBounce(t *testing.T, backend, memberAddr, refused string) {
+// listBounceCase is one list post whose only copy fails.
+type listBounceCase struct {
+	member, refused string
+	// reply is the smart host's refusal; empty means 550 5.1.1.
+	reply string
+	// noDKIMKey makes the queue's signer fail the copy.
+	noDKIMKey bool
+	// scored says the failure counts against the member.
+	scored bool
+}
+
+func runMailingListQueueBounce(t *testing.T, backend string, c listBounceCase) {
 	if testing.Short() {
 		t.Skip("e2e wiring test")
 	}
@@ -30,7 +41,8 @@ func runMailingListQueueBounce(t *testing.T, backend, memberAddr, refused string
 		}
 	}
 	t.Setenv("HEROLD_TEST_LIST_BOUNCE_KEY", strings.Repeat("ab", 32))
-	sink := newScriptedSink(t, refused, "")
+	sink := newScriptedSink(t, c.refused, "")
+	sink.rcptReply = c.reply
 	host, port, err := net.SplitHostPort(sink.ln.Addr().String())
 	if err != nil {
 		t.Fatalf("split: %v", err)
@@ -44,8 +56,10 @@ func runMailingListQueueBounce(t *testing.T, backend, memberAddr, refused string
 	st := h.openVerifyStore(t)
 	t.Cleanup(func() { _ = st.Close() })
 	mgr := keymgmt.NewManager(st.Meta(), discardLogger(), clock.NewReal(), nil)
-	if _, err := mgr.GenerateKey(ctx, h.domain, store.DKIMAlgorithmRSASHA256); err != nil {
-		t.Fatalf("GenerateKey: %v", err)
+	if !c.noDKIMKey {
+		if _, err := mgr.GenerateKey(ctx, h.domain, store.DKIMAlgorithmRSASHA256); err != nil {
+			t.Fatalf("GenerateKey: %v", err)
+		}
 	}
 	if _, err := st.Meta().InsertAlias(ctx, store.Alias{
 		LocalPart: "fwd", Domain: h.domain, TargetAddress: "target@example.net",
@@ -69,7 +83,7 @@ func runMailingListQueueBounce(t *testing.T, backend, memberAddr, refused string
 		t.Fatalf("InsertMailingList: %v", err)
 	}
 	member, err := st.Meta().AddMailingListMember(ctx, store.MailingListMember{
-		ListID: ml.ID, ExternalAddress: &memberAddr,
+		ListID: ml.ID, ExternalAddress: &c.member,
 		State: store.MailingListMemberActive, DeliveryMode: store.MailingListDeliveryEach,
 	})
 	if err != nil {
@@ -82,47 +96,59 @@ func runMailingListQueueBounce(t *testing.T, backend, memberAddr, refused string
 		t.Fatalf("post refused: %s", r)
 	}
 
-	// The copy is refused by the smart host; the notice the queue composes
-	// for it is scored against the member.
+	// The copy fails and the queue's notice for it is consumed.
+	var rows []store.QueueItem
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		m, err := st.Meta().GetMailingListMember(ctx, member.ID)
-		if err != nil {
-			t.Fatalf("GetMailingListMember: %v", err)
+		if rows, err = st.Meta().ListQueueItems(ctx, store.QueueFilter{}); err != nil {
+			t.Fatalf("ListQueueItems: %v", err)
 		}
-		if m.LastBounceAt != nil && m.BounceScore > 0 {
+		var noticeDone bool
+		for _, r := range rows {
+			noticeDone = noticeDone || strings.Contains(r.RcptTo, "+bounce-") && r.State == store.QueueStateDone
+		}
+		if noticeDone {
 			break
 		}
 		if time.Now().After(deadline) {
-			rows, _ := st.Meta().ListQueueItems(ctx, store.QueueFilter{})
 			for _, r := range rows {
 				t.Logf("row rcpt=%s state=%s err=%q", r.RcptTo, r.State, r.LastError)
 			}
-			t.Fatalf("no bounce recorded for the member")
+			t.Fatalf("the failure notice was not delivered")
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	rows, err := st.Meta().ListQueueItems(ctx, store.QueueFilter{})
-	if err != nil {
-		t.Fatalf("ListQueueItems: %v", err)
-	}
-	var copyRefused bool
+	var copyFailed bool
 	for _, r := range rows {
-		copyRefused = copyRefused || r.RcptTo == memberAddr && strings.Contains(r.LastError, "no such user")
+		copyFailed = copyFailed || r.RcptTo == c.member && r.State == store.QueueStateFailed
 	}
-	if !copyRefused {
-		t.Errorf("the list copy was not refused by the smart host: %+v", rows)
+	if !copyFailed {
+		t.Errorf("the list copy did not fail: %+v", rows)
+	}
+	m, err := st.Meta().GetMailingListMember(ctx, member.ID)
+	if err != nil {
+		t.Fatalf("GetMailingListMember: %v", err)
+	}
+	if c.scored {
+		if m.LastBounceAt == nil || m.BounceScore <= 0 {
+			t.Errorf("no bounce recorded for the member: %+v", m)
+		}
+	} else if m.LastBounceAt != nil || m.BounceScore != 0 || m.State != store.MailingListMemberActive {
+		t.Errorf("member scored: score=%v state=%v", m.BounceScore, m.State)
 	}
 }
 
 func TestMailingListQueueBounce(t *testing.T) {
-	for name, c := range map[string]struct{ member, refused string }{
-		"external_member": {"member@example.net", "member@example.net"},
-		"alias_member":    {"fwd@test.local", "target@example.net"},
+	const ext, target = "member@example.net", "target@example.net"
+	for name, c := range map[string]listBounceCase{
+		"external_member": {member: ext, refused: ext, scored: true},
+		"alias_member":    {member: "fwd@test.local", refused: target, scored: true},
+		"relay_refusal":   {member: ext, refused: ext, reply: "554 5.7.1 relay access denied"},
+		"signer_failure":  {member: ext, noDKIMKey: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			t.Run("sqlite", func(t *testing.T) { runMailingListQueueBounce(t, "sqlite", c.member, c.refused) })
-			t.Run("postgres", func(t *testing.T) { runMailingListQueueBounce(t, "postgres", c.member, c.refused) })
+			t.Run("sqlite", func(t *testing.T) { runMailingListQueueBounce(t, "sqlite", c) })
+			t.Run("postgres", func(t *testing.T) { runMailingListQueueBounce(t, "postgres", c) })
 		})
 	}
 }

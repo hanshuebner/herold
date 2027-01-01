@@ -86,6 +86,9 @@ type DeliveryRequest struct {
 // outcomes onto its row state; the Status alone determines retry policy
 // and the diagnostic fields surface in logs / DSNs.
 type DeliveryOutcome struct {
+	// RecipientRejected says the recipient's mail server permanently
+	// refused this recipient or this message.
+	RecipientRejected bool
 	// Status is the verdict.
 	Status DeliveryStatus
 	// SMTPCode is the final 3-digit reply (e.g. 250, 451, 550). Zero when

@@ -399,7 +399,7 @@ func (c *Client) deliverViaSmartHost(
 		return out
 	}
 	if rc/100 != 2 {
-		return mapReplyOutcome(out, rc, re, rt, "smart-host rcpt to")
+		return rejectedThroughRelay(mapReplyOutcome(out, rc, re, rt, "smart-host rcpt to"), rt)
 	}
 	if cmdErr := sess.command(ctx, "DATA"); cmdErr != nil {
 		out.Status = DeliveryTransient
@@ -458,7 +458,7 @@ func (c *Client) deliverViaSmartHost(
 			slog.String("message_id", req.MessageID))
 		return out
 	}
-	return mapReplyOutcome(out, fc, fe, ft, "smart-host data final")
+	return rejectedThroughRelay(mapReplyOutcome(out, fc, fe, ft, "smart-host data final"), ft)
 }
 
 // dialSmartHost performs the TCP dial. The dialer installs netguard's
@@ -641,4 +641,21 @@ func outboundOutcomeLabel(out DeliveryOutcome) string {
 		return "permanent"
 	}
 	return "transient"
+}
+
+// rejectedThroughRelay marks a permanent smart-host reply to RCPT TO or to
+// the message as a rejection by the recipient only when the enhanced status
+// code names the destination address (5.1.x) or mailbox (5.2.x). Any other
+// refusal can concern the relaying itself. 5.1.7 and 5.1.8 describe the
+// sender address. text is the reply text: a relay that does not advertise
+// ENHANCEDSTATUSCODES carries the code at its start.
+func rejectedThroughRelay(out DeliveryOutcome, text string) DeliveryOutcome {
+	code := out.EnhancedCode
+	if code == "" {
+		code, _, _ = parseEnhanced(text)
+	}
+	aboutRecipient := strings.HasPrefix(code, "5.2.") ||
+		strings.HasPrefix(code, "5.1.") && code != "5.1.7" && code != "5.1.8"
+	out.RecipientRejected = out.Status == DeliveryPermanent && aboutRecipient
+	return out
 }

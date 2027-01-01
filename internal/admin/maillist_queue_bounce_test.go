@@ -6,10 +6,13 @@ package admin
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hanshuebner/herold/internal/maillist"
+	"github.com/hanshuebner/herold/internal/queue"
 	"github.com/hanshuebner/herold/internal/store"
 )
 
@@ -124,12 +127,80 @@ func runListBounceTransientLookup(t *testing.T, st store.Store) {
 	f.requireUnscored(member)
 }
 
+// The production processor returns no error; this covers the deliverer's
+// handling of the error its interface allows.
 func runListBounceTransientProcessor(t *testing.T, st store.Store) {
 	f := newAliasFixture(t, st, nil)
 	member, bounce := f.list("news")
 	f.bounces.err = errors.New("store unavailable")
 	f.requireDeferred(f.send(fromAlice(bounce)), "store unavailable")
 	f.requireUnscored(member)
+}
+
+type failingSigner struct{}
+
+func (failingSigner) SignStream(context.Context, string, io.ReadSeeker) (io.Reader, error) {
+	return nil, errors.New("no active DKIM key")
+}
+
+// originCase is one way a list copy fails.
+type originCase struct {
+	outcome *queue.DeliveryOutcome
+	mod     func(*queue.Options)
+	scored  bool
+}
+
+func exhaustRetries(o *queue.Options) { o.Retry = queue.RetryPolicy{Schedule: []time.Duration{}} }
+
+var originCases = map[string]originCase{
+	"remote_rejection": {
+		outcome: &queue.DeliveryOutcome{Status: queue.DeliveryStatusPermanent, Code: 550, EnhancedCode: "5.1.1", RecipientRejected: true},
+		scored:  true,
+	},
+	"local_permanent": {outcome: &queue.DeliveryOutcome{Status: queue.DeliveryStatusPermanent, Code: 550, Detail: "no MX"}},
+	"retry_exhausted": {outcome: &queue.DeliveryOutcome{Status: queue.DeliveryStatusTransient, Detail: "connection refused"}, mod: exhaustRetries},
+	"signer_failure":  {mod: func(o *queue.Options) { o.Signer = failingSigner{} }},
+	"no_signer":       {mod: func(o *queue.Options) { o.Signer = nil }},
+}
+
+// A list copy that fails counts against the member only when the member's
+// server rejected it; the queue's notice ends as done either way.
+func runListBounceFailureOrigin(t *testing.T, st store.Store, c originCase) {
+	var mods []func(*queue.Options)
+	if c.mod != nil {
+		mods = append(mods, c.mod)
+	}
+	f := newAliasFixtureMeta(t, st, st.Meta(), nil, mods...)
+	f.out.outcome = c.outcome
+	member, bounce := f.list("news")
+	row := f.send(queue.Submission{
+		MailFrom: bounce, Recipients: []string{"member@example.net"},
+		Sign: true, SigningDomain: "example.local", DSNNotify: store.DSNNotifyFailure,
+	})
+	if row.State != store.QueueStateFailed {
+		t.Fatalf("copy state = %s (%q), want failed", row.State, row.LastError)
+	}
+	var notice store.QueueItem
+	if !loopbackQueueWaitFor(t, 10*time.Second, func() bool {
+		// The queue polls on the fake clock.
+		f.clk.Advance(time.Second)
+		rows, _ := st.Meta().ListQueueItems(f.ctx, store.QueueFilter{})
+		for _, r := range rows {
+			if r.RcptTo == bounce {
+				notice = r
+			}
+		}
+		return notice.State == store.QueueStateDone
+	}) {
+		t.Fatalf("notice = %s (%q), want done", notice.State, notice.LastError)
+	}
+	got, err := st.Meta().GetMailingListMember(f.ctx, member.ID)
+	if err != nil {
+		t.Fatalf("GetMailingListMember: %v", err)
+	}
+	if scored := got.BounceScore > 0; scored != c.scored {
+		t.Errorf("score = %v state = %v, want scored = %v", got.BounceScore, got.State, c.scored)
+	}
 }
 
 func TestQueueListBounce(t *testing.T) {
@@ -142,6 +213,12 @@ func TestQueueListBounce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Run("sqlite", func(t *testing.T) { run(t, openSQLiteStore(t)) })
 			t.Run("postgres", func(t *testing.T) { run(t, openPostgresStoreForLoopback(t)) })
+		})
+	}
+	for name, c := range originCases {
+		t.Run(name, func(t *testing.T) {
+			t.Run("sqlite", func(t *testing.T) { runListBounceFailureOrigin(t, openSQLiteStore(t), c) })
+			t.Run("postgres", func(t *testing.T) { runListBounceFailureOrigin(t, openPostgresStoreForLoopback(t), c) })
 		})
 	}
 }

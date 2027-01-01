@@ -61,6 +61,10 @@ type BounceInput struct {
 	// Raw is the accepted message bytes -- the DSN / bounce report
 	// itself.
 	Raw []byte
+	// FromQueue says the report arrived through this server's own
+	// outbound queue. A report there that marks its failure as decided
+	// locally (dsn.FailureOrigin) leaves the member's score unchanged.
+	FromQueue bool
 }
 
 // BounceResult is the classified, member-attributed outcome of one
@@ -123,6 +127,14 @@ func (p *BounceProcessor) ProcessBounce(ctx context.Context, in BounceInput) (Bo
 		return BounceResult{Attributed: true, List: in.List, MemberID: memberID, Classification: dsn.ClassificationUnknown}, nil
 	}
 
+	if in.FromQueue && decidedLocally(report) {
+		p.Logger.InfoContext(ctx, "maillist: failure was decided by this server; member not scored",
+			slog.String("activity", observe.ActivitySystem),
+			slog.String("list", listLabel),
+			slog.Uint64("member_id", uint64(memberID)))
+		return BounceResult{Attributed: true, List: in.List, MemberID: memberID, Classification: report.Classification, Report: report}, nil
+	}
+
 	p.Logger.InfoContext(ctx, "maillist: bounce attributed",
 		slog.String("activity", observe.ActivityUser),
 		slog.String("list", listLabel),
@@ -130,6 +142,17 @@ func (p *BounceProcessor) ProcessBounce(ctx context.Context, in BounceInput) (Bo
 		slog.String("classification", report.Classification.String()))
 	p.score(ctx, in.List, memberID, report.Classification)
 	return BounceResult{Attributed: true, List: in.List, MemberID: memberID, Classification: report.Classification, Report: report}, nil
+}
+
+// decidedLocally reports whether every recipient of report is marked as a
+// failure the reporting server decided itself.
+func decidedLocally(report dsn.Report) bool {
+	for _, r := range report.Recipients {
+		if !r.LocalFailure {
+			return false
+		}
+	}
+	return len(report.Recipients) > 0
 }
 
 // score applies REQ-MLIST-53/54 to one attributed, classified bounce: it

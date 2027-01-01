@@ -489,7 +489,7 @@ func (c *Client) deliverOnConn(
 			return out
 		}
 		if rc/100 != 2 {
-			return mapReplyOutcome(out, rc, re, rt, "rcpt to")
+			return rejectedByRecipient(mapReplyOutcome(out, rc, re, rt, "rcpt to"))
 		}
 		dc, de, dt, err := sess.readReply(ctx)
 		if err != nil {
@@ -498,7 +498,7 @@ func (c *Client) deliverOnConn(
 			return out
 		}
 		if dc != 354 {
-			return mapReplyOutcome(out, dc, de, dt, "data")
+			return rejectedByRecipient(mapReplyOutcome(out, dc, de, dt, "data"))
 		}
 	} else {
 		if err := sess.command(ctx, mailLine); err != nil {
@@ -528,7 +528,7 @@ func (c *Client) deliverOnConn(
 			return out
 		}
 		if rc/100 != 2 {
-			return mapReplyOutcome(out, rc, re, rt, "rcpt to")
+			return rejectedByRecipient(mapReplyOutcome(out, rc, re, rt, "rcpt to"))
 		}
 		if err := sess.command(ctx, "DATA"); err != nil {
 			out.Status = DeliveryTransient
@@ -542,7 +542,7 @@ func (c *Client) deliverOnConn(
 			return out
 		}
 		if dc != 354 {
-			return mapReplyOutcome(out, dc, de, dt, "data")
+			return rejectedByRecipient(mapReplyOutcome(out, dc, de, dt, "data"))
 		}
 	}
 
@@ -591,7 +591,7 @@ func (c *Client) deliverOnConn(
 			slog.String("message_id", req.MessageID))
 		return out
 	}
-	return mapReplyOutcome(out, fc, fe, ft, "data final")
+	return rejectedByRecipient(mapReplyOutcome(out, fc, fe, ft, "data final"))
 }
 
 // dialAddr opens a TCP connection to addr ("ip:25"). When dialFunc is set
@@ -646,6 +646,13 @@ func interleaveFamilies(ips []net.IP) []net.IP {
 			out = append(out, second[i])
 		}
 	}
+	return out
+}
+
+// rejectedByRecipient marks a permanent reply of the recipient domain's
+// MX to RCPT TO or to the message as a rejection by the recipient.
+func rejectedByRecipient(out DeliveryOutcome) DeliveryOutcome {
+	out.RecipientRejected = out.Status == DeliveryPermanent
 	return out
 }
 
