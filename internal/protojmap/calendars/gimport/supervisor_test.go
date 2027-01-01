@@ -33,6 +33,7 @@ func (t tokens) MarkNeedsConsent(context.Context, store.PrincipalID, string) err
 type scripted struct {
 	mu    sync.Mutex
 	errs  []error
+	list  []plugin.CalendarInfo
 	calls chan struct{}
 }
 
@@ -45,7 +46,7 @@ func (s *scripted) ListCalendars(context.Context, plugin.CalendarListCalendarsPa
 		s.errs = s.errs[1:]
 		return nil, err
 	}
-	return nil, nil
+	return s.list, nil
 }
 
 func (s *scripted) ListChanges(context.Context, plugin.CalendarListChangesParams) (plugin.CalendarListChangesResult, error) {

@@ -38,7 +38,12 @@ type running struct {
 
 func run(t *testing.T, st store.Store, clk *clock.FakeClock, tok needsConsentTokens, opts gimport.Options, errs ...error) running {
 	t.Helper()
-	cal := &scripted{errs: errs, calls: make(chan struct{}, 64)}
+	return runWith(t, st, clk, tok, opts, &scripted{errs: errs})
+}
+
+func runWith(t *testing.T, st store.Store, clk *clock.FakeClock, tok needsConsentTokens, opts gimport.Options, cal *scripted) running {
+	t.Helper()
+	cal.calls = make(chan struct{}, 64)
 	opts.Store, opts.Tokens, opts.Calendar, opts.Clock = st, tok, cal, clk
 	opts.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -153,36 +158,73 @@ func (r running) pauses(pauses ...time.Duration) {
 	}
 }
 
-// TestSupervisor_PluginHealthyAfterFirstCycle: a cycle that meets a plugin
-// still starting is repeated after a second, and the import then runs at the
-// poll interval (issue #600).
-func TestSupervisor_PluginHealthyAfterFirstCycle(t *testing.T) {
+const connectorDown = "the calendar connector on this server is not running; the server retries"
+
+// importedGrant is newGrant with one imported calendar, which the returned
+// script lists.
+func importedGrant(t *testing.T, errs ...error) (store.Store, *clock.FakeClock, store.PrincipalID, *scripted) {
+	t.Helper()
 	st, clk, pid := newGrant(t, context.Background())
-	r := run(t, st, clk, needsConsentTokens{st: st},
-		gimport.Options{PollInterval: time.Minute, ReconcileInterval: 24 * time.Hour},
-		notReady)
+	if _, err := st.Meta().UpsertImportedCalendar(context.Background(), store.Calendar{
+		PrincipalID: pid, Name: "Private",
+		Import: &store.CalendarImport{Provider: store.CalendarProviderGoogle, RemoteCalendarID: "primary", Enabled: true},
+	}); err != nil {
+		t.Fatalf("UpsertImportedCalendar: %v", err)
+	}
+	return st, clk, pid, &scripted{errs: errs, list: []plugin.CalendarInfo{{ID: "primary", Summary: "Private"}}}
+}
+
+// recorded asserts the LastError of the grant and of its calendar.
+func recorded(t *testing.T, st store.Store, pid store.PrincipalID, want, when string) {
+	t.Helper()
+	ctx := context.Background()
+	g, err := st.Meta().GetCalendarGrant(ctx, pid, store.CalendarProviderGoogle)
+	if err != nil || g.LastError != want {
+		t.Fatalf("%s: grant error = %q err=%v, want %q", when, g.LastError, err, want)
+	}
+	cals, err := st.Meta().ListImportedCalendars(ctx, pid, store.CalendarProviderGoogle)
+	if err != nil || len(cals) != 1 || cals[0].Import.LastError != want {
+		t.Fatalf("%s: calendars = %+v err=%v, want error %q", when, cals, err, want)
+	}
+}
+
+// TestSupervisor_PluginHealthyAfterFirstCycle: a cycle that meets a plugin
+// still starting records nothing and is repeated after a second; the import
+// then runs at the poll interval (issue #600).
+func TestSupervisor_PluginHealthyAfterFirstCycle(t *testing.T) {
+	st, clk, pid, cal := importedGrant(t, notReady)
+	r := runWith(t, st, clk, needsConsentTokens{st: st},
+		gimport.Options{PollInterval: time.Minute, ReconcileInterval: 24 * time.Hour}, cal)
 	r.called("first cycle")
+	r.waiting(2)
+	recorded(t, st, pid, "", "plugin starting")
 	r.pauses(time.Second)
 	r.waiting(2)
-	g, err := st.Meta().GetCalendarGrant(context.Background(), pid, store.CalendarProviderGoogle)
-	if err != nil || g.LastError != "" {
-		t.Fatalf("grant = %+v err=%v", g, err)
-	}
+	recorded(t, st, pid, "", "second cycle")
 	r.pauses(time.Minute)
 }
 
 // TestSupervisor_PluginNotReady: the pause of a plugin that stays unready
-// doubles up to the poll interval, and the waits leave the backoff of provider
+// doubles up to the poll interval. An outage longer than a start attempt is
+// recorded until a cycle succeeds, and the waits leave the backoff of provider
 // failures where it is.
 func TestSupervisor_PluginNotReady(t *testing.T) {
-	st, clk, _ := newGrant(t, context.Background())
 	transient := &plugin.CalendarError{Kind: plugin.CalendarKindTransient, Message: "rate limit"}
-	r := run(t, st, clk, needsConsentTokens{st: st},
-		gimport.Options{PollInterval: time.Minute, ReconcileInterval: 24 * time.Hour},
+	st, clk, pid, cal := importedGrant(t,
 		notReady, notReady, notReady, notReady, notReady, notReady, notReady, notReady,
 		transient, notReady, transient)
-	r.called("first cycle")
+	r := runWith(t, st, clk, needsConsentTokens{st: st},
+		gimport.Options{PollInterval: time.Minute, ReconcileInterval: 24 * time.Hour}, cal)
 	s := time.Second
-	r.pauses(s, 2*s, 4*s, 8*s, 16*s, 32*s, 60*s, 60*s,
-		2*time.Minute, s, 4*time.Minute, time.Minute)
+	r.called("first cycle")
+	r.pauses(s, 2*s, 4*s, 8*s)
+	r.waiting(2)
+	recorded(t, st, pid, "", "15 s into the outage")
+	r.pauses(16 * s)
+	r.waiting(2)
+	recorded(t, st, pid, connectorDown, "31 s into the outage")
+	r.pauses(32*s, 60*s, 60*s, 2*time.Minute, s, 4*time.Minute)
+	r.waiting(2)
+	recorded(t, st, pid, "", "after a successful cycle")
+	r.pauses(time.Minute)
 }

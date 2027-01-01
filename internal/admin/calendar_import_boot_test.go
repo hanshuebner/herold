@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -31,8 +32,8 @@ import (
 // reconcile, so the test takes about half a minute.
 //
 // The plugin is held back until an import cycle of the connected grant has
-// failed, so that cycle always meets a plugin that is still starting (issue
-// #600).
+// logged that it is not ready, so that cycle always meets a plugin that is
+// still starting (issue #600).
 func TestStartServer_ImportsGoogleCalendar(t *testing.T) {
 	if testing.Short() {
 		t.Skip("integration test: builds a plugin binary")
@@ -82,7 +83,8 @@ func testImportsGoogleCalendar(t *testing.T, backend string) {
 		cfg.Server.Storage.Postgres.DSN = dsn
 		cfg.Server.Storage.Postgres.BlobDir = blobDir
 	}
-	addrs, done, cancel := startTestServerWithConfig(t, cfg)
+	logs := &syncBuffer{}
+	addrs, done, cancel := startTestServerWithLogger(t, cfg, slog.New(slog.NewTextHandler(logs, nil)))
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -177,22 +179,14 @@ func testImportsGoogleCalendar(t *testing.T, backend string) {
 		}
 		return names
 	}
-	// A cycle that has met the held plugin records its failure on the grant.
-	cycleFailed := func() bool {
-		t.Helper()
-		_, out := do(http.MethodGet, grants, nil)
-		var list []struct {
-			LastError string `json:"last_error"`
-		}
-		if err := json.Unmarshal(out, &list); err != nil {
-			t.Fatalf("grants: %v: %s", err, out)
-		}
-		return len(list) == 1 && list[0].LastError != ""
-	}
-	for until := time.Now().Add(time.Minute); !cycleFailed(); time.Sleep(20 * time.Millisecond) {
+	for until := time.Now().Add(time.Minute); !strings.Contains(logs.String(), "gimport: calendar plugin not ready"); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(until) {
-			t.Fatalf("no import cycle ran while the plugin was held back")
+			t.Fatalf("no import cycle ran while the plugin was held back: %s", logs.String())
 		}
+	}
+	// The wait for a starting plugin is not shown to the user.
+	if _, out := do(http.MethodGet, grants, nil); bytes.Contains(out, []byte(`"last_error"`)) {
+		t.Fatalf("grants while the plugin starts: %s", out)
 	}
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
 		t.Fatalf("release plugin: %v", err)

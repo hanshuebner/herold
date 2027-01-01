@@ -27,6 +27,10 @@ const (
 // not ready to take calls.
 const notReadyPause = time.Second
 
+// notReadyGrace is how long a plugin may be not ready before the grant and its
+// calendars say so: the plugin supervisor's budget for one start attempt.
+const notReadyGrace = plugin.HandshakeTimeout + plugin.ConfigureTimeout
+
 // Calendar is the read side of the calendar plugin;
 // *plugin.CalendarClient implements it.
 type Calendar interface {
@@ -198,11 +202,13 @@ func (s *Supervisor) Run(ctx context.Context) error {
 //
 // A cycle that met a plugin not ready is repeated after notReadyPause, which
 // doubles up to PollInterval: a plugin that stays down is asked no more often
-// than a healthy one. These cycles leave the failure backoff as it is.
+// than a healthy one. These cycles leave the failure backoff as it is, and
+// record msgConnectorDown once they have lasted notReadyGrace.
 func (s *Supervisor) runWorker(ctx context.Context, pid store.PrincipalID) {
 	wait := s.opts.PollInterval
 	wake := s.wakeChan(pid)
 	var notReady time.Duration
+	var notReadySince time.Time
 	for {
 		err := s.SyncOnce(ctx, pid)
 		var pause time.Duration
@@ -210,7 +216,7 @@ func (s *Supervisor) runWorker(ctx context.Context, pid store.PrincipalID) {
 		case ctx.Err() != nil:
 			return
 		case err == nil:
-			wait, notReady = s.opts.PollInterval, 0
+			wait, notReady, notReadySince = s.opts.PollInterval, 0, time.Time{}
 			pause = wait
 		case stopsWorker(err):
 			s.opts.Logger.InfoContext(ctx, "gimport: import stopped, grant needs consent",
@@ -219,11 +225,19 @@ func (s *Supervisor) runWorker(ctx context.Context, pid store.PrincipalID) {
 		case errors.Is(err, plugin.ErrCalendarNotReady):
 			notReady = min(max(2*notReady, notReadyPause), s.opts.PollInterval)
 			pause = notReady
+			now := s.opts.Clock.Now()
+			if notReadySince.IsZero() {
+				notReadySince = now
+			}
+			if now.Sub(notReadySince) >= notReadyGrace {
+				s.setGrantError(ctx, pid, msgConnectorDown)
+				s.recordError(ctx, pid, msgConnectorDown)
+			}
 			s.opts.Logger.InfoContext(ctx, "gimport: calendar plugin not ready",
 				slog.Uint64("principal_id", uint64(pid)),
 				slog.Duration("retry_in", pause), slog.Any("err", err))
 		default:
-			notReady = 0
+			notReady, notReadySince = 0, time.Time{}
 			wait = min(2*wait, s.opts.MaxBackoff)
 			pause = wait
 			s.opts.Logger.WarnContext(ctx, "gimport: import failed, backing off",

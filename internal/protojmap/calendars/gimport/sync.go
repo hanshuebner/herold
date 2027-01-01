@@ -33,7 +33,8 @@ const reconnectMessage = "access to the Google account was refused; connect it a
 // enabled flags are read from the store on every cycle. An error wrapping
 // imip.ErrNoCalendarGrant or plugin.ErrCalendarUnauthorized means the grant
 // needs the user; every other error is worth a retry. A sentence naming the
-// failure is recorded on the imported calendars.
+// failure is recorded on the imported calendars; a cycle that met a plugin not
+// ready records nothing.
 func (s *Supervisor) SyncOnce(ctx context.Context, pid store.PrincipalID) error {
 	err := s.syncGrant(ctx, pid)
 	if err == nil || ctx.Err() != nil {
@@ -42,7 +43,9 @@ func (s *Supervisor) SyncOnce(ctx context.Context, pid store.PrincipalID) error 
 	if errors.Is(err, plugin.ErrCalendarUnauthorized) {
 		s.refused(ctx, pid, err)
 	}
-	s.recordError(ctx, pid, calendarErrorMessage(err))
+	if !errors.Is(err, plugin.ErrCalendarNotReady) {
+		s.recordError(ctx, pid, calendarErrorMessage(err))
+	}
 	return err
 }
 

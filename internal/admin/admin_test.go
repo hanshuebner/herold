@@ -228,6 +228,11 @@ func startTestServer(t *testing.T) (cfg *sysconfig.Config, addrs map[string]stri
 // teardown. The caller cancels ctx and waits for doneCh to close.
 func startTestServerWithConfig(t *testing.T, cfg *sysconfig.Config) (addrs map[string]string, doneCh <-chan struct{}, cancel func()) {
 	t.Helper()
+	return startTestServerWithLogger(t, cfg, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})))
+}
+
+func startTestServerWithLogger(t *testing.T, cfg *sysconfig.Config, logger *slog.Logger) (addrs map[string]string, doneCh <-chan struct{}, cancel func()) {
+	t.Helper()
 	ctx, cancelFn := context.WithCancel(context.Background())
 	addrs = make(map[string]string)
 	addrsMu := &sync.Mutex{}
@@ -236,7 +241,7 @@ func startTestServerWithConfig(t *testing.T, cfg *sysconfig.Config) (addrs map[s
 	go func() {
 		defer close(done)
 		if err := StartServer(ctx, cfg, StartOpts{
-			Logger:           slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+			Logger:           logger,
 			Ready:            ready,
 			ListenerAddrs:    addrs,
 			ListenerAddrsMu:  addrsMu,
