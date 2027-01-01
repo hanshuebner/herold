@@ -59,6 +59,12 @@ This doc covers the user-facing behaviour, the JMAP wire shape, and the service 
 | REQ-PUSH-103 | Dismissals for the same email arriving within the coalescing window (REQ-PUSH-46) collapse to one push, keyed independently of the arrival notification's per-thread coalescing tag. |
 | REQ-PUSH-104 | A client resolves a `mail-dismiss` push by closing/withdrawing the notification it holds for the named `emailId` and, once no unread notified message remains for the thread, the thread-level summary notification too. A `mail-dismiss` naming a notification the client is not currently showing is a no-op. |
 
+## External account refusal
+
+| ID | Requirement |
+|----|-------------|
+| REQ-PUSH-110 | herold sends one push per breakage when an external account's sign-in turns refused (REQ-AUTH-EXT-ACCOUNT-01), over Web Push, FCM and UnifiedPush, to subscriptions whose `types` is empty or contains `ExternalAccount`. The payload is the shared `StateChange` envelope (datatype `ExternalAccount`) plus `kind` and `type` `external-account`, `accountKind` (`calendar`, `smtp`, `imap`), `accountId`, `account` (address or user name) and `url` (`/#/settings/external-accounts/<accountKind>/<accountId>`, both parts percent-encoded). The client composes the notification text in the user's language and opens `url` on activation. The event type is `external_account` (REQ-PUSH-80): on by default, subject to the master switch and quiet hours. |
+
 ## Actions on notifications
 
 The service worker handles action buttons without opening the app. The user gets one-tap mail / chat operations from their lock screen.

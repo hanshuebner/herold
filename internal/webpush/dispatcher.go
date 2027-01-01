@@ -362,6 +362,15 @@ func (d *Dispatcher) tick(ctx context.Context) (int, error) {
 		if !isPushable(c.Kind) {
 			continue
 		}
+		if c.Kind == store.EntityKindExternalAccount {
+			// A refusal notice is sent at most once: the cursor is
+			// durable past the row before the send, so a process that
+			// dies mid-batch does not repeat it.
+			if err := d.store.Meta().SetFTSCursor(ctx, d.cursorKey, c.Seq); err != nil {
+				return 0, fmt.Errorf("webpush: persist cursor: %w", err)
+			}
+			d.cursor.Store(c.Seq)
+		}
 		d.processChange(ctx, c)
 	}
 	if maxSeq > 0 {
@@ -376,14 +385,15 @@ func (d *Dispatcher) tick(ctx context.Context) (int, error) {
 
 // isPushable reports whether the change-feed kind is one the 3.8b
 // dispatcher fans out. REQ-PROTO-125 enumerates Email / ChatMessage /
-// CalendarEvent (plus the reaction-on-Email case which surfaces here
+// CalendarEvent / ExternalAccount (plus the reaction-on-Email case which surfaces here
 // as a regular Email update — see the TODO(3.9-coord) note in
 // payload.go).
 func isPushable(k store.EntityKind) bool {
 	switch k {
 	case store.EntityKindEmail,
 		store.EntityKindChatMessage,
-		store.EntityKindCalendarEvent:
+		store.EntityKindCalendarEvent,
+		store.EntityKindExternalAccount:
 		return true
 	}
 	return false
@@ -595,6 +605,8 @@ func jmapTypeName(k store.EntityKind) string {
 		return "Identity"
 	case store.EntityKindPushSubscription:
 		return "PushSubscription"
+	case store.EntityKindExternalAccount:
+		return "ExternalAccount"
 	}
 	return string(k)
 }

@@ -50,6 +50,8 @@ func BuildPayload(ctx context.Context, st store.Store, ev store.StateChange) (bu
 		return buildChatPayload(ctx, st, ev)
 	case store.EntityKindCalendarEvent:
 		return buildCalendarEventPayload(ctx, st, ev)
+	case store.EntityKindExternalAccount:
+		return buildExternalAccountPayload(ctx, st, ev)
 	default:
 		return buildPayloadResult{}, errUnsupportedKind
 	}
@@ -58,8 +60,8 @@ func BuildPayload(ctx context.Context, st store.Store, ev store.StateChange) (bu
 // errUnsupportedKind is returned when the change-feed event's Kind is
 // outside the set of push-eligible types. The dispatcher treats this
 // as "skip" — not every state-change kind warrants a push (mailbox
-// renames, identity edits, address-book churn). Only Email, ChatMessage
-// and CalendarEvent fan out to push subscribers in 3.8b.
+// renames, identity edits, address-book churn). Email, ChatMessage,
+// CalendarEvent and ExternalAccount fan out to push subscribers.
 var errUnsupportedKind = errors.New("webpush: event kind not push-eligible")
 
 // stateChangeBase carries the RFC 8620 §7.3 StateChange discriminator

@@ -29,6 +29,9 @@ const (
 	// classified as EventTypeMail. The constant is kept so persisted
 	// rules referencing "reaction" round-trip cleanly.
 	EventTypeReaction = "reaction"
+	// EventTypeExternalAccount is the notice that an external account's
+	// sign-in is refused (REQ-PUSH-110).
+	EventTypeExternalAccount = "external_account"
 )
 
 // allEventTypes is the closed-enum set the parser validates per-event-type
@@ -42,6 +45,7 @@ var allEventTypes = []string{
 	EventTypeCallIncoming,
 	EventTypeCallMissed,
 	EventTypeReaction,
+	EventTypeExternalAccount,
 }
 
 // isKnownEventType reports whether t is in the closed enum.
@@ -65,7 +69,7 @@ type Rules struct {
 	Master bool
 	// PerEventType maps a closed-enum event-type token to true/false.
 	// Default values come from REQ-PUSH-81: mail/chat_dm/chat_space/
-	// calendar_invite/call_incoming/call_missed/reaction = true. Keys
+	// calendar_invite/call_incoming/call_missed/reaction/external_account = true. Keys
 	// outside the closed set are ignored on read and warn-logged on
 	// parse via WarnUnknownEventTypes.
 	PerEventType map[string]bool
@@ -404,6 +408,8 @@ func classifyEvent(ctx context.Context, st store.Store, ev store.StateChange) (s
 		return EventTypeChatSpace, nil
 	case store.EntityKindCalendarEvent:
 		return EventTypeCalendarInvite, nil
+	case store.EntityKindExternalAccount:
+		return EventTypeExternalAccount, nil
 	}
 	return "", nil
 }
