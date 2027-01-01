@@ -4,6 +4,26 @@ import (
 	"net/http"
 )
 
+// routeRegistrar is the part of *http.ServeMux that registerRoutes uses.
+type routeRegistrar interface {
+	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
+}
+
+type patternRecorder []string
+
+func (p *patternRecorder) HandleFunc(pattern string, _ func(http.ResponseWriter, *http.Request)) {
+	*p = append(*p, pattern)
+}
+
+// RoutePatterns returns the patterns of every route Handler serves. The
+// test of the elevation requirement holds each of them to a decision
+// (REQ-AUTH-74).
+func (s *Server) RoutePatterns() []string {
+	var p patternRecorder
+	s.registerRoutes(&p)
+	return p
+}
+
 // registerRoutes registers every /api/v1/... endpoint on mux. Routes are
 // declared flat rather than nested because the Go 1.22 stdlib mux
 // honours method + path patterns without a separate Router type.
@@ -17,7 +37,7 @@ import (
 // flows) are gated only by requireAuth + requireSelfOrAdmin inside
 // the handler — a non-admin end-user with a valid cookie should be able
 // to manage their own keys without completing step-up elevation.
-func (s *Server) registerRoutes(mux *http.ServeMux) {
+func (s *Server) registerRoutes(mux routeRegistrar) {
 	auth1 := func(h http.HandlerFunc) http.HandlerFunc { return s.requireAuth(h) }
 	// authAdmin requires authentication + a valid admin elevation record
 	// (PrincipalFlagAdmin AND an unexpired entry in session_elevations).

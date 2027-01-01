@@ -301,6 +301,9 @@ func (s *Server) handlePutSubmission(w http.ResponseWriter, r *http.Request) {
 	if !requireSelfOnly(w, r, caller, identity.PrincipalID) {
 		return
 	}
+	if !s.requireSelfServiceElevation(w, r, caller) {
+		return
+	}
 
 	var req submissionPutRequest
 	if !decodeJSONBody(w, r, &req) {

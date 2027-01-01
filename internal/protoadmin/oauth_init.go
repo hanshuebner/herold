@@ -162,6 +162,9 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 	if !requireSelfOnly(w, r, caller, ownerID) {
 		return
 	}
+	if !s.requireSelfServiceElevation(w, r, caller) {
+		return
+	}
 
 	providerName := strings.ToLower(r.URL.Query().Get("provider"))
 	if providerName == "" {

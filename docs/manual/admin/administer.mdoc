@@ -293,6 +293,15 @@ sudo -u herold herold --system-config /etc/herold/system.toml \
 - TOTP is untouched. If the authenticator is lost as well, use
   `herold recover --reset-totp` (below).
 
+### Admin operations need a confirmation
+
+In a web session, every operation on another account (password, API
+keys, TOTP, sign-in providers, sessions, quota, flags, deletion) and
+every change of quota or flags needs an active confirmation by TOTP code
+or at a second-factor provider. API keys with the `admin` scope, which
+the CLI uses, work without one; a key without that scope cannot act on
+another account.
+
 ### Set quota
 
 ```bash

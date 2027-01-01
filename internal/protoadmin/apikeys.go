@@ -241,6 +241,10 @@ func (s *Server) handleDeleteAPIKey(w http.ResponseWriter, r *http.Request) {
 			"api key not found", "")
 		return
 	}
+	// Another account's key is an admin operation (REQ-AUTH-74).
+	if !owned && !s.requireAdminElevation(w, r, caller) {
+		return
+	}
 	if err := s.store.Meta().DeleteAPIKey(r.Context(), store.APIKeyID(n)); err != nil {
 		s.writeStoreError(w, r, err)
 		return

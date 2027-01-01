@@ -241,6 +241,12 @@ func (s *Server) handlePatchPrincipal(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
+	// Quota and flags are admin operations, on the caller's own account too
+	// (REQ-AUTH-74).
+	if (req.QuotaBytes != nil || req.Flags != nil) && caller.Flags.Has(store.PrincipalFlagAdmin) &&
+		!s.requireAdminElevation(w, r, caller) {
+		return
+	}
 	// The row is read, checked and written under the lock: an admin grant
 	// relies on a second factor that no concurrent change may remove.
 	s.secondFactorMu.Lock()

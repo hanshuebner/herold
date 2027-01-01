@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/hanshuebner/herold/internal/auth"
@@ -96,7 +97,11 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			Scopes:      scope,
 			Listener:    listenerTag,
 		})
-		next(w, r.WithContext(ctx))
+		r = r.WithContext(ctx)
+		if !s.gateOtherAccount(w, r, principal) {
+			return
+		}
+		next(w, r)
 	}
 }
 
@@ -642,63 +647,82 @@ func (s *Server) requireElevation(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 
-		// Distinguish Bearer callers (Authorization header) from cookie callers.
-		if r.Header.Get("Authorization") != "" {
-			// API-key caller: gate on ScopeAdmin in the credential.
-			// A principal that is admin in the DB but used a limited-scope
-			// key (e.g. mail.send) is still rejected — the scope is the
-			// effective grant, not the DB flag.
-			ac := auth.FromContext(r.Context())
-			if ac != nil && ac.Scopes.Has(auth.ScopeAdmin) {
-				// Bearer admin with ScopeAdmin: bypass elevation check.
-				next(w, r)
-				return
-			}
-			// Bearer caller without ScopeAdmin: 403 insufficient_scope
-			// (REQ-AUTH-SCOPE-02, REQ-OPS-86).
-			lg.WarnContext(r.Context(), "protoadmin.scope_denied",
-				"activity", observe.ActivityAudit,
-				"actor_id", caller.ID,
-				"method", r.Method,
-				"path", r.URL.Path,
-				"reason", "Bearer caller lacks ScopeAdmin")
-			writeProblem(w, r, http.StatusForbidden,
-				"insufficient_scope", "admin scope required", "")
+		if !s.requireAdminElevation(w, r, caller) {
 			return
 		}
-
-		// Cookie-authenticated callers must have a live elevation record.
-		sessID := s.sessionIDFromRequest(r)
-		if sessID == "" {
-			// requireAuth already validated the cookie; a missing sessID here
-			// means the signing key is unset (test fixture without a session
-			// key). Defensive: treat as unauthenticated.
-			writeProblem(w, r, http.StatusUnauthorized,
-				"unauthorized", "authentication required", "")
-			return
-		}
-		_, err := s.store.Meta().GetActiveElevation(r.Context(), sessID, s.clk.Now().UnixMicro())
-		if err != nil {
-			// No active elevation: respond with the typed step_up_required body.
-			lg.WarnContext(r.Context(), "protoadmin.elevation_required",
-				"activity", observe.ActivityAudit,
-				"actor_id", caller.ID,
-				"method", r.Method,
-				"path", r.URL.Path)
-			s.writeStepUpRequired(w, r, caller, "admin")
-			return
-		}
-
-		// The caller is a genuinely-admin principal (checked above) with a
-		// genuinely active elevation record for this session: slide the
-		// idle deadline forward so continued admin-SPA activity keeps the
-		// elevation alive past its originally granted deadline instead of
-		// interrupting the operator mid-task (REQ-AUTH-74, issue #225).
-		// Best-effort -- a failure here must not fail the in-flight request.
-		s.extendElevation(r.Context(), sessID)
-
 		next(w, r)
 	}
+}
+
+// gateOtherAccount applies the admin elevation requirement to an admin's
+// request on another account. It runs inside requireAuth, so it covers
+// every route whose path names an account as {pid}, whatever the handler
+// checks itself (REQ-AUTH-74). A caller without the admin flag passes
+// through to the handler, which refuses it.
+func (s *Server) gateOtherAccount(w http.ResponseWriter, r *http.Request, caller store.Principal) bool {
+	raw := r.PathValue("pid")
+	if raw == "" || !caller.Flags.Has(store.PrincipalFlagAdmin) {
+		return true
+	}
+	if pid, err := strconv.ParseUint(raw, 10, 64); err != nil || store.PrincipalID(pid) == caller.ID {
+		return true
+	}
+	return s.requireAdminElevation(w, r, caller)
+}
+
+// requireAdminElevation admits an admin operation of caller, an admin: a
+// Bearer credential with ScopeAdmin, or a cookie session with an active
+// elevation. It returns false after writing the refusal.
+func (s *Server) requireAdminElevation(w http.ResponseWriter, r *http.Request, caller store.Principal) bool {
+	lg := s.loggerFrom(r.Context())
+	// Distinguish Bearer callers (Authorization header) from cookie callers.
+	if r.Header.Get("Authorization") != "" {
+		// API-key caller: gate on ScopeAdmin in the credential. A principal
+		// that is admin in the DB but used a limited-scope key (e.g.
+		// mail.send) is still rejected -- the scope is the effective grant.
+		if ac := auth.FromContext(r.Context()); ac != nil && ac.Scopes.Has(auth.ScopeAdmin) {
+			return true
+		}
+		// REQ-AUTH-SCOPE-02, REQ-OPS-86.
+		lg.WarnContext(r.Context(), "protoadmin.scope_denied",
+			"activity", observe.ActivityAudit,
+			"actor_id", caller.ID,
+			"method", r.Method,
+			"path", r.URL.Path,
+			"reason", "Bearer caller lacks ScopeAdmin")
+		writeProblem(w, r, http.StatusForbidden,
+			"insufficient_scope", "admin scope required", "")
+		return false
+	}
+
+	// Cookie-authenticated callers must have a live elevation record.
+	sessID := s.sessionIDFromRequest(r)
+	if sessID == "" {
+		// requireAuth already validated the cookie; a missing sessID here
+		// means the signing key is unset (test fixture without a session
+		// key). Defensive: treat as unauthenticated.
+		writeProblem(w, r, http.StatusUnauthorized,
+			"unauthorized", "authentication required", "")
+		return false
+	}
+	if _, err := s.store.Meta().GetActiveElevation(r.Context(), sessID, s.clk.Now().UnixMicro()); err != nil {
+		// No active elevation: respond with the typed step_up_required body.
+		lg.WarnContext(r.Context(), "protoadmin.elevation_required",
+			"activity", observe.ActivityAudit,
+			"actor_id", caller.ID,
+			"method", r.Method,
+			"path", r.URL.Path)
+		s.writeStepUpRequired(w, r, caller, "admin")
+		return false
+	}
+	// The caller is a genuinely-admin principal with a genuinely active
+	// elevation record for this session: slide the idle deadline forward so
+	// continued admin-SPA activity keeps the elevation alive past its
+	// originally granted deadline instead of interrupting the operator
+	// mid-task (REQ-AUTH-74, issue #225). Best-effort -- a failure here
+	// must not fail the in-flight request.
+	s.extendElevation(r.Context(), sessID)
+	return true
 }
 
 // extendElevation slides sessID's elevation idle deadline forward to
