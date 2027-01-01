@@ -720,6 +720,13 @@ func (sess *session) cmdMAIL(rest string) bool {
 		sess.writeReply(fmt.Sprintf("552 5.3.4 message size %d exceeds limit %d", params.size, sess.srv.opts.MaxMessageSize))
 		return false
 	}
+	// The null reverse-path names no sender (MDNs use it, RFC 8098 §3);
+	// the From header check at end of data covers such a message.
+	if addr != "" && sess.isSubmission() {
+		if !sess.checkSender(addr, "553", "envelope sender") {
+			return false
+		}
+	}
 	sess.resetEnvelope()
 	sess.envelope.mailFrom = addr
 	sess.envelope.mailFromParams = params

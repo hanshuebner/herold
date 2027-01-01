@@ -23,6 +23,8 @@ package protosmtp
 import (
 	"strings"
 	"testing"
+
+	"github.com/hanshuebner/herold/internal/mailparse"
 )
 
 // noCRLF returns an error description if s embeds a CR or LF byte.
@@ -263,5 +265,43 @@ func FuzzRcptParams(f *testing.F) {
 		}
 		assertNoCRLF(t, "notify", out.notify)
 		assertNoCRLF(t, "orcpt", out.orcpt)
+	})
+}
+
+// FuzzSubmissionSender drives the two readers of client data behind the
+// submission sender check (REQ-FLOW-41): the bare-CR scan over the raw
+// message and the From address-list parser, whose addresses are quoted
+// into a reply line.
+func FuzzSubmissionSender(f *testing.F) {
+	for _, s := range []string{
+		"alice@example.test",
+		"Büro <büro@example.test>, b@example.test",
+		"Team: a@example.test, b@example.test;",
+		"undisclosed:;",
+		"=?utf-8?q?a@b_(?= <c@d> =?utf-8?q?)?=",
+		`"a@b"@example.test`,
+		"a\r\n\r\nb",
+		"a\rb\r\n",
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		if len(s) > maxCmdLineBytes {
+			t.Skip()
+		}
+		headerHasBareCR([]byte(s))
+		addrs, err := mailparse.ParseAddressListHeader(s)
+		if err != nil {
+			return
+		}
+		for _, a := range addrs {
+			out := replySafe(a.Address)
+			if strings.ContainsAny(out, "\r\n") {
+				t.Fatalf("replySafe kept a line break: %q", out)
+			}
+			if len(out) > maxReplyAddrBytes {
+				t.Fatalf("replySafe length %d", len(out))
+			}
+		}
 	})
 }

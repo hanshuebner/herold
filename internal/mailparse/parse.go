@@ -1126,6 +1126,21 @@ func buildEnvelopeFromHeaders(h Headers, decodedSubject string, wd *mime.WordDec
 	return out
 }
 
+// ParseAddressListHeader parses the raw value of an address header
+// (From, Sender, ...) as an RFC 5322 address-list with RFC 6532 UTF-8.
+// RFC 2047 encoded words are decoded only where the grammar allows them,
+// so an encoded word cannot change which addresses the field names.
+// Groups are flattened to their members. A value that does not parse is
+// an error; an empty group yields no addresses.
+func ParseAddressListHeader(raw string) ([]mail.Address, error) {
+	p := mail.AddressParser{WordDecoder: newHeaderWordDecoder()}
+	addrs, err := p.ParseList(raw)
+	if err != nil {
+		return nil, fmt.Errorf("mailparse: address list: %w", err)
+	}
+	return derefAddrs(addrs), nil
+}
+
 // derefAddrs dereferences mail.ParseAddressList's []*mail.Address into a
 // plain slice. Name and Address are stripped of any NUL byte as a second
 // line of defense: callers are expected to have already sanitized the

@@ -190,6 +190,30 @@ func CheckFrom(ctx context.Context, chk Checker, p store.Principal, key *store.A
 	return Decision{Allowed: true}, nil
 }
 
+// CheckSignedIn applies CheckFrom to every account the signed-in
+// principal reaches: p itself, then each of its sub-accounts
+// (REQ-SUBACCT-02 makes the parent's sign-in the way to them). It serves
+// surfaces that name no account, such as SMTP submission. addr follows
+// CheckFrom's contract.
+func CheckSignedIn(ctx context.Context, meta store.Metadata, p store.Principal, addr string) (Decision, error) {
+	chk := StoreChecker{Meta: meta}
+	dec, err := CheckFrom(ctx, chk, p, nil, addr)
+	if err != nil || dec.Allowed {
+		return dec, err
+	}
+	subs, err := meta.ListSubPrincipals(ctx, p.ID)
+	if err != nil {
+		return dec, fmt.Errorf("sendpolicy: list sub-accounts: %w", err)
+	}
+	for _, sub := range subs {
+		subDec, err := CheckFrom(ctx, chk, sub, nil, addr)
+		if err != nil || subDec.Allowed {
+			return subDec, err
+		}
+	}
+	return dec, nil
+}
+
 // splitAddr splits "local@domain" into its two parts.  Returns ok==false
 // when no '@' is present or when either part is empty.
 func splitAddr(addr string) (local, domain string, ok bool) {
