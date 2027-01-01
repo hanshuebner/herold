@@ -377,6 +377,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// Principal-scoped live status: authenticated user sees only their own
 	// accounts' worker status (re #138, REQ-IMAP-IMP-65).
 	mux.HandleFunc("GET /api/v1/me/imap-imports/status", auth1(s.handleIMAPImportMyStatus))
+	mux.HandleFunc("GET /api/v1/me/external-accounts", auth1(s.handleListExternalAccounts))
 
 	// Mailbox ACL administration (REQ-PROTO-33, REQ-AUTH-63). The
 	// matching IMAP wire surface lives in internal/protoimap/acl.go;
@@ -602,6 +603,7 @@ func (s *Server) RegisterSelfServiceRoutes(mux *http.ServeMux) {
 	// Returns the authenticated caller's own workers; cannot read other
 	// principals' status.
 	mux.HandleFunc("GET /api/v1/me/imap-imports/status", auth1(s.handleIMAPImportMyStatus))
+	mux.HandleFunc("GET /api/v1/me/external-accounts", auth1(s.handleListExternalAccounts))
 }
 
 // SelfServiceHandler returns the self-service route set wrapped in the

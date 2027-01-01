@@ -101,9 +101,10 @@ type Server struct {
 	certPEM        []byte
 	expectUsername string
 
-	mu         sync.Mutex
-	messages   []Message
-	rejectAuth bool
+	mu           sync.Mutex
+	messages     []Message
+	rejectAuth   bool
+	throttleAuth bool
 
 	wg     sync.WaitGroup
 	closed chan struct{}
@@ -241,6 +242,20 @@ func (s *Server) SetRejectAuth(reject bool) {
 	s.mu.Lock()
 	s.rejectAuth = reject
 	s.mu.Unlock()
+}
+
+// SetThrottleAuth makes the server answer every AUTH command with a temporary
+// 454, as a provider throttling sign-ins does.
+func (s *Server) SetThrottleAuth(throttle bool) {
+	s.mu.Lock()
+	s.throttleAuth = throttle
+	s.mu.Unlock()
+}
+
+func (s *Server) authThrottled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.throttleAuth
 }
 
 func (s *Server) authRejected() bool {
@@ -432,6 +447,10 @@ func (s *Server) handleAuth(sess *session, rest string, write func(string), read
 		return
 	}
 	mech := strings.ToUpper(fields[0])
+	if s.authThrottled() {
+		write("454 4.7.0 too many login attempts, try again later")
+		return
+	}
 	switch mech {
 	case "PLAIN":
 		var ir string
