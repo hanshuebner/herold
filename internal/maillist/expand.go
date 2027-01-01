@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/mailauth"
@@ -160,6 +161,11 @@ type ExpandInput struct {
 	// it keys the per-member submissions, and an existing held post or
 	// archive copy of the message is reused.
 	IdempotencyPrefix string
+	// visited names lists that have had the post through an earlier
+	// delivery, carried by a post a nested list held. delivered names
+	// those of them whose members have a copy.
+	visited   []store.MailingListID
+	delivered []store.MailingListID
 }
 
 // DropReason enumerates why Expand declined to fan out a post.
@@ -215,6 +221,17 @@ type ExpandResult struct {
 	Held bool
 	// HeldPostID identifies the held-post row when Held is true.
 	HeldPostID store.MailingListHeldPostID
+	// NestedRefused names, for each nested list that did not take the
+	// post, the limit or policy that refused it.
+	NestedRefused []string
+}
+
+// rejectReason is the reason the posting policy of ml refuses a post.
+func rejectReason(ml store.MailingList) DropReason {
+	if ml.PostingPolicy == store.MailingListPostingAnnounceOnly {
+		return DropReasonNotAnnouncer
+	}
+	return DropReasonNotMember
 }
 
 // Expand runs the REQ-MLIST-30..32 loop/abuse guards and, if the post
@@ -259,10 +276,7 @@ func (e *Expander) Expand(ctx context.Context, in ExpandInput) (ExpandResult, er
 	}
 	switch decision {
 	case PostReject:
-		reason := DropReasonNotMember
-		if ml.PostingPolicy == store.MailingListPostingAnnounceOnly {
-			reason = DropReasonNotAnnouncer
-		}
+		reason := rejectReason(ml)
 		e.audit(ctx, ml, "maillist.post.rejected", fmt.Sprintf("reason=%s policy=%s from=%s", reason, ml.PostingPolicy, posterAddress(in.Parsed)))
 		observe.MailingListFanoutTotal.WithLabelValues(listLabel, string(reason)).Inc()
 		e.Logger.InfoContext(ctx, "maillist: post rejected by posting policy",
@@ -284,7 +298,7 @@ func (e *Expander) Expand(ctx context.Context, in ExpandInput) (ExpandResult, er
 		return ExpandResult{Held: true, HeldPostID: held.ID}, nil
 	}
 
-	return e.fanOut(ctx, ml, in)
+	return e.deliver(ctx, ml, in)
 }
 
 // fanOut shapes one fan-out copy (REQ-MLIST-20..24) and submits it to
@@ -294,12 +308,12 @@ func (e *Expander) Expand(ctx context.Context, in ExpandInput) (ExpandResult, er
 // one shaped byte slice reused across every Submit call. The queue's
 // content-addressed blob store dedups that identical slice down to one
 // stored blob (REQ-MLIST-11) regardless of how many Submit calls
-// reference it. Called for an ALLOWED post from Expand, and again from
-// ApproveHeldPost (hold.go) once an owner/moderator approves a held
-// post -- the SAME tail either way, so an approved post's List-*
-// headers, VERP, ARC seal, and archive filing are identical to a post
-// that was never held.
-func (e *Expander) fanOut(ctx context.Context, ml store.MailingList, in ExpandInput) (ExpandResult, error) {
+// reference it. Called by deliver for the posted list and for each
+// list nested in it, on the same tail for a post admitted at once and
+// one approved after a hold. A member that is a list's posting address
+// is handed back through w for deliver to expand; an address w already
+// has a copy for is skipped.
+func (e *Expander) fanOut(ctx context.Context, ml store.MailingList, in ExpandInput, w *walk) (ExpandResult, error) {
 	start := e.Clock.Now()
 	listLabel := ml.PostingAddress
 
@@ -356,7 +370,7 @@ func (e *Expander) fanOut(ctx context.Context, ml store.MailingList, in ExpandIn
 			slog.String("list", listLabel))
 	}
 
-	memberCount := 0
+	memberCount, rosterCount := 0, 0
 	err := store.StreamActiveEachMembers(ctx, e.Meta, ml.ID, func(m store.MailingListMember) error {
 		addr, aerr := e.memberAddress(ctx, m)
 		if aerr != nil {
@@ -365,6 +379,19 @@ func (e *Expander) fanOut(ctx context.Context, ml store.MailingList, in ExpandIn
 				slog.String("list", listLabel),
 				slog.Uint64("member_id", uint64(m.ID)),
 				slog.String("err", aerr.Error()))
+			return nil
+		}
+		rosterCount++
+		member, lerr := e.Meta.GetMailingListByPostingAddress(ctx, addr)
+		switch {
+		case lerr == nil:
+			w.next = append(w.next, member)
+			return nil
+		case !errors.Is(lerr, store.ErrNotFound):
+			return fmt.Errorf("maillist: member list lookup: %w", lerr)
+		}
+		key := strings.ToLower(addr)
+		if w.addressed[key] {
 			return nil
 		}
 		mailFrom, mfErr := e.bounceMailFrom(ml, m.ID)
@@ -420,6 +447,7 @@ func (e *Expander) fanOut(ctx context.Context, ml store.MailingList, in ExpandIn
 			// idempotency key collapsed this Submit to a no-op rather
 			// than mailing them twice. That is success, not failure --
 			// count the member and move on without a warning log.
+			w.addressed[key] = true
 			memberCount++
 			return nil
 		}
@@ -431,6 +459,7 @@ func (e *Expander) fanOut(ctx context.Context, ml store.MailingList, in ExpandIn
 				slog.String("err", serr.Error()))
 			return nil
 		}
+		w.addressed[key] = true
 		memberCount++
 		return nil
 	})
@@ -443,7 +472,7 @@ func (e *Expander) fanOut(ctx context.Context, ml store.MailingList, in ExpandIn
 		outcome = unsealedOutcome
 	}
 	observe.MailingListFanoutTotal.WithLabelValues(listLabel, outcome).Add(float64(memberCount))
-	observe.MailingListMembers.WithLabelValues(listLabel, string(store.MailingListMemberActive)).Set(float64(memberCount))
+	observe.MailingListMembers.WithLabelValues(listLabel, string(store.MailingListMemberActive)).Set(float64(rosterCount))
 	observe.MailingListExpandSeconds.WithLabelValues(listLabel).Observe(e.Clock.Now().Sub(start).Seconds())
 	e.Logger.InfoContext(ctx, "maillist: fan-out complete",
 		slog.String("activity", observe.ActivityUser),

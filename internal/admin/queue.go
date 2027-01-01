@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 
 	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/directory"
@@ -312,6 +313,15 @@ func (d loopbackDeliverer) postToList(ctx context.Context, req queue.DeliveryReq
 			Code:         552,
 			EnhancedCode: "5.3.4",
 			Detail:       "message exceeds the size limit of " + res.list.PostingAddress,
+		}, nil
+	}
+	if len(result.NestedRefused) > 0 {
+		return queue.DeliveryOutcome{
+			Status:       queue.DeliveryStatusPermanent,
+			Code:         550,
+			EnhancedCode: "5.7.1",
+			Detail: "the members of " + res.list.PostingAddress + " have the post; a nested list refused it: the " +
+				strings.Join(result.NestedRefused, ", the "),
 		}, nil
 	}
 	// Fanned out, held for moderation, or dropped by a loop guard.

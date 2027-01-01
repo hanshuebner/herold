@@ -384,24 +384,6 @@ func TestMailingListPost_RelayedForgeryRefused(t *testing.T) {
 	})
 }
 
-// Two lists that are members of each other: the other list drops a
-// fan-out copy (REQ-MLIST-31).
-func TestMailingListPost_ListMemberOfList(t *testing.T) {
-	forListPostBackends(t, func(t *testing.T, backend string) {
-		h := startListPostServer(t, backend)
-		h.addList(t, "news", h.bob, store.MailingListPostingOpen, listPostExternal, h.addr("other"))
-		h.addList(t, "other", h.bob, store.MailingListPostingOpen, "second@example.net", h.addr("news"))
-		h.submit(t, "send_api", h.addr("news"))
-		h.settle(t)
-		if n := len(h.sinkCopies(listPostExternal)); n != 1 {
-			t.Errorf("first list member copies = %d, want 1", n)
-		}
-		if n := len(h.sinkCopies("second@example.net")); n != 0 {
-			t.Errorf("inner list member copies = %d, want 0", n)
-		}
-	})
-}
-
 // A member whose Sieve script redirects to the list does not loop.
 func TestMailingListPost_SieveRedirect(t *testing.T) {
 	forListPostBackends(t, func(t *testing.T, backend string) {

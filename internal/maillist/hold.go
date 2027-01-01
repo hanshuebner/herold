@@ -37,6 +37,17 @@ import (
 // is held rather than delivered, unsealed, or dropped (REQ-MLIST-80).
 const heldOutcome = "held"
 
+// heldContext is what a held post keeps of its arrival, stored in the
+// row's AuthResultsJSON: the authentication verdict, the authenticated
+// poster, the lists that have had the post, and those among them that
+// delivered it. Approval judges nested lists by these.
+type heldContext struct {
+	mailauth.AuthResults
+	Poster    *store.PrincipalID    `json:"herold_poster,omitempty"`
+	Visited   []store.MailingListID `json:"herold_visited_lists,omitempty"`
+	Delivered []store.MailingListID `json:"herold_delivered_lists,omitempty"`
+}
+
 // holdPost persists in's raw bytes as a new held-post row (REQ-MLIST-80)
 // awaiting an owner/moderator decision. The blob is IncRef'd atomically
 // with the row insert (store.Metadata.InsertMailingListHeldPost's own
@@ -58,7 +69,12 @@ func (e *Expander) holdPost(ctx context.Context, ml store.MailingList, in Expand
 			return prior, nil
 		}
 	}
-	authJSON, err := json.Marshal(in.Auth)
+	authJSON, err := json.Marshal(heldContext{
+		AuthResults: in.Auth,
+		Poster:      in.SubmissionPrincipalID,
+		Visited:     in.visited,
+		Delivered:   in.delivered,
+	})
 	if err != nil {
 		// mailauth.AuthResults is plain typed fields; marshalling cannot
 		// fail in practice. Fall back to an empty object rather than
@@ -201,19 +217,22 @@ func (e *Expander) ApproveHeldPost(ctx context.Context, id store.MailingListHeld
 	if err != nil {
 		return ExpandResult{}, fmt.Errorf("maillist: reparse held post %d: %w", id, err)
 	}
-	var auth mailauth.AuthResults
+	var hc heldContext
 	if held.AuthResultsJSON != "" {
 		// Best effort: a decode failure (should not occur -- holdPost
 		// always writes valid JSON) degrades to an empty "prior" hop for
 		// ARC-sealing rather than blocking the approval.
-		_ = json.Unmarshal([]byte(held.AuthResultsJSON), &auth)
+		_ = json.Unmarshal([]byte(held.AuthResultsJSON), &hc)
 	}
-	res, err := e.fanOut(ctx, ml, ExpandInput{
-		List:       ml,
-		Parsed:     parsed,
-		Raw:        raw,
-		Auth:       auth,
-		HeldPostID: id,
+	res, err := e.deliver(ctx, ml, ExpandInput{
+		List:                  ml,
+		Parsed:                parsed,
+		Raw:                   raw,
+		Auth:                  hc.AuthResults,
+		SubmissionPrincipalID: hc.Poster,
+		HeldPostID:            id,
+		visited:               hc.Visited,
+		delivered:             hc.Delivered,
 	})
 	if err != nil {
 		// fanOut itself failed outright (not a per-member skip, which

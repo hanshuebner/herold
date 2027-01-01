@@ -3,6 +3,7 @@ package protosmtp
 import (
 	"context"
 	"log/slog"
+	"strings"
 
 	"github.com/hanshuebner/herold/internal/mailauth"
 	"github.com/hanshuebner/herold/internal/maillist"
@@ -72,6 +73,15 @@ func (sess *session) expandMailingList(
 			slog.String("list", ml.PostingAddress),
 			slog.String("err", err.Error()))
 		return
+	}
+	if len(result.NestedRefused) > 0 {
+		// The transaction is accepted and the outer list has the post; a
+		// nested refusal ends like a refusal by the posted list, without
+		// a notice.
+		sess.log.InfoContext(ctx, "maillist: post refused by a nested list",
+			slog.String("activity", observe.ActivitySystem),
+			slog.String("list", ml.PostingAddress),
+			slog.String("refused", strings.Join(result.NestedRefused, ", ")))
 	}
 	if result.Dropped {
 		sess.log.InfoContext(ctx, "maillist: post dropped by guard",
