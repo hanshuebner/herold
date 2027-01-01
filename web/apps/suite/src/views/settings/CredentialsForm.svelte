@@ -26,6 +26,7 @@
   import { toast } from '../../lib/toast/toast.svelte';
   import { confirm } from '../../lib/dialog/confirm.svelte';
   import { credentials, type CredentialDTO, type CredentialKind } from '../../lib/settings/credentials.svelte';
+  import { hasDate } from '@herold/design-system/dates';
   import { holdAutoRedirect } from '../../lib/auth/auto-redirect';
   import { localeTag, t } from '../../lib/i18n/i18n.svelte';
   import Button from '@herold/design-system/Button.svelte';
@@ -37,7 +38,7 @@
   });
 
   function formatDate(iso: string | undefined): string {
-    if (!iso) return '—';
+    if (!hasDate(iso)) return '—';
     const d = new Date(iso);
     if (isNaN(d.getTime())) return iso;
     return d.toLocaleString(localeTag(), {
@@ -173,7 +174,7 @@
             <div class="credential-meta">
               <span>{t('settings.credentials.ip')}: {c.last_seen_ip || '—'}</span>
               <span>{t('settings.credentials.createdAt')}: {formatDate(c.created_at)}</span>
-              <span>{t('settings.credentials.lastUsed')}: {formatDate(c.last_used_at)}</span>
+              <span>{t('settings.credentials.lastUsed')}: {hasDate(c.last_used_at) ? formatDate(c.last_used_at) : t('settings.credentials.never')}</span>
             </div>
           </div>
           <div class="credential-actions">
@@ -201,7 +202,7 @@
             <div class="credential-title">{rowTitle(c)}</div>
             <div class="credential-meta">
               <span>{t('settings.credentials.createdAt')}: {formatDate(c.created_at)}</span>
-              <span>{t('settings.credentials.lastUsed')}: {formatDate(c.last_used_at)}</span>
+              <span>{t('settings.credentials.lastUsed')}: {hasDate(c.last_used_at) ? formatDate(c.last_used_at) : t('settings.credentials.never')}</span>
             </div>
           </div>
           <div class="credential-actions">
@@ -223,7 +224,7 @@
             <div class="credential-title">{rowTitle(c)}</div>
             <div class="credential-meta">
               <span>{t('settings.credentials.createdAt')}: {formatDate(c.created_at)}</span>
-              <span>{t('settings.credentials.lastUsed')}: {formatDate(c.last_used_at)}</span>
+              <span>{t('settings.credentials.lastUsed')}: {hasDate(c.last_used_at) ? formatDate(c.last_used_at) : t('settings.credentials.never')}</span>
               <span>{t('settings.credentials.expiresAt')}: {formatDate(c.expires_at)}</span>
             </div>
           </div>

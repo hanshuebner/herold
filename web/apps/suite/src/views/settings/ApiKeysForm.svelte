@@ -26,6 +26,7 @@
     UnauthenticatedError,
   } from '../../lib/api/client';
   import { localeTag, t } from '../../lib/i18n/i18n.svelte';
+  import { hasDate } from '@herold/design-system/dates';
   import Button from '@herold/design-system/Button.svelte';
 
   // End-user scopes available for key creation. Sorted to match AllEndUserScopes
@@ -333,9 +334,11 @@
         <div class="key-info">
           <span class="key-name">{key.label}</span>
           <span class="key-meta">{t('settings.apiKeys.createdAt', { date: formatDate(key.created_at) })}</span>
-          {#if key.last_used_at}
-            <span class="key-meta">{t('settings.apiKeys.lastUsed', { date: formatDate(key.last_used_at) })}</span>
-          {/if}
+          <span class="key-meta">
+            {hasDate(key.last_used_at)
+              ? t('settings.apiKeys.lastUsed', { date: formatDate(key.last_used_at) })
+              : t('settings.apiKeys.neverUsed')}
+          </span>
         </div>
         <Button variant="danger" compact onclick={() => void revokeKey(key.id)}>
           {t('settings.apiKeys.revoke')}

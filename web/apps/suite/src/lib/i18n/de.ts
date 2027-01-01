@@ -1288,6 +1288,7 @@ export const de = {
   'settings.apiKeys.empty': 'Noch keine API-Schlüssel.',
   'settings.apiKeys.createdAt': 'Erstellt {date}',
   'settings.apiKeys.lastUsed': 'Zuletzt verwendet {date}',
+  'settings.apiKeys.neverUsed': 'Zuletzt verwendet: nie',
   'settings.apiKeys.revoke': 'Widerrufen',
   'settings.apiKeys.revokeTitle': 'Diesen API-Schlüssel widerrufen?',
   'settings.apiKeys.revokeMessage':
@@ -1321,6 +1322,7 @@ export const de = {
   'settings.credentials.ip': 'IP-Adresse',
   'settings.credentials.createdAt': 'Erstellt',
   'settings.credentials.lastUsed': 'Zuletzt verwendet',
+  'settings.credentials.never': 'nie',
   'settings.credentials.expiresAt': 'Läuft ab',
   'settings.credentials.revoke': 'Widerrufen',
   'settings.credentials.signOut': 'Abmelden',

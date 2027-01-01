@@ -256,6 +256,7 @@ export const en = {
   'principalDetail.apikeys.new': 'New API key',
   'principalDetail.apikeys.created': 'Created {date}',
   'principalDetail.apikeys.lastUsed': 'Last used {date}',
+  'principalDetail.apikeys.neverUsed': 'Last used: never',
   'principalDetail.apikeys.revoke': 'Revoke',
   'principalDetail.apikeys.empty': 'No API keys.',
   'principalDetail.apikeys.dialogTitle': 'New API key',

@@ -254,6 +254,7 @@ export const de = {
   'principalDetail.apikeys.new': 'Neuer API-Schlüssel',
   'principalDetail.apikeys.created': 'Erstellt {date}',
   'principalDetail.apikeys.lastUsed': 'Zuletzt verwendet {date}',
+  'principalDetail.apikeys.neverUsed': 'Zuletzt verwendet: nie',
   'principalDetail.apikeys.revoke': 'Widerrufen',
   'principalDetail.apikeys.empty': 'Keine API-Schlüssel.',
   'principalDetail.apikeys.dialogTitle': 'Neuer API-Schlüssel',

@@ -6,7 +6,11 @@
  * browser-resolved (no timeZone key in any format options object).
  * Hour-bearing format presets force a 24-hour clock via hour12:false
  * regardless of locale.
+ *
+ * A zero date (a time that never happened) formats as the empty string.
  */
+
+import { isZeroDate } from '@herold/design-system/dates';
 
 /**
  * Format an ISO 8601 timestamp as a relative time string using the browser's
@@ -16,7 +20,7 @@
  * parsing fails.
  */
 export function formatRelative(iso: string | null | undefined): string {
-  if (!iso) return '';
+  if (!iso || isZeroDate(iso)) return '';
   const d = new Date(iso);
   if (isNaN(d.getTime())) return iso;
 
@@ -94,7 +98,7 @@ export function formatAbsolute(
   iso: string | null | undefined,
   opts: Intl.DateTimeFormatOptions = DATE_TIME_WITH_SECONDS,
 ): string {
-  if (!iso) return '';
+  if (!iso || isZeroDate(iso)) return '';
   const d = new Date(iso);
   if (isNaN(d.getTime())) return iso;
   return d.toLocaleString(undefined, opts);
@@ -108,7 +112,7 @@ export function formatAbsolute(
  * parsing fails.
  */
 export function formatDateOnly(iso: string | null | undefined): string {
-  if (!iso) return '';
+  if (!iso || isZeroDate(iso)) return '';
   const d = new Date(iso);
   if (isNaN(d.getTime())) return iso;
   return d.toLocaleDateString(undefined, DATE_ONLY);

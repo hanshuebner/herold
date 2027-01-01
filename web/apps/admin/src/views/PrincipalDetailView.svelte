@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hasDate } from '@herold/design-system/dates';
   import { principalDetail } from '../lib/principals/principal-detail.svelte';
   import { auth } from '../lib/auth/auth.svelte';
   import { router } from '../lib/router/router.svelte';
@@ -646,9 +647,11 @@
                       </div>
                     {/if}
                     <span class="key-meta">{t('principalDetail.apikeys.created', { date: formatDate(key.created_at) })}</span>
-                    {#if key.last_used_at}
-                      <span class="key-meta">{t('principalDetail.apikeys.lastUsed', { date: formatDate(key.last_used_at) })}</span>
-                    {/if}
+                    <span class="key-meta">
+                      {hasDate(key.last_used_at)
+                        ? t('principalDetail.apikeys.lastUsed', { date: formatDate(key.last_used_at) })
+                        : t('principalDetail.apikeys.neverUsed')}
+                    </span>
                   </div>
                   <button
                     type="button"
