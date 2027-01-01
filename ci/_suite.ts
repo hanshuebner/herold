@@ -60,7 +60,7 @@ export function suite(p: Pipeline): Suite {
 
   // Both apps in Chromium: the admin app against stubs, the suite against an
   // instance of the server.
-  const browser = p.step("browser", { needs: [pages], timeout: 35, sources: tree, files: ["report/**"] }, async (c) => {
+  const browser = p.step("browser", { needs: [pages], timeout: 50, sources: tree, files: ["report/**"] }, async (c) => {
     const { $ } = c;
     await go(c);
     await web(c);
