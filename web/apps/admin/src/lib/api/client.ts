@@ -185,6 +185,9 @@ async function request<T>(
       if (parts.length === 0 && errBody.message) parts.push(errBody.message);
       if (parts.length === 0 && errBody.error) parts.push(errBody.error);
       errorMessage = parts.length > 0 ? parts.join(': ') : `HTTP ${response.status}`;
+      if (typeof problem.type === 'string' && problem.type.endsWith('/last_super_admin')) {
+        errorMessage = t('principals.error.lastSuperAdmin');
+      }
       if (problem.totp_enrollment_required === true) {
         errorMessage = t('secondFactor.required.grant');
       }

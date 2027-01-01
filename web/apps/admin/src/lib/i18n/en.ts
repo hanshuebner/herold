@@ -231,6 +231,7 @@ export const en = {
   'principalDetail.profile.displayName': 'Display name',
   'principalDetail.profile.quota': 'Quota (bytes)',
   'principalDetail.profile.admin': 'Admin',
+  'principalDetail.profile.superAdmin': 'Super-administrator',
   'principalDetail.profile.disabled': 'Disabled',
   'principalDetail.profile.ignoreLimits': 'Ignore download limits',
   'principalDetail.profile.saving': 'Saving...',
@@ -1091,6 +1092,8 @@ export const en = {
   'apps.error.removeFailed': 'Failed to remove the app',
   'secondFactor.required.grant':
     'Not changed. An account needs a second factor before it gets administrator rights. Its owner first sets up TOTP, or links a sign-in provider that counts as a second factor.',
+  'principals.error.lastSuperAdmin':
+    'Not changed. The last super-administrator must remain. Make another account super-administrator first.',
   'secondFactor.refused.totp': 'Not switched off. An administrator needs a second factor, and these accounts would have none: {accounts}. First link a sign-in provider that counts as a second factor, or remove the administrator role.',
   'secondFactor.refused.change': 'Not changed. An administrator needs a second factor, and these accounts would have none: {accounts}. First set up TOTP for them or remove their administrator role, then try again.',
 };

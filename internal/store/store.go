@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 )
@@ -19,6 +20,11 @@ var (
 	// uniqueness constraint prevents an insert or update (duplicate
 	// alias, MODSEQ UNCHANGEDSINCE failure, unique email).
 	ErrConflict = errors.New("store: conflict")
+
+	// ErrLastSuperAdmin is returned by UpdatePrincipal and DeletePrincipal
+	// when the change would leave no super-admin who can sign in. It is an
+	// ErrConflict.
+	ErrLastSuperAdmin = fmt.Errorf("the last super-admin must remain: %w", ErrConflict)
 
 	// ErrQuotaExceeded is returned when a write would push a principal
 	// past its configured quota (REQ-STORE-50/51).

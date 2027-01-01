@@ -1,6 +1,7 @@
 <script lang="ts">
   import { hasDate } from '@herold/design-system/dates';
   import { principalDetail } from '../lib/principals/principal-detail.svelte';
+  import { superAdminState } from '../lib/auth/superadmin.svelte';
   import { auth } from '../lib/auth/auth.svelte';
   import { router } from '../lib/router/router.svelte';
   import Tabs from '../lib/ui/Tabs.svelte';
@@ -28,6 +29,10 @@
     { value: 'danger', label: t('principalDetail.tab.danger') },
   ]);
 
+  $effect(() => {
+    void superAdminState.check();
+  });
+
   // Load on mount / when id changes.
   $effect(() => {
     void principalDetail.load(id);
@@ -37,6 +42,7 @@
   let profileDisplayName = $state('');
   let profileQuota = $state('');
   let profileAdmin = $state(false);
+  let profileSuperAdmin = $state(false);
   let profileDisabled = $state(false);
   let profileIgnoreLimits = $state(false);
   let profileSaving = $state(false);
@@ -50,6 +56,7 @@
       profileDisplayName = p.display_name ?? '';
       profileQuota = p.quota_bytes != null ? String(p.quota_bytes) : '';
       profileAdmin = p.flags.includes('admin');
+      profileSuperAdmin = p.flags.includes('super_admin');
       profileDisabled = p.flags.includes('disabled');
       profileIgnoreLimits = p.flags.includes('ignore_download_limits');
     }
@@ -77,6 +84,10 @@
     const quota = Number(profileQuota);
     if (!isNaN(quota) && quota >= 0) {
       patch.quota_bytes = quota;
+    }
+
+    if (profileSuperAdmin !== principalDetail.principal.flags.includes('super_admin')) {
+      patch.super_admin = profileSuperAdmin;
     }
 
     const result = await principalDetail.updateProfile(id, patch);
@@ -420,6 +431,12 @@
               <input type="checkbox" bind:checked={profileAdmin} disabled={profileSaving} />
               {t('principalDetail.profile.admin')}
             </label>
+            {#if superAdminState.isSuperAdmin}
+              <label class="check-label">
+                <input type="checkbox" bind:checked={profileSuperAdmin} disabled={profileSaving} />
+                {t('principalDetail.profile.superAdmin')}
+              </label>
+            {/if}
             <label class="check-label">
               <input type="checkbox" bind:checked={profileDisabled} disabled={profileSaving} />
               {t('principalDetail.profile.disabled')}

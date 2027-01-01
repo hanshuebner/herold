@@ -35,17 +35,19 @@ func newRecoverCmd() *cobra.Command {
 	var adminEmail string
 	var resetTOTP bool
 	var mintAPIKey bool
+	var grantSuperAdmin bool
 	var saveCredentialsFlag bool
 	var serverURL string
 
 	c := &cobra.Command{
 		Use:   "recover",
-		Short: "offline admin-access recovery: reset TOTP and/or mint a new one-shot API key",
+		Short: "offline admin-access recovery: reset TOTP, mint a one-shot API key, grant super-admin",
 		Long: `Opens the store referenced by --system-config without a running server.
 Finds the named principal by email and applies the requested recovery
 actions.  Requires host access (same trust level as direct DB surgery).
 
-At least one of --reset-totp and --mint-api-key must be supplied.
+At least one of --reset-totp, --mint-api-key and --grant-super-admin must be
+supplied.
 
 --reset-totp clears the principal's TOTP secret and disables the
 TOTPEnabled flag, and ends the principal's web sessions.  The principal
@@ -56,12 +58,16 @@ The key is valid for one hour and is consumed automatically after the first succ
 POST /api/v1/principals/{pid}/totp/confirm (re #21).  The key is
 printed and optionally saved to ~/.herold/credentials.toml.
 
+--grant-super-admin makes the principal a super-admin and enables the
+account.  Signing in as an admin needs a second factor; an account without
+one enrols TOTP with a key from --mint-api-key.
+
 Audit entries are written to the store for every action performed.
 `,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if !resetTOTP && !mintAPIKey {
-				return errors.New("recover: at least one of --reset-totp or --mint-api-key is required")
+			if !resetTOTP && !mintAPIKey && !grantSuperAdmin {
+				return errors.New("recover: at least one of --reset-totp, --mint-api-key or --grant-super-admin is required")
 			}
 			if adminEmail == "" {
 				return errors.New("recover: --email is required")
@@ -120,6 +126,27 @@ Audit entries are written to the store for every action performed.
 				}
 				_ = st.Meta().AppendAuditLog(ctx, entry)
 				fmt.Fprintf(w, "recover: TOTP enrollment cleared for %s\n", adminEmail)
+			}
+
+			if grantSuperAdmin {
+				p.Flags |= store.SuperAdminFlags
+				p.Flags &^= store.PrincipalFlagDisabled
+				if err := st.Meta().UpdatePrincipal(ctx, p); err != nil {
+					return fmt.Errorf("recover: grant super-admin: %w", err)
+				}
+				_ = st.Meta().AppendAuditLog(ctx, store.AuditLogEntry{
+					At:        clk.Now(),
+					ActorKind: store.ActorSystem,
+					ActorID:   "system",
+					Action:    "principal.super_admin.grant",
+					Subject:   fmt.Sprintf("principal:%d", p.ID),
+					Outcome:   store.OutcomeSuccess,
+					Message:   "super-admin granted by herold recover",
+				})
+				fmt.Fprintf(w, "recover: %s is a super-admin\n", adminEmail)
+				if !p.Flags.Has(store.PrincipalFlagTOTPEnabled) && !mintAPIKey {
+					fmt.Fprintln(w, "the account has no TOTP; enrol it with a key from --mint-api-key before signing in as admin.")
+				}
 			}
 
 			if mintAPIKey {
@@ -181,6 +208,7 @@ Audit entries are written to the store for every action performed.
 	c.Flags().StringVar(&adminEmail, "email", "", "principal email address (required)")
 	c.Flags().BoolVar(&resetTOTP, "reset-totp", false, "clear TOTP enrollment for the principal")
 	c.Flags().BoolVar(&mintAPIKey, "mint-api-key", false, "mint a one-shot Bearer key for TOTP re-enrollment")
+	c.Flags().BoolVar(&grantSuperAdmin, "grant-super-admin", false, "make the principal a super-admin")
 	c.Flags().BoolVar(&saveCredentialsFlag, "save-credentials", true, "write the API key to ~/.herold/credentials.toml")
 	c.Flags().StringVar(&serverURL, "server-url", "", "record this URL in the saved credentials file")
 	return c

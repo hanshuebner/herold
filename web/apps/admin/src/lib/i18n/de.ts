@@ -229,6 +229,7 @@ export const de = {
   'principalDetail.profile.displayName': 'Anzeigename',
   'principalDetail.profile.quota': 'Kontingent (Bytes)',
   'principalDetail.profile.admin': 'Admin',
+  'principalDetail.profile.superAdmin': 'Superadministrator',
   'principalDetail.profile.disabled': 'Deaktiviert',
   'principalDetail.profile.ignoreLimits': 'Download-Limits ignorieren',
   'principalDetail.profile.saving': 'Wird gespeichert...',
@@ -1098,6 +1099,8 @@ export const de = {
   'apps.error.removeFailed': 'Die App konnte nicht entfernt werden',
   'secondFactor.required.grant':
     'Nicht geändert. Ein Konto braucht einen zweiten Faktor, bevor es Administratorrechte erhält. Die Person richtet zuerst TOTP ein oder verknüpft einen Anmeldeanbieter, der als zweiter Faktor zählt.',
+  'principals.error.lastSuperAdmin':
+    'Nicht geändert. Der letzte Superadministrator muss bleiben. Machen Sie zuerst ein anderes Konto zum Superadministrator.',
   'secondFactor.refused.totp': 'Nicht deaktiviert. Administratoren brauchen einen zweiten Faktor, und diese Konten hätten dann keinen: {accounts}. Verknüpfen Sie zuerst einen Anmeldeanbieter, der als zweiter Faktor zählt, oder entziehen Sie die Administratorrolle.',
   'secondFactor.refused.change': 'Nicht geändert. Administratoren brauchen einen zweiten Faktor, und diese Konten hätten dann keinen: {accounts}. Richten Sie für sie zuerst TOTP ein oder entziehen Sie ihnen die Administratorrolle und versuchen Sie es dann erneut.',
 };

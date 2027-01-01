@@ -293,6 +293,9 @@ type patchPrincipalRequest struct {
 	QuotaBytes           *int64    `json:"quota_bytes,omitempty"`
 	Flags                *[]string `json:"flags,omitempty"`
 	SeenAddressesEnabled *bool     `json:"seen_addresses_enabled,omitempty"`
+	// SuperAdmin grants or removes the super-admin right; only a
+	// super-admin sends it. The flags list leaves the right as it is.
+	SuperAdmin *bool `json:"super_admin,omitempty"`
 }
 
 func (s *Server) handlePatchPrincipal(w http.ResponseWriter, r *http.Request) {
@@ -313,7 +316,7 @@ func (s *Server) handlePatchPrincipal(w http.ResponseWriter, r *http.Request) {
 	}
 	// Quota and flags are admin operations, on the caller's own account too
 	// (REQ-AUTH-74).
-	if (req.QuotaBytes != nil || req.Flags != nil) && caller.Flags.Has(store.PrincipalFlagAdmin) &&
+	if (req.QuotaBytes != nil || req.Flags != nil || req.SuperAdmin != nil) && caller.Flags.Has(store.PrincipalFlagAdmin) &&
 		!s.requireAdminElevation(w, r, caller) {
 		return
 	}
@@ -357,6 +360,7 @@ func (s *Server) writePrincipalPatch(ctx context.Context, caller store.Principal
 	if err != nil {
 		return p, false, nil, err
 	}
+	wasAdmin := p.Flags.Has(store.PrincipalFlagAdmin)
 	if req.DisplayName != nil {
 		p.DisplayName = *req.DisplayName
 	}
@@ -404,6 +408,32 @@ func (s *Server) writePrincipalPatch(ctx context.Context, caller store.Principal
 		// existing super-admin (re #218).
 		preserved := p.Flags & (store.PrincipalFlagTOTPEnabled | store.PrincipalFlagSuperAdmin)
 		p.Flags = flags | preserved
+	}
+	if req.SuperAdmin != nil {
+		if !isSuperAdmin(caller) {
+			return p, false, refuse(http.StatusForbidden, "forbidden", "only a super-admin may change the super-admin right"), nil
+		}
+		if !*req.SuperAdmin {
+			p.Flags &^= store.PrincipalFlagSuperAdmin
+		} else {
+			// The right includes the admin role, and its second factor
+			// (REQ-AUTH-44).
+			second, err := s.hasSecondFactor(ctx, p)
+			if err != nil {
+				return p, false, nil, err
+			}
+			if !second {
+				target := p.ID
+				return p, false, func(w http.ResponseWriter, r *http.Request) {
+					writeAdminGrantProblemTOTPEnrollmentRequired(w, r, target)
+				}, nil
+			}
+			p.Flags |= store.SuperAdminFlags
+		}
+	}
+	// Removing the admin role removes the super-admin right with it.
+	if wasAdmin && !p.Flags.Has(store.PrincipalFlagAdmin) {
+		p.Flags &^= store.PrincipalFlagSuperAdmin
 	}
 	// seen_addresses_enabled (REQ-SET-15): any authenticated principal
 	// (including self) may flip their own toggle. When flipped to false
@@ -543,6 +573,8 @@ func (s *Server) adminSetPassword(r *http.Request, pid store.PrincipalID, newPas
 // writeStoreError maps a store error to an HTTP problem response.
 func (s *Server) writeStoreError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, store.ErrLastSuperAdmin):
+		writeLastSuperAdmin(w, r)
 	case errors.Is(err, store.ErrNotFound):
 		writeProblem(w, r, http.StatusNotFound, "not_found", err.Error(), "")
 	case errors.Is(err, store.ErrConflict):
@@ -561,6 +593,8 @@ func (s *Server) writeStoreError(w http.ResponseWriter, r *http.Request, err err
 // error) to an HTTP problem response.
 func (s *Server) writeDirectoryError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, store.ErrLastSuperAdmin):
+		writeLastSuperAdmin(w, r)
 	case errors.Is(err, directory.ErrNotFound):
 		writeProblem(w, r, http.StatusNotFound, "not_found", err.Error(), "")
 	case errors.Is(err, directory.ErrConflict):
@@ -582,4 +616,9 @@ func (s *Server) writeDirectoryError(w http.ResponseWriter, r *http.Request, err
 	default:
 		s.writeStoreError(w, r, err)
 	}
+}
+
+func writeLastSuperAdmin(w http.ResponseWriter, r *http.Request) {
+	writeProblem(w, r, http.StatusConflict, "last_super_admin",
+		"the last super-admin must remain: make another account super-admin first", "")
 }

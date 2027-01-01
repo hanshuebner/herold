@@ -42,7 +42,7 @@ func readPassword(r io.Reader) (string, error) {
 func newPrincipalCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "principal",
-		Short: "principal management (create, show, delete, list, set-password, disable/enable, quota, grant-admin, totp)",
+		Short: "principal management (create, show, delete, list, set-password, disable/enable, quota, grant-admin, grant-super-admin, totp)",
 	}
 	c.AddCommand(&cobra.Command{
 		Use:   "create <email>",
@@ -234,6 +234,23 @@ func newPrincipalCmd() *cobra.Command {
 		},
 	})
 
+	c.AddCommand(&cobra.Command{
+		Use:   "grant-super-admin <email-or-id>",
+		Short: "make a principal a super-admin (needs a second factor)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return setPrincipalSuperAdmin(cmd, args[0], true)
+		},
+	})
+	c.AddCommand(&cobra.Command{
+		Use:   "revoke-super-admin <email-or-id>",
+		Short: "remove the super-admin right from a principal",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return setPrincipalSuperAdmin(cmd, args[0], false)
+		},
+	})
+
 	setPwCmd := &cobra.Command{
 		Use:   "set-password <email-or-id>",
 		Short: "change a principal's password (prompts unless --password is given)",
@@ -402,6 +419,29 @@ func setPrincipalAdmin(cmd *cobra.Command, ref string, on bool) error {
 		verb = "granted"
 	}
 	writeLine(cmd.OutOrStdout(), g, fmt.Sprintf("admin flag %s for %s", verb, ref))
+	return nil
+}
+
+func setPrincipalSuperAdmin(cmd *cobra.Command, ref string, on bool) error {
+	g := globals(cmd.Context())
+	client, err := clientFromGlobals(g)
+	if err != nil {
+		return err
+	}
+	pid, err := resolvePrincipalID(cmd.Context(), client, ref)
+	if err != nil {
+		return err
+	}
+	err = client.do(cmd.Context(), "PATCH", "/api/v1/principals/"+pid,
+		map[string]any{"super_admin": on}, nil)
+	if err != nil {
+		return wrapPendingRESTError(err)
+	}
+	verb := "revoked"
+	if on {
+		verb = "granted"
+	}
+	writeLine(cmd.OutOrStdout(), g, fmt.Sprintf("super-admin right %s for %s", verb, ref))
 	return nil
 }
 

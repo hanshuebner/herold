@@ -439,3 +439,33 @@ func usePostgres(t *testing.T, cfgPath string, cfg *sysconfig.Config) string {
 	*cfg = *loaded
 	return cfgPath
 }
+
+// TestRecoverCmd_GrantSuperAdmin: the host can make an account a
+// super-admin, a disabled one included.
+func TestRecoverCmd_GrantSuperAdmin(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			cfgPath, cfg := seedRecoverFixtureOn(t, backend)
+			out, _, err := runRecoverArgs(t, cfgPath, "--email", "admin@test.local", "--grant-super-admin")
+			if err != nil {
+				t.Fatalf("recover: %v", err)
+			}
+			if !strings.Contains(out, "is a super-admin") || !strings.Contains(out, "no TOTP") {
+				t.Errorf("output: %s", out)
+			}
+			ctx := context.Background()
+			st, err := openStore(ctx, cfg, discardLogger(), clock.NewReal())
+			if err != nil {
+				t.Fatalf("openStore: %v", err)
+			}
+			defer st.Close()
+			p, err := st.Meta().GetPrincipalByEmail(ctx, "admin@test.local")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !p.Flags.Has(store.SuperAdminFlags) {
+				t.Errorf("flags = %v", p.Flags)
+			}
+		})
+	}
+}

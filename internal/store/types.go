@@ -1608,3 +1608,11 @@ type AuditLogFilter struct {
 	// slice when fail-closed behavior is required.
 	Domains []string
 }
+
+// A super-admin who can sign in has the flags of SuperAdminFlags and none of
+// the others in SuperAdminMask. The store keeps at least one such account
+// once there is one.
+const (
+	SuperAdminFlags = PrincipalFlagAdmin | PrincipalFlagSuperAdmin
+	SuperAdminMask  = SuperAdminFlags | PrincipalFlagDisabled
+)

@@ -22,6 +22,7 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/sv
 // resolves `fetch` off the global at call time, so stubbing it inside a test
 // still takes effect for a statically imported component.
 import PrincipalDetailView from './PrincipalDetailView.svelte';
+import { auth } from '../lib/auth/auth.svelte';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -119,5 +120,31 @@ describe('PrincipalDetailView (re #218)', () => {
     expect(Array.isArray(body.flags)).toBe(true);
     expect(body.flags).toEqual(expect.arrayContaining(['admin', 'totp_enabled', 'ignore_download_limits']));
     expect((body.flags as string[]).length).toBe(3);
+  });
+
+  it('offers a super-admin the super-administrator box and sends the change', async () => {
+    auth.principal = { id: '9' } as typeof auth.principal;
+    const patches: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url.includes('/api-keys') || url.includes('/oidc-links')) {
+          return Promise.resolve(jsonResponse([]));
+        }
+        if (init?.method === 'PATCH') {
+          patches.push(JSON.parse(init.body as string) as Record<string, unknown>);
+        }
+        const flags = url.endsWith('/principals/9') ? ['admin', 'super_admin'] : ['admin'];
+        return Promise.resolve(jsonResponse(principalDTO({ flags })));
+      }),
+    );
+
+    render(PrincipalDetailView, { props: { id: '1' } });
+
+    await fireEvent.click(await screen.findByLabelText('Super-administrator'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0]?.super_admin).toBe(true);
   });
 });

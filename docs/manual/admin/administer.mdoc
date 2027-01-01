@@ -465,6 +465,15 @@ An API key with the `admin` scope is created by an admin; a
 `bug-reports` key, which reads the reports of every account, by a
 super-admin.
 
+A super-admin makes another one with
+`herold principal grant-super-admin user@example.com` or the
+"Super-administrator" box in the account's details; the account needs a
+second factor. The last super-admin who can sign in keeps the right:
+removing it, disabling the account or deleting it answers `409
+last_super_admin`, for the account itself too. On the server host,
+`herold recover --email user@example.com --grant-super-admin` grants it
+without a running server.
+
 ### Mandatory TOTP for the admin role (REQ-AUTH-44)
 
 The admin REST surface refuses to mint an admin-scoped session for an
@@ -558,8 +567,11 @@ Flags:
 - `--save-credentials` — default `true`; set to `false` to suppress
   the `~/.herold/credentials.toml` write.
 
-At least one of `--reset-totp` or `--mint-api-key` is required.
-Both can be combined in one invocation.
+- `--grant-super-admin` - make the account a super-admin and enable it.
+
+At least one of `--reset-totp`, `--mint-api-key` and
+`--grant-super-admin` is required. They can be combined in one
+invocation.
 
 ```bash
 # Scenario: admin lost their TOTP device; mint a new key so they can

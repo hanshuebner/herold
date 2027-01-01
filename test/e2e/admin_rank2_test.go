@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/hanshuebner/herold/internal/store"
@@ -171,6 +172,56 @@ func TestWebhookRecordsTheOperatorWhoSetItUp(t *testing.T) {
 				t.Fatalf("%s: %d %s", c.name, status, body)
 			}
 			maker(c.name, c.want)
+		}
+	})
+}
+
+// The last super-admin stays: nobody removes the role, disables or deletes
+// the account, the account itself included. A super-admin makes another
+// one, for an account with a second factor, and then either can go.
+func TestLastSuperAdminStays(t *testing.T) {
+	runStepUpCase(t, func(t *testing.T, e *reachEnv) {
+		ctx := context.Background()
+		boss := e.as(e.pid)
+		self := principalPath(e.pid)
+		refused := func(name, method string, body any) {
+			t.Helper()
+			if status, got := boss(method, self, body); status != http.StatusConflict || !strings.Contains(got, "last_super_admin") {
+				t.Errorf("%s: %d %s, want 409 last_super_admin", name, status, got)
+			}
+		}
+		refused("remove the admin flag", http.MethodPatch, map[string]any{"flags": []string{}})
+		refused("remove the super-admin right", http.MethodPatch, map[string]any{"super_admin": false})
+		refused("disable", http.MethodPatch, map[string]any{"flags": []string{"admin", "disabled"}})
+		refused("delete", http.MethodDelete, nil)
+
+		next := e.ownTarget()
+		if status, body := e.as(e.operator)(http.MethodPatch, principalPath(next), map[string]any{"super_admin": true}); status != http.StatusForbidden {
+			t.Errorf("grant by an operator: %d %s", status, body)
+		}
+		if status, body := boss(http.MethodPatch, principalPath(next), map[string]any{"super_admin": true}); status != http.StatusConflict || !strings.Contains(body, "totp_enrollment_required") {
+			t.Errorf("grant without a second factor: %d %s", status, body)
+		}
+		e.link(t, next, "next-subject")
+		status, body := boss(http.MethodPatch, principalPath(next), map[string]any{"super_admin": true})
+		if status != http.StatusOK {
+			t.Fatalf("grant: %d %s", status, body)
+		}
+		p, err := e.st.Meta().GetPrincipalByID(ctx, next)
+		e.must(err)
+		if !p.Flags.Has(store.PrincipalFlagAdmin | store.PrincipalFlagSuperAdmin) {
+			t.Fatalf("flags = %v", p.Flags)
+		}
+		// Removing the admin role removes the super-admin right with it.
+		status, body = boss(http.MethodPatch, principalPath(next), map[string]any{"flags": []string{}})
+		if status != http.StatusOK || strings.Contains(body, "super_admin") {
+			t.Errorf("revoke of the second: %d %s", status, body)
+		}
+		if status, body = boss(http.MethodPatch, principalPath(next), map[string]any{"super_admin": true}); status != http.StatusOK {
+			t.Fatalf("grant again: %d %s", status, body)
+		}
+		if status, body = boss(http.MethodPatch, self, map[string]any{"super_admin": false}); status != http.StatusOK {
+			t.Errorf("stepping down with another super-admin: %d %s", status, body)
 		}
 	})
 }

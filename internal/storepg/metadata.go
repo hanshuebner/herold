@@ -205,6 +205,11 @@ func (m *metadata) UpdatePrincipal(ctx context.Context, p store.Principal) error
 		avatarHash = p.AvatarBlobHash
 	}
 	return m.runTx(ctx, func(tx pgx.Tx) error {
+		if p.Flags&store.SuperAdminMask != store.SuperAdminFlags {
+			if err := keepASuperAdmin(ctx, tx, p.ID); err != nil {
+				return err
+			}
+		}
 		res, err := tx.Exec(ctx, `
 			UPDATE principals
 			   SET kind = $1, canonical_email = $2, display_name = $3, password_hash = $4,
@@ -3539,6 +3544,9 @@ func (m *metadata) DeletePrincipal(ctx context.Context, pid store.PrincipalID) e
 			int64(pid)); err != nil {
 			return err
 		}
+		if err := keepASuperAdmin(ctx, tx, pid); err != nil {
+			return err
+		}
 		res, err := tx.Exec(ctx,
 			`DELETE FROM principals WHERE id = $1`, int64(pid))
 		if err != nil {
@@ -5246,4 +5254,35 @@ func (m *metadata) ListAuditLog(ctx context.Context, filter store.AuditLogFilter
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// keepASuperAdmin refuses to take the super-admin right from pid when no
+// other account that can sign in holds it.
+func keepASuperAdmin(ctx context.Context, tx pgx.Tx, pid store.PrincipalID) error {
+	rows, err := tx.Query(ctx, `
+		SELECT id FROM principals WHERE (flags & $1) = $2 ORDER BY id FOR UPDATE`,
+		int64(store.SuperAdminMask), int64(store.SuperAdminFlags))
+	if err != nil {
+		return mapErr(err)
+	}
+	defer rows.Close()
+	holds, others := false, false
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return mapErr(err)
+		}
+		if store.PrincipalID(id) == pid {
+			holds = true
+		} else {
+			others = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return mapErr(err)
+	}
+	if holds && !others {
+		return store.ErrLastSuperAdmin
+	}
+	return nil
 }

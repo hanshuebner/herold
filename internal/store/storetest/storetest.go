@@ -163,6 +163,7 @@ func Run(t *testing.T, f Factory) {
 		{"ListAPIKeysByPrincipal", testListAPIKeysByPrincipal},
 		{"DeleteAPIKey_NotFoundWhenAbsent", testDeleteAPIKeyNotFound},
 		{"DeleteOneShotAPIKeysByPrincipal", testDeleteOneShotAPIKeysByPrincipal},
+		{"LastSuperAdmin", testLastSuperAdmin},
 		{"APIKey_ExpiresAt_Roundtrip", testAPIKeyExpiresAtRoundtrip},
 		{"ListOIDCLinksByPrincipal", testListOIDCLinksByPrincipal},
 		// -- OAuth2 native-client grant (issue #199, REQ-AND-AUTH-01/02) --

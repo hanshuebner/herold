@@ -245,6 +245,11 @@ func (m *metadata) UpdatePrincipal(ctx context.Context, p store.Principal) error
 		telemetry = &v
 	}
 	return m.runTx(ctx, func(tx *sql.Tx) error {
+		if p.Flags&store.SuperAdminMask != store.SuperAdminFlags {
+			if err := keepASuperAdmin(ctx, tx, p.ID); err != nil {
+				return err
+			}
+		}
 		res, err := tx.ExecContext(ctx, `
 			UPDATE principals
 			   SET kind = ?, canonical_email = ?, display_name = ?, password_hash = ?,
@@ -3818,6 +3823,9 @@ func (m *metadata) DeletePrincipal(ctx context.Context, pid store.PrincipalID) e
 		// grantee simply becomes inert (principal ids are monotonic and
 		// never reused); granted_by rows referencing this principal as
 		// the granting actor are SET NULL, not deleted.
+		if err := keepASuperAdmin(ctx, tx, pid); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
 			`DELETE FROM principals WHERE id = ?`, int64(pid))
 		if err != nil {
@@ -5617,4 +5625,35 @@ func (m *metadata) ListAuditLog(ctx context.Context, filter store.AuditLogFilter
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// keepASuperAdmin refuses to take the super-admin right from pid when no
+// other account that can sign in holds it.
+func keepASuperAdmin(ctx context.Context, tx *sql.Tx, pid store.PrincipalID) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id FROM principals WHERE (flags & ?) = ? ORDER BY id`,
+		int64(store.SuperAdminMask), int64(store.SuperAdminFlags))
+	if err != nil {
+		return mapErr(err)
+	}
+	defer rows.Close()
+	holds, others := false, false
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return mapErr(err)
+		}
+		if store.PrincipalID(id) == pid {
+			holds = true
+		} else {
+			others = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return mapErr(err)
+	}
+	if holds && !others {
+		return store.ErrLastSuperAdmin
+	}
+	return nil
 }

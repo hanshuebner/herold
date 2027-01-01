@@ -470,7 +470,13 @@ func TestSelfServiceElevation_TOTPDisable_AfterStepUp_Succeeds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.Flags &^= store.PrincipalFlagAdmin
+	p.Flags &^= store.SuperAdminFlags
+	if _, err := sh.h.Store.Meta().InsertPrincipal(context.Background(), store.Principal{
+		Kind: store.PrincipalKindUser, CanonicalEmail: "sse-other-admin@example.com",
+		Flags: store.SuperAdminFlags,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := sh.h.Store.Meta().UpdatePrincipal(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
