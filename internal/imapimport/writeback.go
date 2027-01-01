@@ -56,23 +56,33 @@ func writeBackUnboundCursorKey(accountID string) string {
 }
 
 // loadWriteBackCursor returns the sequence write-back reached in the feed of
-// principalID, 0 for a principal it has not read yet.
+// principalID, 0 for a principal it has not read yet. A cursor stored without
+// a principal is taken over: copied to the key of principalID, then cleared.
+// After an error nothing may be inferred about the position and the caller
+// loads again; a takeover that stopped between the two writes is completed
+// then.
 func (w *accountWorker) loadWriteBackCursor(ctx context.Context, principalID store.PrincipalID) (uint64, error) {
 	meta := w.opts.store.Meta()
 	key := writeBackCursorKey(w.opts.account.ID, principalID)
 	seq, err := meta.GetFTSCursor(ctx, key)
-	if err != nil || seq != 0 {
-		return seq, err
+	if err != nil {
+		return 0, err
 	}
 	unbound := writeBackUnboundCursorKey(w.opts.account.ID)
-	seq, err = meta.GetFTSCursor(ctx, unbound)
-	if err != nil || seq == 0 {
+	old, err := meta.GetFTSCursor(ctx, unbound)
+	if err != nil || old == 0 {
 		return seq, err
 	}
-	if err := meta.SetFTSCursor(ctx, key, seq); err != nil {
-		return seq, err
+	if seq == 0 {
+		if err := meta.SetFTSCursor(ctx, key, old); err != nil {
+			return 0, err
+		}
+		seq = old
 	}
-	return seq, meta.SetFTSCursor(ctx, unbound, 0)
+	if err := meta.SetFTSCursor(ctx, unbound, 0); err != nil {
+		return 0, err
+	}
+	return seq, nil
 }
 
 // runWriteBack is the write-back goroutine. It runs until ctx is cancelled.
@@ -110,12 +120,18 @@ func (w *accountWorker) runWriteBack(ctx context.Context) {
 		if current := w.account().PrincipalID; current != principalID {
 			// Load the durable cursor so we resume from where we left off.
 			seq, err := w.loadWriteBackCursor(ctx, current)
-			if err != nil && ctx.Err() == nil {
-				log.Warn("imapimport: write-back: loading the cursor failed; starting from 0",
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				log.Warn("imapimport: write-back: loading the cursor failed; will retry",
 					slog.String("account_id", account.ID),
 					slog.String("error", err.Error()),
 				)
-				seq = 0
+				if !w.writeBackSleep(ctx, writeBackRetryDelay) {
+					return
+				}
+				continue
 			}
 			principalID, fromSeq = current, seq
 			log.Info("imapimport: write-back reading change feed",
@@ -199,8 +215,10 @@ func (w *accountWorker) runWriteBack(ctx context.Context) {
 // processing further batches on conn until it reaches the head of the change
 // feed (a short batch) or ctx is cancelled. Non-email changes advance the
 // cursor without an upstream round-trip. The cursor is persisted after each
-// batch (REQ-IMAP-IMP-74). The feed is that of principalID; draining stops
-// before the next change once the account belongs to another principal. conn
+// batch (REQ-IMAP-IMP-74). The feed is that of principalID, and each change
+// is handled with one copy of the account record that belongs to it. Draining
+// stops once the account belongs to another principal; a change during which
+// that happened stays ahead of the cursor. conn
 // is owned by the caller (opened on demand, closed after this returns).
 // Returns the sequence reached.
 func (w *accountWorker) drainWriteBack(ctx context.Context, conn Conn, principalID store.PrincipalID, fromSeq uint64, changes []store.StateChange, batchSize int) uint64 {
@@ -214,13 +232,18 @@ func (w *accountWorker) drainWriteBack(ctx context.Context, conn Conn, principal
 			if ctx.Err() != nil {
 				return fromSeq
 			}
-			if w.account().PrincipalID != principalID {
+			current := w.account()
+			if current.PrincipalID != principalID {
 				rebound = true
 				break
 			}
 			if ch.Kind == store.EntityKindEmail {
 				w.status.setPhase(PhaseWriteback, w.opts.clk.Now())
-				w.processWriteBack(ctx, conn, ch, store.MessageID(ch.EntityID))
+				w.processWriteBack(ctx, conn, current, ch, store.MessageID(ch.EntityID))
+				if w.account().PrincipalID != principalID {
+					rebound = true
+					break
+				}
 			}
 			fromSeq = uint64(ch.Seq)
 		}
@@ -343,8 +366,7 @@ func (w *accountWorker) upstreamEnvelope(ctx context.Context, conn Conn, uid ima
 
 // processWriteBack handles a single EntityKindEmail change. It looks up the
 // IMAPImportMessageState and dispatches to the appropriate handler.
-func (w *accountWorker) processWriteBack(ctx context.Context, conn Conn, ch store.StateChange, msgID store.MessageID) {
-	account := w.account()
+func (w *accountWorker) processWriteBack(ctx context.Context, conn Conn, account store.IMAPImportAccount, ch store.StateChange, msgID store.MessageID) {
 	log := w.opts.log
 
 	// Every state row this account holds for the message, in a fixed order
@@ -369,9 +391,9 @@ func (w *accountWorker) processWriteBack(ctx context.Context, conn Conn, ch stor
 	case store.ChangeOpUpdated:
 		// Could be a flag update or a mailbox membership change (move).
 		// We dispatch both; the handlers are no-ops when irrelevant.
-		w.reconcileMessageFlags(ctx, conn, msgID)
+		w.reconcileMessageFlags(ctx, conn, account, msgID)
 		for _, ms := range rows {
-			w.writeBackMove(ctx, conn, ms, msgID)
+			w.writeBackMove(ctx, conn, account, ms, msgID)
 		}
 
 	case store.ChangeOpDestroyed:
@@ -384,7 +406,7 @@ func (w *accountWorker) processWriteBack(ctx context.Context, conn Conn, ch stor
 		// state row's UID named upstream, including an unrelated message.
 		if _, gerr := w.opts.store.Meta().GetMessage(ctx, msgID); gerr == nil {
 			for _, ms := range rows {
-				w.writeBackMove(ctx, conn, ms, msgID)
+				w.writeBackMove(ctx, conn, account, ms, msgID)
 			}
 			return
 		} else if !errors.Is(gerr, store.ErrNotFound) {
@@ -396,7 +418,7 @@ func (w *accountWorker) processWriteBack(ctx context.Context, conn Conn, ch stor
 			return
 		}
 		for _, ms := range rows {
-			w.writeBackDestroy(ctx, conn, ms, msgID)
+			w.writeBackDestroy(ctx, conn, account, ms, msgID)
 		}
 	}
 	// ChangeOpCreated: a newly-mirrored message was created by THIS worker;
@@ -445,8 +467,7 @@ func (w *accountWorker) processWriteBack(ctx context.Context, conn Conn, ch stor
 //     outstanding on any of the rows"), the branch only triggers when at
 //     least one row's own upstream copy moved; a row that is merely
 //     catching up to herold (the push branch above) never triggers it.
-func (w *accountWorker) reconcileMessageFlags(ctx context.Context, conn Conn, msgID store.MessageID) {
-	account := w.account()
+func (w *accountWorker) reconcileMessageFlags(ctx context.Context, conn Conn, account store.IMAPImportAccount, msgID store.MessageID) {
 	log := w.opts.log
 
 	heroldMsg, err := w.opts.store.Meta().GetMessage(ctx, msgID)
@@ -562,7 +583,7 @@ func (w *accountWorker) reconcileMessageFlags(ctx context.Context, conn Conn, ms
 	// The applied value (not the raw combined one) is recorded as
 	// LastSyncedFlags -- see applyUpstreamFlagsToHerold's \Sent-role
 	// exception (re #316).
-	applied := w.applyUpstreamFlagsToHerold(ctx, views[proposers[0]].ms, combined, heroldMsg)
+	applied := w.applyUpstreamFlagsToHerold(ctx, account, views[proposers[0]].ms, combined, heroldMsg)
 	for _, i := range proposers {
 		v := &views[i]
 		v.ms.LastSyncedFlags = applied
@@ -581,8 +602,7 @@ func (w *accountWorker) reconcileMessageFlags(ctx context.Context, conn Conn, ms
 // writeBackMove checks whether the herold-side mailbox membership has
 // changed and, if so, issues a UID MOVE to the upstream.
 // REQ-IMAP-IMP-43.
-func (w *accountWorker) writeBackMove(ctx context.Context, conn Conn, ms store.IMAPImportMessageState, msgID store.MessageID) {
-	account := w.account()
+func (w *accountWorker) writeBackMove(ctx context.Context, conn Conn, account store.IMAPImportAccount, ms store.IMAPImportMessageState, msgID store.MessageID) {
 	log := w.opts.log
 
 	// Fetch herold message to find its current mailbox.
@@ -616,7 +636,7 @@ func (w *accountWorker) writeBackMove(ctx context.Context, conn Conn, ms store.I
 	newMailboxID := heroldMsg.MailboxID
 
 	// Find the upstream folder that corresponds to the new herold mailbox.
-	newUpstreamFolder, err := w.reverseMapMailbox(ctx, newMailboxID)
+	newUpstreamFolder, err := w.reverseMapMailbox(ctx, account, newMailboxID)
 	if err != nil {
 		log.Debug("imapimport: write-back: move: no upstream mapping for new mailbox",
 			slog.String("account_id", account.ID),
@@ -772,8 +792,7 @@ func (w *accountWorker) moveWithTryCreate(ctx context.Context, conn Conn, uid im
 
 // writeBackDestroy handles a ChangeOpDestroyed change on the herold side.
 // REQ-IMAP-IMP-44.
-func (w *accountWorker) writeBackDestroy(ctx context.Context, conn Conn, ms store.IMAPImportMessageState, msgID store.MessageID) {
-	account := w.account()
+func (w *accountWorker) writeBackDestroy(ctx context.Context, conn Conn, account store.IMAPImportAccount, ms store.IMAPImportMessageState, msgID store.MessageID) {
 	log := w.opts.log
 
 	if !account.DeletePropagates {
@@ -872,8 +891,16 @@ func (w *accountWorker) writeBackDestroy(ctx context.Context, conn Conn, ms stor
 		)
 		return
 	}
-	if upMsgID != "" {
-		if _, lerr := w.opts.store.Meta().GetMessageByMessageIDHeader(ctx, store.PrincipalID(account.PrincipalID), upMsgID); lerr == nil {
+	// A live herold message with this Message-ID keeps the upstream copy. The
+	// principal of the feed is asked, and the account's present one as well
+	// when the account was rebound meanwhile: the upstream mailbox is the
+	// account's.
+	owners := []store.PrincipalID{store.PrincipalID(account.PrincipalID)}
+	if current := store.PrincipalID(w.account().PrincipalID); current != owners[0] {
+		owners = append(owners, current)
+	}
+	for _, owner := range owners {
+		if _, lerr := w.opts.store.Meta().GetMessageByMessageIDHeader(ctx, owner, upMsgID); lerr == nil {
 			log.Warn("imapimport: write-back: destroy: upstream message is a live herold message; skipping expunge",
 				slog.String("account_id", account.ID),
 				slog.Uint64("msg_id", uint64(msgID)),
@@ -958,9 +985,8 @@ func (w *accountWorker) pushFlagsToUpstream(ctx context.Context, conn Conn, ms s
 // reintroduce the durability bug: the next reconcile would see herold's
 // forced $seen as a spurious conflict against a stale upstream-only baseline
 // and clear it right back.
-func (w *accountWorker) applyUpstreamFlagsToHerold(ctx context.Context, ms store.IMAPImportMessageState, upstreamSynced store.IMAPImportSyncedFlags, heroldMsg store.Message) store.IMAPImportSyncedFlags {
+func (w *accountWorker) applyUpstreamFlagsToHerold(ctx context.Context, account store.IMAPImportAccount, ms store.IMAPImportMessageState, upstreamSynced store.IMAPImportSyncedFlags, heroldMsg store.Message) store.IMAPImportSyncedFlags {
 	log := w.opts.log
-	account := w.account()
 	principalID := store.PrincipalID(account.PrincipalID)
 
 	// The first round of #316/#376 scoped the $seen exclusion to "the
@@ -1080,8 +1106,7 @@ func (w *accountWorker) recordSyncedFlags(ctx context.Context, ms store.IMAPImpo
 
 // reverseMapMailbox finds the upstream folder name corresponding to a herold
 // MailboxID, using the inverse of the folder map.
-func (w *accountWorker) reverseMapMailbox(ctx context.Context, heroldMailboxID store.MailboxID) (string, error) {
-	account := w.account()
+func (w *accountWorker) reverseMapMailbox(ctx context.Context, account store.IMAPImportAccount, heroldMailboxID store.MailboxID) (string, error) {
 
 	folderMap, err := w.opts.store.Meta().GetIMAPImportFolderMap(ctx, account.ID)
 	if err != nil {

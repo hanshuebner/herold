@@ -129,5 +129,5 @@ func (w *accountWorker) applyUpstreamFlagChange(ctx context.Context, conn Conn, 
 		return
 	}
 
-	w.reconcileMessageFlags(ctx, conn, ms.HeroldMessageID)
+	w.reconcileMessageFlags(ctx, conn, w.account(), ms.HeroldMessageID)
 }

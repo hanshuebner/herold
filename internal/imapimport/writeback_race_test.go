@@ -131,7 +131,7 @@ func TestWriteBackFlagRecord_ConcurrentRowChangeSurvives(t *testing.T) {
 						defer conn.Close()
 						hc := &hookConn{Conn: conn, hook: func() { r.hook(t, f, ms) }}
 
-						w.reconcileMessageFlags(ctx, hc, f.msgID)
+						w.reconcileMessageFlags(ctx, hc, w.account(), f.msgID)
 
 						got, found, err := meta.GetIMAPImportMessageState(ctx, ms.AccountID, ms.UpstreamFolder, ms.UpstreamUID)
 						if err != nil {

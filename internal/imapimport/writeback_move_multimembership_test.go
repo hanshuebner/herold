@@ -126,7 +126,7 @@ func TestWriteBackMove_UntouchedLowerIDMembership_NoSpuriousMove(t *testing.T) {
 	})
 
 	conn := &recordingMoveConn{Conn: dialFakeConn(t, ts, "wb-multi", "pw")}
-	w.writeBackMove(ctx, conn, ms, msgID)
+	w.writeBackMove(ctx, conn, w.account(), ms, msgID)
 
 	if len(conn.selected) != 0 || len(conn.moved) != 0 {
 		t.Fatalf("writeBackMove attempted a move (selected=%v moved=%v); want none -- the tracked Travel membership never changed", conn.selected, conn.moved)
