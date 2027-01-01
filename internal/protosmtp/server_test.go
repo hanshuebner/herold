@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"log/slog"
 	"math/big"
 	"net"
 	"strings"
@@ -73,6 +74,9 @@ type fixtureOpts struct {
 	// fixture's usual "spam". The fake registry still has a "spam"
 	// plugin registered so a test can assert it was NEVER called.
 	noSpamPlugin bool
+	// logger replaces the harness's t.Logf logger, for tests that assert
+	// on log lines; nil keeps the default.
+	logger *slog.Logger
 	// extImg is the inbound external-image policy; the zero value
 	// leaves message bodies untouched.
 	extImg extimg.Config
@@ -83,6 +87,7 @@ func newFixture(t *testing.T, fo fixtureOpts) *fixture {
 	proto, name := protoNameFor(fo.mode)
 	ha, _ := testharness.Start(t, testharness.Options{
 		Store:     fo.store,
+		Logger:    fo.logger,
 		Listeners: []testharness.ListenerSpec{{Name: name, Protocol: proto}},
 	})
 	ctx := context.Background()
