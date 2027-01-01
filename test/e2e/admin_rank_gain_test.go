@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -46,6 +47,18 @@ func (e *reachEnv) mailboxGrants(pid store.PrincipalID) int {
 func (e *reachEnv) signsIn(email, password string) bool {
 	_, err := directory.New(e.st.Meta(), nil, e.clk, nil).Authenticate(context.Background(), email, password)
 	return err == nil
+}
+
+func (e *reachEnv) audited(pid store.PrincipalID, action string) []store.AuditLogEntry {
+	rows, err := e.st.Meta().ListAuditLog(context.Background(), store.AuditLogFilter{Action: action, Limit: 100})
+	e.must(err)
+	var out []store.AuditLogEntry
+	for _, r := range rows {
+		if r.Subject == "principal:"+strconv.FormatUint(uint64(pid), 10) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // What a domain operator set up on an account ends when the account gains
@@ -97,10 +110,20 @@ func TestGainEndsWhatAnOperatorPrepared(t *testing.T) {
 			Removes []struct {
 				Kind string `json:"kind"`
 			} `json:"removes"`
+			Keeps []struct {
+				Kind string `json:"kind"`
+			} `json:"keeps"`
 		}
 		e.must(json.Unmarshal([]byte(body), &problem))
 		if len(problem.Removes) < 5 {
 			t.Errorf("removes = %+v", problem.Removes)
+		}
+		// The second factor stays, and the super-admin is told.
+		if len(problem.Keeps) != 1 || problem.Keeps[0].Kind != "second_factor" {
+			t.Errorf("keeps = %+v", problem.Keeps)
+		}
+		if n := len(e.audited(victim, "principal.operator_access")); n != 1 {
+			t.Errorf("marking audit records = %d, want 1", n)
 		}
 		patch["reset_access"] = map[string]any{"new_password": gainNew}
 		if st, body = root(http.MethodPatch, principalPath(victim), patch); st != http.StatusOK {
@@ -133,6 +156,15 @@ func TestGainEndsWhatAnOperatorPrepared(t *testing.T) {
 		}
 		if _, err := e.st.Meta().GetWebhook(ctx, hook.ID); err == nil {
 			t.Error("account webhook left")
+		}
+		records := e.audited(victim, "principal.access_reset")
+		if len(records) != 1 {
+			t.Fatalf("access reset audit records = %d", len(records))
+		}
+		for _, kind := range []string{"password", "provider_links", "webhooks", "forwarding_script"} {
+			if records[0].Metadata[kind] == "" {
+				t.Errorf("the audit record does not say that %s went: %v", kind, records[0].Metadata)
+			}
 		}
 		// The confirmation covers what was there; the next gain of an
 		// untouched account needs none.

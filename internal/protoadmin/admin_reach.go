@@ -17,6 +17,7 @@ package protoadmin
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/hanshuebner/herold/internal/adminreach"
@@ -97,8 +98,12 @@ func (s *Server) noteOperatorAccess(r *http.Request, caller store.Principal, pid
 	if errors.Is(err, store.ErrNotFound) {
 		return
 	}
-	if err == nil && target.ParentPrincipalID != caller.ID {
-		err = s.store.Meta().MarkOperatorAccess(ctx, pid)
+	if err == nil && target.ParentPrincipalID != caller.ID && !target.Flags.Has(store.PrincipalFlagOperatorAccess) {
+		if err = s.store.Meta().MarkOperatorAccess(ctx, pid); err == nil {
+			s.appendAudit(ctx, "principal.operator_access", fmt.Sprintf("principal:%d", pid),
+				store.OutcomeSuccess, "a domain operator changed the account; its next gain in rights resets its access",
+				map[string]string{"request": r.Method + " " + r.URL.Path})
+		}
 	}
 	if err != nil {
 		s.loggerFrom(ctx).ErrorContext(ctx, "protoadmin.mark_operator_access",

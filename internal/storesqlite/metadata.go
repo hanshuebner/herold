@@ -285,14 +285,14 @@ func (m *metadata) updatePrincipalTx(ctx context.Context, tx *sql.Tx, p store.Pr
 	res, err := tx.ExecContext(ctx, `
 		UPDATE principals
 		   SET kind = ?, canonical_email = ?, display_name = ?, password_hash = ?,
-		       totp_secret = ?, quota_bytes = ?, flags = ?,
+		       totp_secret = ?, quota_bytes = ?, flags = ? | (flags & ?),
 		       seen_addresses_enabled = ?,
 		       avatar_blob_hash = ?, avatar_blob_size = ?, xface_enabled = ?,
 		       clientlog_telemetry_enabled = ?,
 		       updated_at_us = ?
 		 WHERE id = ?`,
 		int64(p.Kind), strings.ToLower(p.CanonicalEmail), p.DisplayName, p.PasswordHash,
-		p.TOTPSecret, p.QuotaBytes, int64(p.Flags), boolToInt(p.SeenAddressesEnabled),
+		p.TOTPSecret, p.QuotaBytes, int64(p.Flags), int64(store.PrincipalFlagOperatorAccess), boolToInt(p.SeenAddressesEnabled),
 		avatarHash, p.AvatarBlobSize, boolToInt(p.XFaceEnabled),
 		nullable(telemetry),
 		usMicros(now), int64(p.ID))

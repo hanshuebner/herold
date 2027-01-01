@@ -37,6 +37,7 @@ func GainStatements(pid PrincipalID, subs []PrincipalID, reset bool, now time.Ti
 	}
 	fill := strings.NewReplacer(
 		"{pid}", ids[0],
+		"{mark}", strconv.FormatInt(int64(PrincipalFlagOperatorAccess), 10),
 		"{ids}", "("+strings.Join(ids, ",")+")",
 		"{now}", strconv.FormatInt(now.UnixMicro(), 10),
 		"{forwards}", "(lower(script) LIKE '%redirect%' OR lower(script) LIKE '%notify%')",
@@ -52,6 +53,8 @@ func GainStatements(pid PrincipalID, subs []PrincipalID, reset bool, now time.Ti
 	}
 	if reset {
 		stmts = append(stmts,
+			// UpdatePrincipal keeps the mark; the reset is what ends it.
+			`UPDATE principals SET flags = flags & ~{mark} WHERE id IN {ids}`,
 			`DELETE FROM oidc_links WHERE principal_id IN {ids}`,
 			`DELETE FROM grants WHERE resource_kind = 'mailbox'
 			   AND resource_id IN (SELECT CAST(id AS TEXT) FROM mailboxes WHERE principal_id IN {ids})

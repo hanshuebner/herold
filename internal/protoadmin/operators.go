@@ -190,7 +190,7 @@ func (s *Server) assignGrant(w http.ResponseWriter, r *http.Request, caller, tar
 		var domains []string
 		domains, err = authz.OperatorDomains(ctx, s.store.Meta(), target)
 		if err == nil && !slices.Contains(domains, grant.ResourceID) {
-			problem, perr := s.prepareAccessReset(ctx, &target, confirm)
+			removed, problem, perr := s.prepareAccessReset(ctx, &target, confirm)
 			if problem != nil {
 				problem(w, r)
 				return false
@@ -204,6 +204,7 @@ func (s *Server) assignGrant(w http.ResponseWriter, r *http.Request, caller, tar
 				s.writeStoreError(w, r, err)
 				return false
 			}
+			s.auditAccessReset(ctx, target.ID, removed)
 			return true
 		}
 	}

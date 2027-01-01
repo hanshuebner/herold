@@ -245,7 +245,7 @@ func (m *metadata) updatePrincipalTx(ctx context.Context, tx pgx.Tx, p store.Pri
 	res, err := tx.Exec(ctx, `
 		UPDATE principals
 		   SET kind = $1, canonical_email = $2, display_name = $3, password_hash = $4,
-		       totp_secret = $5, quota_bytes = $6, flags = $7,
+		       totp_secret = $5, quota_bytes = $6, flags = $7::bigint | (flags & 64),
 		       seen_addresses_enabled = $8,
 		       avatar_blob_hash = $9, avatar_blob_size = $10, xface_enabled = $11,
 		       clientlog_telemetry_enabled = $12,

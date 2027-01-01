@@ -458,13 +458,19 @@ func (s *Server) writePrincipalPatch(ctx context.Context, caller store.Principal
 		// with an account an operator had access to also what the operator
 		// may have set up, all in one transaction (re #634).
 		reset := before.Has(store.PrincipalFlagOperatorAccess)
+		var removed []removedAccess
 		if reset {
-			if problem, err := s.prepareAccessReset(ctx, &p, req.ResetAccess); problem != nil || err != nil {
+			var problem problemFunc
+			var err error
+			if removed, problem, err = s.prepareAccessReset(ctx, &p, req.ResetAccess); problem != nil || err != nil {
 				return p, false, problem, err
 			}
 		}
 		if err := s.store.Meta().GainRights(ctx, store.RightsGain{Principal: p, ResetAccess: reset, Now: s.clk.Now()}); err != nil {
 			return p, false, nil, err
+		}
+		if reset {
+			s.auditAccessReset(ctx, p.ID, removed)
 		}
 		return p, purgeSeenAddresses, nil, nil
 	}

@@ -227,7 +227,7 @@ export const en = {
   'principalDetail.tab.danger': 'Danger zone',
   'principalDetail.back': 'Back',
   'principalDetail.backAriaLabel': 'Back to accounts',
-  'principalDetail.reset.required': 'A domain operator had access to this account. Saving removes the following; the account then signs in with the new password.',
+  'principalDetail.reset.required': 'A domain operator had access to this account. Saving removes the following; the account then signs in with the new password. The two-factor code (TOTP) stays: if an operator may have set it up, first set a password, remove TOTP with it and have the person set up their own.',
   'principalDetail.reset.newPassword': 'New password',
   'principalDetail.reset.confirm': 'Remove and save',
   'principalDetail.reset.kind.identity_copies': 'Bcc and reply-to of sender addresses',

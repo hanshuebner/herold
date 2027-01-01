@@ -56,3 +56,40 @@ func testSignInEnds(t *testing.T, s store.Store) {
 	})
 	check("delete", true, func(p store.Principal) error { return meta.DeletePrincipal(ctx, p.ID) })
 }
+
+// testOperatorMarkStays: a write of flags read before the account was
+// marked keeps the mark; only an access reset clears it (re #634).
+func testOperatorMarkStays(t *testing.T, s store.Store) {
+	ctx := ctxT(t)
+	meta := s.Meta()
+	stale, err := meta.InsertPrincipal(ctx, store.Principal{Kind: store.PrincipalKindUser, CanonicalEmail: "a@mark.test"})
+	if err != nil {
+		t.Fatalf("InsertPrincipal: %v", err)
+	}
+	if err := meta.MarkOperatorAccess(ctx, stale.ID); err != nil {
+		t.Fatalf("MarkOperatorAccess: %v", err)
+	}
+	marked := func(step string, want bool) {
+		t.Helper()
+		p, err := meta.GetPrincipalByID(ctx, stale.ID)
+		if err != nil {
+			t.Fatalf("GetPrincipalByID: %v", err)
+		}
+		if got := p.Flags.Has(store.PrincipalFlagOperatorAccess); got != want {
+			t.Errorf("%s: marked = %v, want %v", step, got, want)
+		}
+	}
+	stale.DisplayName = "renamed"
+	if err := meta.UpdatePrincipal(ctx, stale); err != nil {
+		t.Fatalf("UpdatePrincipal: %v", err)
+	}
+	marked("update", true)
+	if err := meta.GainRights(ctx, store.RightsGain{Principal: stale, Now: time.Now()}); err != nil {
+		t.Fatalf("GainRights: %v", err)
+	}
+	marked("gain without reset", true)
+	if err := meta.GainRights(ctx, store.RightsGain{Principal: stale, ResetAccess: true, Now: time.Now()}); err != nil {
+		t.Fatalf("GainRights: %v", err)
+	}
+	marked("gain with reset", false)
+}

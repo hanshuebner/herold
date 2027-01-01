@@ -2,6 +2,7 @@ package storepg_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -22,9 +23,25 @@ func TestMigration0138ExistingRows(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	defer conn.Close(ctx)
-	for name, c := range map[string]struct{ operatorFlags, want string }{
-		"with an operator":    {"4", "68,36,64"},
-		"without an operator": {"0", "0,36,0"},
+	const (
+		people = `INSERT INTO principals (id, kind, canonical_email, flags, created_at_us, updated_at_us) OVERRIDING SYSTEM VALUE
+			VALUES (7, 1, 'op@x.test', %s, 1, 1), (8, 1, 'root@x.test', 36, 1, 1), (9, 1, 'u@x.test', 0, 1, 1)`
+		// 7 and 8 operate their own domains, 9 has its address where 7
+		// operates.
+		operators = `INSERT INTO principals (id, kind, canonical_email, flags, created_at_us, updated_at_us) OVERRIDING SYSTEM VALUE
+			VALUES (7, 1, 'a@a.test', 4, 1, 1), (8, 1, 'b@b.test', 4, 1, 1), (9, 1, 'c@a.test', 4, 1, 1)`
+		grants = `INSERT INTO grants (subject_kind, subject_id, resource_kind, resource_id, level, provenance, granted_at_us)
+			VALUES ('principal', 7, 'domain', 'a.test', 'operator', 'local', 1),
+			       ('principal', 8, 'domain', 'b.test', 'operator', 'local', 1),
+			       ('principal', 9, 'domain', 'c.test', 'operator', 'local', 1)`
+	)
+	for name, c := range map[string]struct {
+		seed []string
+		want string
+	}{
+		"with an operator":    {[]string{fmt.Sprintf(people, "4")}, "68,36,64"},
+		"without an operator": {[]string{fmt.Sprintf(people, "0")}, "0,36,0"},
+		"operators":           {[]string{operators, grants}, "4,4,68"},
 	} {
 		tx, err := conn.Begin(ctx)
 		if err != nil {
@@ -49,8 +66,9 @@ func TestMigration0138ExistingRows(t *testing.T) {
 		exec(`CREATE SCHEMA migration0138_fixture`)
 		exec(`SET LOCAL search_path TO migration0138_fixture`)
 		apply(0, 137)
-		exec(`INSERT INTO principals (id, kind, canonical_email, flags, created_at_us, updated_at_us) OVERRIDING SYSTEM VALUE
-			VALUES (7, 1, 'op@x.test', ` + c.operatorFlags + `, 1, 1), (8, 1, 'root@x.test', 36, 1, 1), (9, 1, 'u@x.test', 0, 1, 1)`)
+		for _, q := range c.seed {
+			exec(q)
+		}
 		apply(137, 138)
 		var got string
 		if err := tx.QueryRow(ctx, `

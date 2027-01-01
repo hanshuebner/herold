@@ -225,7 +225,7 @@ export const de = {
   'principalDetail.tab.danger': 'Gefahrenzone',
   'principalDetail.back': 'Zurück',
   'principalDetail.backAriaLabel': 'Zurück zu den Konten',
-  'principalDetail.reset.required': 'Ein Domain-Operator hatte Zugriff auf dieses Konto. Beim Speichern wird Folgendes entfernt; das Konto meldet sich danach mit dem neuen Passwort an.',
+  'principalDetail.reset.required': 'Ein Domain-Operator hatte Zugriff auf dieses Konto. Beim Speichern wird Folgendes entfernt; das Konto meldet sich danach mit dem neuen Passwort an. Der Zwei-Faktor-Code (TOTP) bleibt: Falls ihn ein Operator eingerichtet haben kann, zuerst ein Passwort setzen, TOTP damit entfernen und die Person einen eigenen einrichten lassen.',
   'principalDetail.reset.newPassword': 'Neues Passwort',
   'principalDetail.reset.confirm': 'Entfernen und speichern',
   'principalDetail.reset.kind.identity_copies': 'Bcc und Antwortadresse der Absender',

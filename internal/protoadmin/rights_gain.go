@@ -33,47 +33,78 @@ type removedAccess struct {
 type problemFunc = func(http.ResponseWriter, *http.Request)
 
 // prepareAccessReset turns p into the account as the confirmed reset leaves
-// it. Without a confirmation it returns the refusal that lists what the
-// reset removes. An admin account needs a second factor afterwards, and
-// provider links do not survive the reset.
-func (s *Server) prepareAccessReset(ctx context.Context, p *store.Principal, confirm *resetAccessRequest) (problemFunc, error) {
+// it and what it removes, for the audit record. Without a confirmation it
+// returns the refusal that lists what the reset removes and keeps. An admin
+// account needs a second factor afterwards: provider links do not survive
+// the reset, so the TOTP enrolment stays and the super-admin is told.
+func (s *Server) prepareAccessReset(ctx context.Context, p *store.Principal, confirm *resetAccessRequest) ([]removedAccess, problemFunc, error) {
 	if !p.Flags.Has(store.PrincipalFlagTOTPEnabled) {
 		target := p.ID
-		return func(w http.ResponseWriter, r *http.Request) {
+		return nil, func(w http.ResponseWriter, r *http.Request) {
 			writeAdminGrantProblemTOTPEnrollmentRequired(w, r, target)
 		}, nil
 	}
+	removes, err := accessInventory(ctx, s.store.Meta(), *p)
+	if err != nil {
+		return nil, nil, err
+	}
 	if confirm == nil {
-		removes, err := s.accessInventory(ctx, *p)
-		if err != nil {
-			return nil, err
-		}
-		return func(w http.ResponseWriter, r *http.Request) {
+		return nil, func(w http.ResponseWriter, r *http.Request) {
 			writeProblemWithExtras(w, r, http.StatusConflict, "access_reset_required",
 				"a domain operator had access to this account",
-				"Repeat the request with reset_access.new_password to remove what the operator may have set up; the account then signs in with that password.",
-				map[string]any{"removes": removes})
+				"Repeat the request with reset_access.new_password to remove what the operator may have set up; the account then signs in with that password. "+
+					"The second factor (TOTP) stays, and whoever enrolled it holds its secret: if that may be the operator, set a password, remove TOTP with it and have the person enrol their own first.",
+				map[string]any{"removes": removes, "keeps": []removedAccess{{Kind: "second_factor", Count: 1}}})
 		}, nil
 	}
 	if len(confirm.NewPassword) < directory.MinPasswordLength {
-		return func(w http.ResponseWriter, r *http.Request) {
+		return nil, func(w http.ResponseWriter, r *http.Request) {
 			writeProblem(w, r, http.StatusBadRequest, "validation_failed",
 				"reset_access.new_password is too short", "")
 		}, nil
 	}
 	hash, err := directory.HashPassword(rand.Reader, confirm.NewPassword)
 	if err != nil {
-		return nil, fmt.Errorf("hash password: %w", err)
+		return nil, nil, fmt.Errorf("hash password: %w", err)
 	}
 	p.PasswordHash = hash
 	p.Flags &^= store.PrincipalFlagOperatorAccess
-	return nil, nil
+	return removes, nil, nil
+}
+
+// auditAccessReset records what a gain in rights of pid removed.
+func (s *Server) auditAccessReset(ctx context.Context, pid store.PrincipalID, removed []removedAccess) {
+	s.appendAudit(ctx, "principal.access_reset", fmt.Sprintf("principal:%d", pid),
+		store.OutcomeSuccess, "", removedMetadata(removed))
+}
+
+// removedMetadata is removed as audit metadata: per kind the count and the
+// names.
+func removedMetadata(removed []removedAccess) map[string]string {
+	meta := make(map[string]string, len(removed))
+	for _, item := range removed {
+		v := strconv.Itoa(item.Count)
+		if len(item.Names) > 0 {
+			v += ": " + strings.Join(item.Names, ", ")
+		}
+		meta[item.Kind] = v
+	}
+	return meta
+}
+
+// AccessResetRecord is the audit metadata of an access reset of p, taken
+// before the reset, for a reset made outside the server.
+func AccessResetRecord(ctx context.Context, meta store.Metadata, p store.Principal) (map[string]string, error) {
+	removed, err := accessInventory(ctx, meta, p)
+	if err != nil {
+		return nil, err
+	}
+	return removedMetadata(removed), nil
 }
 
 // accessInventory lists what Metadata.GainRights removes with ResetAccess
 // from the account p and its sub-accounts.
-func (s *Server) accessInventory(ctx context.Context, p store.Principal) ([]removedAccess, error) {
-	meta := s.store.Meta()
+func accessInventory(ctx context.Context, meta store.Metadata, p store.Principal) ([]removedAccess, error) {
 	subs, err := meta.ListSubPrincipals(ctx, p.ID)
 	if err != nil {
 		return nil, err

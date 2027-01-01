@@ -10,6 +10,7 @@ import (
 
 	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/directory"
+	"github.com/hanshuebner/herold/internal/protoadmin"
 	"github.com/hanshuebner/herold/internal/store"
 	"github.com/hanshuebner/herold/internal/sysconfig"
 )
@@ -135,7 +136,11 @@ Audit entries are written to the store for every action performed.
 				// password, and loses what the operator may have set up.
 				reset := p.Flags.Has(store.PrincipalFlagOperatorAccess)
 				var password string
+				var removed map[string]string
 				if reset {
+					if removed, err = protoadmin.AccessResetRecord(ctx, st.Meta(), p); err != nil {
+						return fmt.Errorf("recover: %w", err)
+					}
 					if password, err = generateRandomPassword(); err != nil {
 						return fmt.Errorf("recover: %w", err)
 					}
@@ -150,6 +155,19 @@ Audit entries are written to the store for every action performed.
 					return fmt.Errorf("recover: grant super-admin: %w", err)
 				}
 				if reset {
+					_ = st.Meta().AppendAuditLog(ctx, store.AuditLogEntry{
+						At:        clk.Now(),
+						ActorKind: store.ActorSystem,
+						ActorID:   "system",
+						Action:    "principal.access_reset",
+						Subject:   fmt.Sprintf("principal:%d", p.ID),
+						Outcome:   store.OutcomeSuccess,
+						Message:   "access reset by herold recover",
+						Metadata:  removed,
+					})
+					if p.Flags.Has(store.PrincipalFlagTOTPEnabled) {
+						fmt.Fprintf(w, "recover: the second factor of %s stays; --reset-totp clears it.\n", adminEmail)
+					}
 					fmt.Fprintf(w, "recover: a domain operator had access to %s; its sign-in links, shares and forwarding are removed.\n  new password: %s\n", adminEmail, password)
 				}
 				_ = st.Meta().AppendAuditLog(ctx, store.AuditLogEntry{

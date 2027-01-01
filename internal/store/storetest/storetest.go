@@ -166,6 +166,7 @@ func Run(t *testing.T, f Factory) {
 		{"LastSuperAdmin", testLastSuperAdmin},
 		{"GainRights", testGainRights},
 		{"SignInEnds", testSignInEnds},
+		{"OperatorMarkStays", testOperatorMarkStays},
 		{"APIKey_ExpiresAt_Roundtrip", testAPIKeyExpiresAtRoundtrip},
 		{"ListOIDCLinksByPrincipal", testListOIDCLinksByPrincipal},
 		// -- OAuth2 native-client grant (issue #199, REQ-AND-AUTH-01/02) --
