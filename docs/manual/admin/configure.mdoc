@@ -481,6 +481,22 @@ configured in `system.toml` under `[categorise]`; the exact shape
 of that block is documented alongside the categorise feature in
 the relevant architecture document.
 
+### `[spam]` - classification budget and spam log
+
+```toml
+[spam]
+classify_timeout = "5s"      # default 5s, at most 60s. The server cuts the
+                             # classifier call off here and delivers the
+                             # message unclassified.
+log_retention_days = 90      # default 90. How long the spam statistics and
+                             # log keep the record of a classified message.
+```
+
+The records hold sender and recipient addresses and the subject of each
+classified message. They are readable by administrators only (subjects by
+super-admins only) and an hourly sweep removes those older than
+`log_retention_days`. Changing the value takes effect on restart.
+
 ### `[translation]` - on-demand message translation (issue #84)
 
 ```toml

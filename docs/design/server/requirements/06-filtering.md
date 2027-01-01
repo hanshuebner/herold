@@ -104,6 +104,17 @@ without leaking implementation detail to recipients).
 
 These four paths are hard-coded — they're authentication-layer decisions, not spam-filter decisions.
 
+## Spam log
+
+The record behind the administrator's spam statistics and log (admin surface: REQ-ADM-330..332).
+
+- **REQ-FILT-150** Every classifier call on an arriving message (SMTP relay and submission, ingest paths including the local loopback, IMAP import) ends in exactly one record: time, source, verdict, score, outcome, reason, sender (From header address, envelope sender without one), recipients (envelope; the importing principal for IMAP import), subject and Message-ID. No classifier configured means no record. A transaction answered with a temporary failure leaves none; its retry is classified and recorded. Reclassification of stored mail and user junk / not-junk feedback leave records unchanged: a record says what happened on arrival. The statistics start with the release that records them.
+- **REQ-FILT-151** The outcome is one of `refused` (5xx at DATA as spam), `junk` (a copy filed into Junk), `delivered` (delivered outside Junk, including to a mailing list or webhook recipient), `forwarded` (relayed with no local copy), `discarded` (neither delivered nor relayed) and `not_classified` (the classifier call failed). A message with several recipients is one record; when its copies end differently the first of `junk`, `delivered`, `forwarded`, `discarded` applies. A failed classification is `not_classified` wherever the message went.
+- **REQ-FILT-152** The loopback delivers a locally submitted message once per recipient; those deliveries (same Message-ID, sender and subject within 24 hours) share one record.
+- **REQ-FILT-153** Writing the record is best-effort and happens after the SMTP reply: a failed or slow write (bounded at 2 s) is logged and changes nothing about delivery.
+- **REQ-FILT-154** Records are kept for `[spam] log_retention_days` (default 90) and then removed by an hourly sweep. Deleting a message or principal leaves them in place.
+- **REQ-FILT-155** The record holds personal data of senders and recipients and no message body. It is readable only through the administrator API.
+
 ## Part B: Sieve
 
 Sieve language support is per `requirements/01-protocols.md` REQ-PROTO-60..68. This section is about how Sieve fits with the classifier.
