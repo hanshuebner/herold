@@ -123,16 +123,16 @@ export function suite(p: Pipeline): Suite {
   return { gate: [checks, pages, sqlite, pg], all: [checks, pages, sqlite, pg, browser, protocols, jmap] };
 }
 
-/** Waits until an instance has said where it listens. */
+/** Waits until an instance has said where it listens; it compiles its programs first. */
 async function ready(instance: Deno.ChildProcess): Promise<Record<string, string>> {
   let ended = false;
   instance.status.then(() => ended = true);
-  for (let n = 0; n < 60 && !ended; n++) {
+  for (let n = 0; n < 300 && !ended; n++) {
     const out = await Deno.readTextFile("report/instance.out").catch(() => "");
     // The last line of what it says.
     if (/^EXTERNAL_IMAGES_MODE=.*\n/m.test(out)) return Object.fromEntries(out.split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
     await new Promise((r) => setTimeout(r, 1000));
   }
   console.log(await Deno.readTextFile("report/instance.log").catch(() => ""));
-  throw new Error(ended ? "the instance ended at once" : "the instance was not up within a minute");
+  throw new Error(ended ? "the instance ended at once" : "the instance was not up within five minutes");
 }
