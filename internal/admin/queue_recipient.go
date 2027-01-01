@@ -98,6 +98,16 @@ func resolveQueuedRecipient(ctx context.Context, meta store.Metadata, dir addres
 		}
 		pid, err := dir.ResolveAddress(ctx, local, dom)
 		if err == nil {
+			// An alias or catch-all to a list's group principal is the
+			// list (REQ-MLIST-10).
+			ml, isList, lerr := maillist.ListOfPrincipal(ctx, meta, pid)
+			if lerr != nil {
+				return res, lerr
+			}
+			if isList {
+				res.kind, res.list = recipientList, ml
+				return res, nil
+			}
 			res.kind, res.pid = recipientPrincipal, pid
 			return res, nil
 		}

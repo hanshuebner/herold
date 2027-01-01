@@ -887,6 +887,19 @@ func (sess *session) cmdRCPT(rest string) bool {
 			return false
 		}
 	}
+	// A recipient that resolves to a list's group principal, through an
+	// alias, a catch-all or a sub-address, is a post to the list
+	// (REQ-MLIST-10).
+	if entry.principalID != 0 {
+		ml, isList, lerr := maillist.ListOfPrincipal(sess.ctx, sess.srv.store.Meta(), entry.principalID)
+		if lerr != nil {
+			sess.writeReply("451 4.3.0 directory lookup failed")
+			return false
+		}
+		if isList {
+			entry.mailingList, entry.principalID = &ml, 0
+		}
+	}
 	sess.envelope.rcpts = append(sess.envelope.rcpts, entry)
 	sess.st = stateRecipients
 	sess.writeReply("250 2.1.5 recipient ok")

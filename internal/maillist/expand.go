@@ -382,13 +382,13 @@ func (e *Expander) fanOut(ctx context.Context, ml store.MailingList, in ExpandIn
 			return nil
 		}
 		rosterCount++
-		member, lerr := e.Meta.GetMailingListByPostingAddress(ctx, addr)
-		switch {
-		case lerr == nil:
+		member, isList, lerr := ListForAddress(ctx, e.Meta, addr)
+		if lerr != nil {
+			return lerr
+		}
+		if isList {
 			w.next = append(w.next, member)
 			return nil
-		case !errors.Is(lerr, store.ErrNotFound):
-			return fmt.Errorf("maillist: member list lookup: %w", lerr)
 		}
 		key := strings.ToLower(addr)
 		if w.addressed[key] {
