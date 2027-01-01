@@ -247,8 +247,8 @@ type Options struct {
 	// Health tracks liveness / readiness for the /healthz endpoints.
 	// Defaults to a fresh observe.Health() marked ready on first Serve.
 	Health *observe.Health
-	// RequestsPerMinutePerKey caps per-API-key request volume using a
-	// sliding-window counter. Zero applies the default (100).
+	// RequestsPerMinutePerKey caps the requests of one principal using a
+	// sliding-window counter. Zero applies defaultRequestsPerMinute.
 	RequestsPerMinutePerKey int
 	// BootstrapPerWindow caps POST /api/v1/bootstrap volume per source
 	// IP. Zero applies the default (1 per 5 minutes).
@@ -566,7 +566,7 @@ func NewServer(
 		opts.Health = observe.NewHealth()
 	}
 	if opts.RequestsPerMinutePerKey <= 0 {
-		opts.RequestsPerMinutePerKey = 100
+		opts.RequestsPerMinutePerKey = defaultRequestsPerMinute
 	}
 	if opts.BootstrapPerWindow <= 0 {
 		opts.BootstrapPerWindow = 1

@@ -7,6 +7,11 @@ import (
 	"github.com/hanshuebner/herold/internal/clock"
 )
 
+// defaultRequestsPerMinute is 100 requests per second over a minute
+// (REQ-ADM-50). The Suite alone sends about a dozen requests when it loads
+// an account with several identities.
+const defaultRequestsPerMinute = 100 * 60
+
 // rateLimiter is a per-key sliding-window counter. Each key tracks a
 // ring of timestamps; the limiter allows a request only if the ring has
 // fewer than `limit` timestamps inside the most recent `window`.
@@ -56,24 +61,10 @@ func (rl *rateLimiter) allow(key string) (ok bool, retryAfter time.Duration) {
 		rb = &ringBuf{stamps: make([]time.Time, rl.limit)}
 		rl.buckets[key] = rb
 	}
-	// Count timestamps inside the window, dropping expired entries in place.
-	oldest := now.Add(-rl.window)
-	inWindow := 0
-	for i := range rb.stamps {
-		if !rb.stamps[i].Before(oldest) && !rb.stamps[i].IsZero() {
-			inWindow++
-		}
-	}
-	if inWindow >= rl.limit {
-		// Find the earliest timestamp still in window; that is the slot
-		// that unlocks next.
-		earliest := now
-		for _, t := range rb.stamps {
-			if !t.IsZero() && !t.Before(oldest) && t.Before(earliest) {
-				earliest = t
-			}
-		}
-		retry := rl.window - now.Sub(earliest)
+	// The slot to be overwritten holds the oldest request.
+	oldest := rb.stamps[rb.head]
+	if !oldest.IsZero() && !oldest.Before(now.Add(-rl.window)) {
+		retry := rl.window - now.Sub(oldest)
 		if retry < time.Second {
 			retry = time.Second
 		}
