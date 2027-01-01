@@ -366,7 +366,7 @@ func (s *Server) handleCreateMailingList(w http.ResponseWriter, r *http.Request)
 		owner, err := s.store.Meta().GetPrincipalByID(r.Context(), store.PrincipalID(req.OwnerPrincipal))
 		if err != nil {
 			writeProblem(w, r, http.StatusBadRequest, "validation_failed",
-				"owner_principal_id does not reference a known principal", "")
+				"owner_principal_id does not reference a known account", "")
 			return
 		}
 		ownerID = owner.ID
@@ -587,7 +587,7 @@ func (s *Server) handlePatchMailingList(w http.ResponseWriter, r *http.Request) 
 		owner, err := s.store.Meta().GetPrincipalByID(r.Context(), store.PrincipalID(*req.OwnerPrincipal))
 		if err != nil {
 			writeProblem(w, r, http.StatusBadRequest, "validation_failed",
-				"owner_principal_id does not reference a known principal", "")
+				"owner_principal_id does not reference a known account", "")
 			return
 		}
 		newOwner = owner.ID

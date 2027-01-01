@@ -302,21 +302,21 @@ func (s *Server) resolvePrincipalRefs(r *http.Request, refs []json.RawMessage) (
 		var n uint64
 		if err := json.Unmarshal(raw, &n); err == nil {
 			if n == 0 {
-				return nil, errors.New("principal id must be positive")
+				return nil, errors.New("account id must be positive")
 			}
 			if _, err := s.store.Meta().GetPrincipalByID(r.Context(), store.PrincipalID(n)); err != nil {
-				return nil, fmt.Errorf("principal %d: %w", n, err)
+				return nil, fmt.Errorf("account %d: %w", n, err)
 			}
 			out = append(out, store.PrincipalID(n))
 			continue
 		}
 		var email string
 		if err := json.Unmarshal(raw, &email); err != nil || strings.TrimSpace(email) == "" {
-			return nil, fmt.Errorf("principal reference %s is neither an id nor an email address", raw)
+			return nil, fmt.Errorf("account reference %s is neither an id nor an email address", raw)
 		}
 		p, err := s.store.Meta().GetPrincipalByEmail(r.Context(), strings.TrimSpace(email))
 		if err != nil {
-			return nil, fmt.Errorf("principal %q: %w", email, err)
+			return nil, fmt.Errorf("account %q: %w", email, err)
 		}
 		out = append(out, p.ID)
 	}

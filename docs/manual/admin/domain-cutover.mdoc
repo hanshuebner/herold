@@ -67,7 +67,7 @@ Pick the `auth_kind` that matches your legacy provider:
   domain-wide delegation for the `https://mail.google.com/` scope. Herold
   mints a per-user access token impersonating each `user@acme.com`.
 - `imap_master_user` - a Dovecot or Cyrus master user. Herold logs in as the
-  master principal and authorises as each target user.
+  master account and authorises as each target user.
 - `imap_admin_login` - a single admin account that is permitted to `SELECT`
   other users' mailboxes.
 
@@ -96,11 +96,11 @@ herold admin domain migrate acme.com --source acme.com --plan
 For every `user@acme.com` the plan tells you whether herold will **provision**
 a fresh native account or **reconcile** (re-home) an existing trial user, plus
 the mailbox size estimate and any conflicts. Re-home is chosen automatically
-when a trial principal already owns a verified `user@acme.com` external
+when a trial account already owns a verified `user@acme.com` external
 identity.
 
 Read the plan carefully. The uniqueness rule is strict: each `user@acme.com`
-must resolve to exactly one account. If two trial principals both claim the
+must resolve to exactly one account. If two trial accounts both claim the
 same address, herold refuses to guess and flags it for you to resolve. A trial
 user who added `ceo@acme.com` as an external identity does **not** thereby own
 the native `ceo@acme.com` mailbox — conversion only happens through this

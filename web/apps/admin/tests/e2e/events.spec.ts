@@ -61,7 +61,7 @@ test.describe('events', () => {
     // Check table headers.
     await expect(page.getByRole('columnheader', { name: 'When' })).toBeVisible();
     await expect(page.getByRole('columnheader', { name: 'Action' })).toBeVisible();
-    await expect(page.getByRole('columnheader', { name: 'Principal' })).toBeVisible();
+    await expect(page.getByRole('columnheader', { name: 'Actor' })).toBeVisible();
     await expect(page.getByRole('columnheader', { name: 'Outcome' })).toBeVisible();
 
     // Check first entry renders.
@@ -143,7 +143,7 @@ test.describe('events', () => {
     await page.getByRole('button', { name: 'Events' }).click();
     await expect(page.getByRole('heading', { name: 'System events' })).toBeVisible();
 
-    await page.getByRole('textbox', { name: /filter by principal/i }).fill('alice@example.local');
+    await page.getByRole('textbox', { name: /filter by actor/i }).fill('alice@example.local');
     await page.getByRole('button', { name: 'Apply' }).click();
 
     await page.waitForTimeout(200);

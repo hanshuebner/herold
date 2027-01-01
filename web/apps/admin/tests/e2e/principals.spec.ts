@@ -86,8 +86,8 @@ test.describe('principals', () => {
 
   test('list renders all principals', async ({ page }) => {
     await page.goto('/admin/');
-    await page.getByRole('button', { name: 'Principals' }).click();
-    await expect(page.getByRole('heading', { name: 'Principals' })).toBeVisible();
+    await page.getByRole('button', { name: 'Accounts' }).click();
+    await expect(page.getByRole('heading', { name: 'Accounts' })).toBeVisible();
     // Use .email-text to avoid matching the topbar .principal-email span.
     await expect(page.locator('.email-text').filter({ hasText: 'admin@example.com' })).toBeVisible();
     await expect(page.locator('.email-text').filter({ hasText: 'alice@example.com' })).toBeVisible();
@@ -96,10 +96,10 @@ test.describe('principals', () => {
 
   test('search filter narrows displayed rows', async ({ page }) => {
     await page.goto('/admin/');
-    await page.getByRole('button', { name: 'Principals' }).click();
+    await page.getByRole('button', { name: 'Accounts' }).click();
     await expect(page.locator('.email-text').filter({ hasText: 'admin@example.com' })).toBeVisible();
 
-    await page.getByRole('searchbox', { name: /filter principals/i }).fill('alice');
+    await page.getByRole('searchbox', { name: /filter accounts/i }).fill('alice');
     await expect(page.locator('.email-text').filter({ hasText: 'alice@example.com' })).toBeVisible();
     await expect(page.locator('.email-text').filter({ hasText: 'admin@example.com' })).not.toBeVisible();
     await expect(page.locator('.email-text').filter({ hasText: 'bob@example.com' })).not.toBeVisible();
@@ -131,16 +131,16 @@ test.describe('principals', () => {
     });
 
     await page.goto('/admin/');
-    await page.getByRole('button', { name: 'Principals' }).click();
-    await page.getByRole('button', { name: 'New principal' }).click();
+    await page.getByRole('button', { name: 'Accounts' }).click();
+    await page.getByRole('button', { name: 'New account' }).click();
 
     // Modal should be visible with the form fields.
-    await expect(page.getByRole('dialog', { name: 'New principal' })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'New account' })).toBeVisible();
     await page.locator('#cp-email').fill('new@example.com');
     await page.locator('#cp-password').fill('supersecretpassword1!');
     await page.locator('#cp-display-name').fill('New User');
 
-    await page.getByRole('button', { name: 'Create principal' }).click();
+    await page.getByRole('button', { name: 'Create account' }).click();
 
     // After submit the modal clears (stays open for next creation) and list reloads.
     expect(postCalled).toBe(true);
@@ -155,7 +155,7 @@ test.describe('principals', () => {
     );
 
     await page.goto('/admin/');
-    await page.getByRole('button', { name: 'Principals' }).click();
+    await page.getByRole('button', { name: 'Accounts' }).click();
     await expect(page.locator('.email-text').filter({ hasText: 'alice@example.com' })).toBeVisible();
 
     // Click the alice row using the table-scoped email-text span.
@@ -170,7 +170,7 @@ test.describe('principals', () => {
     );
 
     await page.goto('/admin/');
-    await page.getByRole('button', { name: 'Principals' }).click();
+    await page.getByRole('button', { name: 'Accounts' }).click();
     await page.locator('.email-text').filter({ hasText: 'admin@example.com' }).click();
     // Default tab is Profile.
     await expect(page.getByRole('tab', { name: 'Profile' })).toBeVisible();
@@ -201,7 +201,7 @@ test.describe('principals', () => {
     );
 
     await page.goto('/admin/');
-    await page.getByRole('button', { name: 'Principals' }).click();
+    await page.getByRole('button', { name: 'Accounts' }).click();
     await page.locator('.email-text').filter({ hasText: 'admin@example.com' }).click();
     await page.getByRole('tab', { name: 'Two-factor' }).click();
     await page.getByRole('button', { name: /enable two-factor/i }).click();
@@ -218,7 +218,7 @@ test.describe('principals', () => {
     );
 
     await page.goto('/admin/');
-    await page.getByRole('button', { name: 'Principals' }).click();
+    await page.getByRole('button', { name: 'Accounts' }).click();
     await page.locator('.email-text').filter({ hasText: 'alice@example.com' }).click();
     await page.getByRole('tab', { name: 'Password' }).click();
 

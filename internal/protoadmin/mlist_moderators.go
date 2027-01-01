@@ -89,7 +89,7 @@ func (s *Server) handleAddMailingListModerator(w http.ResponseWriter, r *http.Re
 	target := store.PrincipalID(req.PrincipalID)
 	if _, err := s.store.Meta().GetPrincipalByID(r.Context(), target); err != nil {
 		writeProblem(w, r, http.StatusBadRequest, "validation_failed",
-			"principal_id does not reference a known principal", "")
+			"principal_id does not reference a known account", "")
 		return
 	}
 	if err := s.grantListModerator(r.Context(), l, target, caller.ID); err != nil {
@@ -118,7 +118,7 @@ func (s *Server) handleRemoveMailingListModerator(w http.ResponseWriter, r *http
 	raw := r.PathValue("pid")
 	n, err := strconv.ParseUint(raw, 10, 64)
 	if err != nil || n == 0 {
-		writeProblem(w, r, http.StatusBadRequest, "invalid_id", "principal id must be a positive integer", raw)
+		writeProblem(w, r, http.StatusBadRequest, "invalid_id", "account id must be a positive integer", raw)
 		return
 	}
 	if err := s.revokeListModerator(r.Context(), l, store.PrincipalID(n)); err != nil {

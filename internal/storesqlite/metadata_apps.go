@@ -240,7 +240,7 @@ func (m *metadata) SetAppPrincipals(ctx context.Context, id store.AppID, princip
 		for _, pid := range principals {
 			if err := tx.QueryRowContext(ctx, `SELECT 1 FROM principals WHERE id = ?`, int64(pid)).Scan(&one); err != nil {
 				if errors.Is(mapErr(err), store.ErrNotFound) {
-					return fmt.Errorf("principal %d: %w", pid, store.ErrNotFound)
+					return fmt.Errorf("account %d: %w", pid, store.ErrNotFound)
 				}
 				return mapErr(err)
 			}

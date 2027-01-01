@@ -233,9 +233,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.loggerFrom(ctx).Warn("protoadmin.login.principal_lookup_failed",
 			"activity", observe.ActivityAudit,
 			"err", err, "principal_id", pid)
-		s.auditLoginFailure(r, req.Email, pid, "principal load failed")
+		s.auditLoginFailure(r, req.Email, pid, "account load failed")
 		writeProblem(w, r, http.StatusInternalServerError,
-			"internal_error", "principal load failed", "")
+			"internal_error", "account load failed", "")
 		return
 	}
 	if p.Flags.Has(store.PrincipalFlagDisabled) {

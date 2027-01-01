@@ -42,7 +42,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	p, err := s.opts.Store.Meta().GetPrincipalByID(r.Context(), sess.PrincipalID)
 	if err != nil {
 		writeProblem(w, r, http.StatusUnauthorized,
-			"unauthorized", "principal not found", "")
+			"unauthorized", "account not found", "")
 		return
 	}
 	if p.Flags.Has(store.PrincipalFlagDisabled) {

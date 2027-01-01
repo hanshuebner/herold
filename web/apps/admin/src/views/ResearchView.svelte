@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '../lib/i18n/i18n.svelte';
   import { queue, type QueueStateFilter, type QueueItem } from '../lib/queue/queue.svelte';
   import { sortByCreatedAtDesc } from '../lib/queue/sort';
   import { formatAbsolute, DATE_TIME_SHORT } from '../lib/format';
@@ -65,7 +66,7 @@
     const rows: Array<{ label: string; value: string; mono: boolean }> = [
       { label: 'ID', value: item.id, mono: true },
       { label: 'State', value: item.state, mono: false },
-      { label: 'Principal ID', value: item.principal_id, mono: true },
+      { label: t('queueItem.field.principalId'), value: item.principal_id, mono: true },
       { label: 'Sender', value: item.mail_from, mono: true },
       { label: 'Recipient', value: item.rcpt_to, mono: true },
       { label: 'Envelope ID', value: item.envelope_id, mono: true },

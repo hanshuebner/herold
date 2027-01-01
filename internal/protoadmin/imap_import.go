@@ -378,7 +378,7 @@ func (s *Server) handleCreateIMAPImport(w http.ResponseWriter, r *http.Request) 
 		ident, ierr := s.store.Meta().GetJMAPIdentity(r.Context(), req.IdentityID)
 		if ierr != nil || ident.PrincipalID != pid {
 			writeProblem(w, r, http.StatusBadRequest, "validation_failed",
-				"identity_id does not reference an Identity owned by this principal", req.IdentityID)
+				"identity_id does not reference an Identity owned by this account", req.IdentityID)
 			return
 		}
 	}

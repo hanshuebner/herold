@@ -356,7 +356,7 @@ func (d *Directory) GetPrincipalByID(ctx context.Context, pid PrincipalID) (Prin
 	p, err := d.meta.GetPrincipalByID(ctx, pid)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return Principal{}, fmt.Errorf("%w: principal %d", ErrNotFound, pid)
+			return Principal{}, fmt.Errorf("%w: account %d", ErrNotFound, pid)
 		}
 		return Principal{}, fmt.Errorf("directory: load principal: %w", err)
 	}
@@ -397,7 +397,7 @@ func (d *Directory) UpdatePassword(ctx context.Context, pid PrincipalID, oldPass
 	p, err := d.meta.GetPrincipalByID(ctx, pid)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return fmt.Errorf("%w: principal %d", ErrNotFound, pid)
+			return fmt.Errorf("%w: account %d", ErrNotFound, pid)
 		}
 		return fmt.Errorf("directory: load principal: %w", err)
 	}
@@ -429,7 +429,7 @@ func (d *Directory) DeletePrincipal(ctx context.Context, pid PrincipalID) error 
 	}
 	if err := d.meta.DeletePrincipal(ctx, pid); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return fmt.Errorf("%w: principal %d", ErrNotFound, pid)
+			return fmt.Errorf("%w: account %d", ErrNotFound, pid)
 		}
 		return fmt.Errorf("directory: delete principal: %w", err)
 	}

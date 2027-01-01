@@ -26,7 +26,7 @@ func writeAdminGrantProblemTOTPEnrollmentRequired(w http.ResponseWriter, _ *http
 		"type":                     "about:blank",
 		"title":                    "TOTP enrollment required on grant target",
 		"status":                   http.StatusConflict,
-		"detail":                   "The target principal must enroll TOTP before being granted the admin role.",
+		"detail":                   "The target account must enroll TOTP before being granted the admin role.",
 		"totp_enrollment_required": true,
 		"enroll_url":               fmt.Sprintf("/api/v1/principals/%d/totp/enroll", targetID),
 	})
@@ -53,7 +53,7 @@ func parsePID(w http.ResponseWriter, r *http.Request) (store.PrincipalID, bool) 
 	n, err := strconv.ParseUint(raw, 10, 64)
 	if err != nil || n == 0 {
 		writeProblem(w, r, http.StatusBadRequest, "invalid_id",
-			"invalid principal id", raw)
+			"invalid account id", raw)
 		return 0, false
 	}
 	return store.PrincipalID(n), true
@@ -92,7 +92,7 @@ func (s *Server) handleListPrincipals(w http.ResponseWriter, r *http.Request) {
 		n, err := strconv.ParseUint(raw, 10, 64)
 		if err != nil {
 			writeProblem(w, r, http.StatusBadRequest, "invalid_cursor",
-				"cursor is not a principal id", raw)
+				"cursor is not an account id", raw)
 			return
 		}
 		after = store.PrincipalID(n)

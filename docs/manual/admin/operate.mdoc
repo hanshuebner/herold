@@ -13,7 +13,7 @@ performance tuning. The `system.toml` schema and the environment-variable
 reference now live in [Configuration Reference](configure).
 
 For first-run install paths see [Installation](install); for
-application administration (domains, principals, mailboxes, aliases)
+application administration (domains, accounts, mailboxes, aliases)
 see [Administering Herold](administer); for the real-domain
 walkthrough see _Going Live_.
 
@@ -285,7 +285,7 @@ are verified during copy; FK-respecting insert order is preserved.
 
 JSON-structured by default (REQ-OPS-80). Every log line carries a
 timestamp (RFC 3339 with timezone), level, module, message, and
-correlation IDs (request, session, principal) where applicable.
+correlation IDs (request, session, account) where applicable.
 Operator changes via `system.toml`:
 
 ```toml
@@ -609,13 +609,13 @@ which model is chosen.
 
 ## OIDC RP (federated login)
 
-Herold authenticates principals against:
+Herold authenticates accounts against:
 
 1. Local password + TOTP (REQ-AUTH-*).
 2. **External OIDC providers** the operator registers - herold is a
    relying party only, never an issuer (NG11).
 
-Per-user federation: a principal links one or more providers from the
+Per-user federation: an account links one or more providers from the
 Suite's security settings and can then sign in with them; the provider
 identity is matched by its `sub` claim, so the external email need not
 match the local address. Registration (redirect URI
@@ -708,7 +708,7 @@ fix) the DMARC TXT and re-run `herold diag dns-check example.com`.
 
 Turn on the `trace` level for `protoimap` (REQ-OPS-82) to see every IMAP
 command received and every response line sent, on a per-session basis
-(session id, and principal once authenticated). Add a module override to
+(session id, and account once authenticated). Add a module override to
 a sink in `system.toml`:
 
 ```toml
@@ -813,7 +813,7 @@ Premature pragma-tuning is the wrong answer.
 
 - The `system.toml` schema and the environment-variable reference:
   [Configuration Reference](configure).
-- Application administration (domains, principals, mailboxes,
+- Application administration (domains, accounts, mailboxes,
   aliases, API keys, Sieve, audit log): [Administering Herold](administer).
 - Real-domain walkthrough (DNS records, ACME, DKIM, DMARC, MTA-STS):
   _Going Live_.

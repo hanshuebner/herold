@@ -10,6 +10,8 @@ import { svelteTesting } from '@testing-library/svelte/vite';
 // points so $state, $derived, etc. work outside a browser mount path.
 export default defineConfig({
   plugins: [svelte({ hot: !process.env.VITEST }), svelteTesting()],
+  // The wording test reads the admin manual under docs/.
+  server: { fs: { allow: ['../../..'] } },
   test: {
     globals: true,
     environment: 'happy-dom',

@@ -40,7 +40,7 @@ func (d *Directory) SetTelemetry(ctx context.Context, pid PrincipalID, enabled *
 	p, err := d.meta.GetPrincipalByID(ctx, pid)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return fmt.Errorf("%w: principal %d", ErrNotFound, pid)
+			return fmt.Errorf("%w: account %d", ErrNotFound, pid)
 		}
 		return fmt.Errorf("directory: load principal: %w", err)
 	}

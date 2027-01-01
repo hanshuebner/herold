@@ -147,7 +147,7 @@ the Postgres database.
 
 **Pre-conditions:** a herold instance with an existing SQLite store
 (populated via the quickstart, with at least one domain and one
-principal) plus a reachable empty Postgres instance.
+account) plus a reachable empty Postgres instance.
 
 **Commands:**
 
@@ -285,7 +285,7 @@ herold oidc provider list
 
 The user-side flow then runs through the SPA at
 `https://mail.example.com/login`: pick the provider, complete the IdP
-challenge, return to the SPA, confirm the principal is logged in.
+challenge, return to the SPA, confirm the account is logged in.
 
 ```bash
 herold oidc link-list user@example.com
@@ -293,7 +293,7 @@ herold oidc link-list user@example.com
 
 **Verification:** the `link-list` output shows the bound provider
 identity for `user@example.com`. A subsequent IMAP / JMAP login as
-that principal succeeds without a password.
+that account succeeds without a password.
 
 **Pass criteria:** end-to-end IdP login flow returns the user to the
 SPA logged in; the linkage is durable across restarts.
@@ -467,7 +467,7 @@ serve over HTTPS on the same account.
 **Source:** `docs/manual/admin/going-live.mdoc` Step 5.
 
 **Pre-conditions:** A/AAAA + MX + SPF + DKIM published; cert issued;
-herold bound to standard ports; at least one principal (e.g.
+herold bound to standard ports; at least one account (e.g.
 `herold principal create user@example.com`).
 
 **Commands:**

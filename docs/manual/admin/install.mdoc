@@ -258,7 +258,7 @@ failure. {%# REQ-OPS-06 #%}
 
 ### Create the administrator
 
-`herold bootstrap` creates the first principal -- an administrator --
+`herold bootstrap` creates the first account -- an administrator --
 and prints an API key:
 
 ```bash
@@ -272,7 +272,7 @@ from the server afterwards.
 
 `bootstrap` writes the API key to `~/.herold/credentials.toml`, so
 subsequent `herold` commands in the same shell authenticate without
-flags. It refuses to run once any principal exists.
+flags. It refuses to run once any account exists.
 
 The domain that the administrator email address is under is automatically added to the system during bootstrapping.
 

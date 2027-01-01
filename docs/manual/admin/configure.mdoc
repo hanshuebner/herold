@@ -25,7 +25,7 @@ Herold splits configuration into two surfaces:
 System config is small (target <= 100 lines for a typical deployment,
 REQ-OPS-08) and infra-owned: hostnames, listener bind addresses, TLS
 sources, plugin declarations, log format. Application config is
-everything operators tune day-to-day: domains, principals, aliases,
+everything operators tune day-to-day: domains, accounts, aliases,
 DKIM keys, Sieve scripts, spam policy, webhooks, API keys. The DB is
 authoritative; there is no drift between file and DB because the file
 holds none of it.
@@ -45,7 +45,7 @@ URL they bookmark.
 | Surface | Listener | URL (loopback quickstart shape) | Sign-in form | Cookie | Today |
 |---------|----------|---------------------------------|--------------|--------|-------|
 | The Suite consumer SPA (mail / calendar / contacts / chat) | public | `http://localhost:8080/` | Suite SPA inline login form posts JSON to `/api/v1/auth/login` | `herold_public_session` (`Path=/`, end-user scope) | yes |
-| Operator UI (domains, principals, queue, audit) | admin | `http://localhost:9443/admin/` | Svelte admin SPA login form posts JSON to `/api/v1/auth/login` | `herold_admin_session` (`Path=/`, `[admin]` scope after TOTP step-up) | yes |
+| Operator UI (domains, accounts, queue, audit) | admin | `http://localhost:9443/admin/` | Svelte admin SPA login form posts JSON to `/api/v1/auth/login` | `herold_admin_session` (`Path=/`, `[admin]` scope after TOTP step-up) | yes |
 
 Which one to point an operator vs an end user at:
 
@@ -122,7 +122,7 @@ The upload streams straight to the content-addressed blob store, so a
 large value does not buffer in RAM. Accepts IEC/SI byte sizes
 (`"1 GiB"`, `"250 MB"`); unset or `0` falls back to the built-in 50 MiB
 default. Files offloaded as attachment shares still count against the
-per-principal share quota (see `[server.attachment_shares]`).
+per-account share quota (see `[server.attachment_shares]`).
 
 ### `[server.admin_tls]` - TLS for the admin / JMAP / UI vhost
 
@@ -403,7 +403,7 @@ to start with `enabled = true` and a missing or non-https value. When the
 block is absent (or `public_base_url` unset), the feature is off: the
 `/share` routes 404, the JMAP `file-shares` capability is not advertised,
 and the composer hides the offload affordance. Shares count against a
-per-principal storage quota (deduplicated against blobs the principal
+per-account storage quota (deduplicated against blobs the account
 already stores). See `docs/design/server/requirements/25-attachment-shares.md`.
 
 ### `[server.apps]` - registered apps (REQ-APP-42, REQ-APP-61)
@@ -420,7 +420,7 @@ An app is an external web application that offers actions in the
 suite's thread menu (for example "Create donation offer" in a forum).
 When a user picks one, herold sends the thread's raw messages to the app
 in one signed request and opens the URL the app returns. Apps
-themselves are registered, approved and enabled per principal through
+themselves are registered, approved and enabled per account through
 the admin API, the admin UI or `herold app ...`; this block carries only
 the process-wide limits.
 
@@ -444,7 +444,7 @@ See `docs/design/server/requirements/29-apps.md`.
 ### `[server.categorise]`
 
 LLM-driven message categorisation (REQ-FILT-200..220) lives in the
-spam-plugin family but is operationally distinct. Per-principal
+spam-plugin family but is operationally distinct. Per-account
 categoriser configuration is managed through the admin REST API
 (`GET /PUT /api/v1/principals/{pid}/categorisation`) and the CLI
 (`herold categorise prompt set` / `herold categorise list-categories`).
@@ -752,15 +752,15 @@ above.
 mode = "domain"   # "all" | "domain" (default) | "off"
 ```
 
-Controls which principals are surfaced as autocomplete candidates when a
+Controls which accounts are surfaced as autocomplete candidates when a
 user types in the compose To, Cc, or Bcc fields. The section is optional;
 omitting it entirely is equivalent to `mode = "domain"`.
 
-- `mode = "domain"` (default): suggest only principals whose email address
+- `mode = "domain"` (default): suggest only accounts whose email address
   shares the calling user's domain. This is the privacy-respecting default
   for multi-tenant deployments where users should not be able to enumerate
-  principals in other domains.
-- `mode = "all"`: suggest any principal known to the instance, regardless of
+  accounts in other domains.
+- `mode = "all"`: suggest any account known to the instance, regardless of
   domain. Use this for single-domain or fully trusted deployments where
   cross-domain discovery is desirable.
 - `mode = "off"`: disable the feature entirely. The JMAP directory-autocomplete

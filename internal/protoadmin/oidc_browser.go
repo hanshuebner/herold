@@ -280,7 +280,7 @@ func (s *Server) handleOIDCBrowserCallback(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if !p.IsAuthenticatable() {
-			s.auditAuthFailure(r, "auth.login", p.CanonicalEmail, pid, "oidc: principal not authenticatable")
+			s.auditAuthFailure(r, "auth.login", p.CanonicalEmail, pid, "oidc: account not authenticatable")
 			signInFail("not_linked")
 			return
 		}

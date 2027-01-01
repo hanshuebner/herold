@@ -45,7 +45,7 @@ func (d *Directory) EnrollTOTP(ctx context.Context, pid PrincipalID) (secret, pr
 	p, err := d.meta.GetPrincipalByID(ctx, pid)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return "", "", fmt.Errorf("%w: principal %d", ErrNotFound, pid)
+			return "", "", fmt.Errorf("%w: account %d", ErrNotFound, pid)
 		}
 		return "", "", fmt.Errorf("directory: load principal: %w", err)
 	}
@@ -79,7 +79,7 @@ func (d *Directory) ConfirmTOTP(ctx context.Context, pid PrincipalID, code strin
 	p, err := d.meta.GetPrincipalByID(ctx, pid)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return fmt.Errorf("%w: principal %d", ErrNotFound, pid)
+			return fmt.Errorf("%w: account %d", ErrNotFound, pid)
 		}
 		return fmt.Errorf("directory: load principal: %w", err)
 	}
@@ -111,7 +111,7 @@ func (d *Directory) VerifyTOTP(ctx context.Context, pid PrincipalID, code string
 	p, err := d.meta.GetPrincipalByID(ctx, pid)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return fmt.Errorf("%w: principal %d", ErrNotFound, pid)
+			return fmt.Errorf("%w: account %d", ErrNotFound, pid)
 		}
 		return fmt.Errorf("directory: load principal: %w", err)
 	}
@@ -144,7 +144,7 @@ func (d *Directory) DisableTOTP(ctx context.Context, pid PrincipalID, password s
 	p, err := d.meta.GetPrincipalByID(ctx, pid)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return fmt.Errorf("%w: principal %d", ErrNotFound, pid)
+			return fmt.Errorf("%w: account %d", ErrNotFound, pid)
 		}
 		return fmt.Errorf("directory: load principal: %w", err)
 	}

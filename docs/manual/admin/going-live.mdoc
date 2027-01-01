@@ -228,13 +228,13 @@ port 9443).
 ## Step 5 - First inbound test
 
 From an external mailbox (Gmail, iCloud, your mobile carrier), send
-an email to `you@example.com` (use a principal you've added - see
+an email to `you@example.com` (use an account you've added - see
 _Administering Herold_ for `herold principal create`).
 
 Verify it arrives:
 
 - Connect an IMAP client to `mail.example.com:993` (IMAPS) with
-  the principal's credentials.
+  the account's credentials.
 - The message should be in INBOX within a few seconds of send.
 
 Troubleshooting:
@@ -411,7 +411,7 @@ Symptom: receivers' DMARC reports show `dkim=fail`. Causes:
 
 - Day-to-day operator runbook (queue triage, observability, signals,
   performance tuning): _Operating Herold_.
-- Application administration (principals, mailboxes, aliases, API
+- Application administration (accounts, mailboxes, aliases, API
   keys, Sieve, audit log): _Administering Herold_.
 - The historical record (requirements, architecture, implementation):
   the `docs/design/` tree.

@@ -306,7 +306,7 @@ func validateMailingListMember(principalID *store.PrincipalID, externalAddress *
 		return fmt.Errorf("%w: mailing list member must set exactly one of PrincipalID / ExternalAddress", store.ErrInvalidArgument)
 	}
 	if mode == store.MailingListDeliveryNoMail && principalID == nil {
-		return fmt.Errorf("%w: nomail delivery requires an internal principal member", store.ErrInvalidArgument)
+		return fmt.Errorf("%w: nomail delivery requires an internal account member", store.ErrInvalidArgument)
 	}
 	return nil
 }
@@ -423,7 +423,7 @@ func (m *metadata) UpdateMailingListMemberDeliveryMode(ctx context.Context, id s
 				return mapErr(err)
 			}
 			if !principalID.Valid {
-				return fmt.Errorf("%w: nomail delivery requires an internal principal member", store.ErrInvalidArgument)
+				return fmt.Errorf("%w: nomail delivery requires an internal account member", store.ErrInvalidArgument)
 			}
 		}
 		res, err := tx.ExecContext(ctx,

@@ -10,7 +10,7 @@ Application-administrator runbook. Distinct from
 [Operating Herold](operate) (which covers the operator's surface:
 system.toml, TLS, signals, observability) - this document is for the
 administrator who manages the *application* layer: domains,
-principals, mailboxes, aliases, API keys, Sieve scripts, OIDC
+accounts, mailboxes, aliases, API keys, Sieve scripts, OIDC
 linkages, and the audit log.
 
 The line between operator and admin is the configuration split
@@ -18,7 +18,7 @@ The line between operator and admin is the configuration split
 
 - The **operator** owns `/etc/herold/system.toml` and the host.
 - The **administrator** owns the application state - domains and
-  principals and aliases and the rest. Application state lives in the
+  accounts and aliases and the rest. Application state lives in the
   herold DB and is mutated through the admin REST API and CLI.
 
 A single human typically wears both hats on a personal mail server.
@@ -93,7 +93,7 @@ herold domain list
 herold domain remove example.com
 ```
 
-Removal is destructive: it cascades to principals on that domain.
+Removal is destructive: it cascades to accounts on that domain.
 Take a backup first.
 
 ### DKIM key generation and rotation
@@ -137,10 +137,11 @@ Rotation flow:
    `DELETE /api/v1/domains/<name>/dkim/<selector>` (REST only for now;
    a CLI verb lands in a follow-up wave).
 
-## Principals (users)
+## Accounts (users)
 
-A principal is a user, group, or service account. Every mailbox
-belongs to a principal; every API key belongs to a principal.
+An account is a user, group, or service account. Every mailbox
+belongs to an account; every API key belongs to an account. The CLI and
+the REST API call an account a `principal`.
 
 ### Create
 
@@ -176,14 +177,14 @@ herold principal show 7                  # numeric principal id also accepted.
 herold principal show user@example.com --json
 ```
 
-The CLI accepts an email or a numeric principal id; emails are resolved
+The CLI accepts an email or a numeric account id; emails are resolved
 to a pid client-side. The REST surface backing this is
 `GET /api/v1/principals/{id}` (REQ-ADM-101).
 
 ### Disable / enable
 
-Disable a principal without deleting (lock-out for vacation, off-boarding,
-or compromise response). The flag is a soft lock-out; the principal's
+Disable an account without deleting (lock-out for vacation, off-boarding,
+or compromise response). The flag is a soft lock-out; the account's
 mailbox content survives.
 
 ```bash
@@ -197,7 +198,7 @@ REQ-ADM-101 lists `disable` and `enable` as distinct verbs.
 
 ### Delete (with cascade)
 
-Cascade implications: deleting a principal removes their mailboxes,
+Cascade implications: deleting an account removes their mailboxes,
 their messages, their Sieve scripts, their API keys, their OIDC
 links. The audit log entry survives (REQ-ADM-301 - append-only). Take
 a backup first.
@@ -212,9 +213,9 @@ herold principal delete 42
 
 ### Change or reset a password
 
-#### Another principal's password (admin)
+#### Another account's password (admin)
 
-An admin sets another principal's password without knowing the current
+An admin sets another account's password without knowing the current
 one and without a step-up:
 
 ```bash
@@ -224,7 +225,7 @@ herold principal set-password user@example.com         # interactive prompt.
 
 #### Your own password
 
-When the target is the principal the CLI's API key authenticates as,
+When the target is the account the CLI's API key authenticates as,
 the server requires the current password and, if you have TOTP
 enrolled, a live step-up elevation. `set-password` handles both:
 
@@ -275,7 +276,7 @@ sudo -u herold herold --system-config /etc/herold/system.toml \
   accepts connections and proceeds: SQLite writers take the write lock
   at transaction start and wait up to the 30 s busy timeout, and
   Postgres is multi-writer. Existing sessions and API keys of the
-  principal are not revoked; revoke them separately if the password
+  account are not revoked; revoke them separately if the password
   was compromised.
 - TOTP is untouched. If the authenticator is lost as well, use
   `herold recover --reset-totp` (below).
@@ -311,14 +312,14 @@ not exposed as an operator verb because the operator cannot read the
 code off the user's authenticator.
 
 `disable` removes the TOTP secret. The REST surface
-(`DELETE /api/v1/principals/{id}/totp`) requires the principal's current
+(`DELETE /api/v1/principals/{id}/totp`) requires the account's current
 password as a deliberate footgun guard - admins included.
 
 ### Link OIDC provider
 
 Users link their own account to an external OIDC provider from the
 Suite (*Settings > Security > Sign-in providers*); herold stores the
-provider's `sub` for the principal. Operators list and remove links:
+provider's `sub` for the account. Operators list and remove links:
 
 ```bash
 herold oidc link-list user@example.com
@@ -329,8 +330,8 @@ Provider registration is described under *OIDC RP federation* below.
 
 ### Grant / revoke admin
 
-The first principal created by `herold bootstrap` carries
-`PrincipalFlagAdmin`. Subsequent principals are non-admin by default.
+The first account created by `herold bootstrap` carries
+`PrincipalFlagAdmin`. Subsequent accounts are non-admin by default.
 
 ```bash
 herold principal grant-admin user@example.com
@@ -342,18 +343,18 @@ Both verbs are read-modify-write wrappers around
 
 ### Mandatory TOTP for the admin role (REQ-AUTH-44)
 
-The admin REST surface refuses to mint an admin-scoped session for a
-principal that does not have TOTP enrolled (issue #12). Two gates
+The admin REST surface refuses to mint an admin-scoped session for an
+account that does not have TOTP enrolled (issue #12). Two gates
 implement this:
 
 - **At sign-in:** `POST /api/v1/auth/login` on the admin listener
   returns `401` with `step_up_required` and `totp_enrollment_required`
   in the problem-detail extensions whenever the authenticating
-  principal carries `PrincipalFlagAdmin` and lacks
+  account carries `PrincipalFlagAdmin` and lacks
   `PrincipalFlagTOTPEnabled`. The response includes an `enroll_url`
   pointing the client at the enrollment endpoint.
 - **At grant:** `PATCH /api/v1/principals/{id}` refuses to flip the
-  admin flag on a target principal that has not enrolled TOTP. The
+  admin flag on a target account that has not enrolled TOTP. The
   response is `409` with `totp_enrollment_required` and a
   target-scoped `enroll_url`. The CLI `principal grant-admin`
   surfaces the same error.
@@ -413,13 +414,13 @@ database.
 
 Flags:
 
-- `--email <addr>` — the email address of the principal to recover
+- `--email <addr>` — the email address of the account to recover
   (required).
 - `--reset-totp` — clear the TOTP secret and disable
-  `PrincipalFlagTOTPEnabled`. The principal can re-enroll via the TOTP
+  `PrincipalFlagTOTPEnabled`. The account can re-enroll via the TOTP
   endpoints after the server restarts.
 - `--mint-api-key` — mint a fresh one-shot Bearer key for the named
-  principal. The key is printed once and saved to
+  account. The key is printed once and saved to
   `~/.herold/credentials.toml` (pass `--save-credentials=false` to
   skip the save). The key is one-shot: it is consumed automatically
   on the first successful `POST /api/v1/principals/{pid}/totp/confirm`,
@@ -512,13 +513,13 @@ alias list` and recreate the alias for its intended target.
 
 ## Mailboxes
 
-A mailbox is a folder inside a principal's account: INBOX, Sent,
+A mailbox is a folder inside an account: INBOX, Sent,
 Trash, plus arbitrary user folders. There is no operator-side
 mailbox CRUD CLI: REQ-ADM-101's enumeration of admin nouns does not
 include `mailbox`, and clients (IMAP, JMAP) create and rename
-mailboxes on their own. If you need to provision a fresh principal
+mailboxes on their own. If you need to provision a fresh account
 with a non-default folder layout, drive `Mailbox/set` through the
-JMAP session as the principal (or as an admin acting on their
+JMAP session as the account (or as an admin acting on their
 behalf via the JMAP `accountId` parameter).
 
 ### Shared mailboxes and ACL (Phase 2)
@@ -562,7 +563,7 @@ read them from a JMAP `Mailbox/get` call or directly from the store).
 The command refuses, writing nothing, when the source mailbox has
 child mailboxes or carries ACL grants: rewriting either silently
 risks orphaning a child mailbox or widening/narrowing another
-principal's access.
+account's access.
 
 ## Aliases
 
@@ -578,7 +579,7 @@ herold alias list --domain example.com
 herold alias delete 42                         # numeric id from `alias list`.
 ```
 
-An alias has exactly one target: a local principal (id or canonical
+An alias has exactly one target: a local account (id or canonical
 email) or an external address. Each `<addr>` can be defined once; adding
 it a second time is refused as a conflict.
 
@@ -617,8 +618,8 @@ request names the alias as one of the recipient's own addresses.
 ## API keys
 
 API keys (machine accounts) authenticate against the admin REST API.
-Every API key is bound to a principal; the key inherits the
-principal's authorization scope.
+Every API key is bound to an account; the key inherits the
+account's authorization scope.
 
 ### Create
 
@@ -671,7 +672,7 @@ existed in the response of `create`) is now useless.
 Sieve scripts (RFC 5228) run in the delivery pipeline; they
 implement vacation autoresponders, folder routing, server-side
 labels, and reject rules. Sieve in herold is a per-user filter
-language: each principal has one active script, edited by the user
+language: each account has one active script, edited by the user
 through their own client.
 
 There is no admin CLI or REST surface for Sieve (REQ-ADM-15). Users
@@ -690,7 +691,7 @@ global Sieve script but one of:
 
 - Spam classification (REQ-FILT-100..); the classifier sees every
   inbound message before delivery.
-- The LLM categoriser (REQ-FILT-200..); per-principal but configurable
+- The LLM categoriser (REQ-FILT-200..); per-account but configurable
   via the admin REST/CLI introduced in Wave 3.4-CAT.
 - Aliases / transport rules at the SMTP layer.
 
@@ -720,7 +721,7 @@ expected to drive their own poll.
 
 ### Prompt management
 
-Replace a principal's LLM prompt from a file or stdin (REQ-FILT-211):
+Replace an account's LLM prompt from a file or stdin (REQ-FILT-211):
 
 ```bash
 herold categorise prompt set user@example.com < prompt.txt
@@ -756,14 +757,14 @@ herold queue list --principal 7        # principal id (numeric).
 herold queue show 1234                 # any queue item by id.
 ```
 
-Every inspection on another principal's queue produces an audit-log
+Every inspection on another account's queue produces an audit-log
 record (REQ-ADM-300).
 
 ## Inbound webhooks (Phase 2)
 
 A webhook subscription dispatches an HTTP POST to a receiver URL on
 inbound mail (REQ-HOOK-*). Owner is either a hosted domain or a
-specific principal.
+specific account.
 
 ### Create
 
@@ -810,7 +811,7 @@ herold audit list --since 2026-04-01T00:00:00Z --action alias.delete
 
 `--since` accepts either an RFC3339 timestamp or a relative duration
 (`1h`, `30m`, `24h`). `--actor` accepts an email or a numeric
-principal id; emails are resolved client-side to a `principal_id`
+account id; emails are resolved client-side to a `principal_id`
 filter on the REST surface. `--action` matches the `Action` column
 exactly.
 
