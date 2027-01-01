@@ -73,7 +73,8 @@ export function suite(p: Pipeline): Suite {
       "suite, live": async () => {
         // A separable identity, and a fake SMTP server that it submits to
         // (sub-account-external-submission.spec.ts); a fake OIDC provider the
-        // sign-in page redirects to (oidc-auto-redirect.spec.ts).
+        // sign-in page redirects to (oidc-auto-redirect.spec.ts). The fakes that
+          // refuse a sign-in serve external-accounts.spec.ts.
         const instance = new Deno.Command("bash", {
           args: ["-c", "exec scripts/dev-instance.sh start > report/instance.out 2> report/instance.log"],
           env: {
@@ -86,7 +87,10 @@ export function suite(p: Pipeline): Suite {
         }).spawn();
         try {
           const said = await ready(instance);
-          const env = Object.fromEntries(["SUITE_URL", "SMTP_ADDR", "FAKESMTP_HTTP_ADDR"].map((name) => [name, said[name]]));
+          const env = Object.fromEntries([
+            "SUITE_URL", "SMTP_ADDR", "FAKESMTP_HTTP_ADDR", "STATE_DIR", "FAKEGCAL_URL",
+            "FAKEIMAP_ADDR", "FAKEIMAP_USER", "FAKEIMAP_PASSWORD", "FAKEIMAP_CONTROL_URL",
+          ].map((name) => [name, said[name]]));
           console.log("the instance is up", env);
           await $`pnpm --dir web --filter @herold/suite exec playwright test --config=playwright.live.config.ts`.env(env);
         } finally {
