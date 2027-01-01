@@ -7,6 +7,10 @@ package protoadmin
 // session cookie password+TOTP login issues) or a link started from the
 // Suite's security settings.
 //
+// A sign-in returns to the page it started from: the SPA sends that
+// page's URL fragment with the begin request, it is held with the
+// pending flow, and the callback appends it to the landing path.
+//
 // Both flows use one redirect_uri, <public origin>/api/v1/oidc/callback,
 // derived from s.ownOrigin (the operator-configured public base URL), so
 // the operator registers exactly one URL per deployment at the provider.
@@ -28,6 +32,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/hanshuebner/herold/internal/directoryoidc"
@@ -42,6 +47,25 @@ const oidcCallbackPath = "/api/v1/oidc/callback"
 // oidcFlowCookieTTL bounds the flow-binding cookie's life to the RP's
 // pending-state TTL; a state older than that is gone anyway.
 const oidcFlowCookieTTL = 5 * time.Minute
+
+// oidcReturnFragmentMax bounds the fragment held with a pending flow.
+const oidcReturnFragmentMax = 2048
+
+// validReturnFragment reports whether f may be appended to the sign-in
+// landing path: a SPA route ("#/...") of bounded length made of visible
+// ASCII, the form location.hash has. Appended to "/" it always names a
+// page of this origin.
+func validReturnFragment(f string) bool {
+	if len(f) > oidcReturnFragmentMax || !strings.HasPrefix(f, "#/") {
+		return false
+	}
+	for i := 0; i < len(f); i++ {
+		if f[i] < 0x21 || f[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
 
 // Suite landing targets after the callback. The sign-in page reads
 // ?oidc_error= to explain a refused sign-in; the security settings read
@@ -104,6 +128,8 @@ type signInProviderDTO struct {
 // the unauthenticated list of providers the Suite sign-in page offers.
 // Providers whose secret cannot be resolved are omitted. A store failure
 // yields an empty list so password sign-in is never blocked by it.
+// auto_redirect carries [server.ui] oidc_auto_redirect (REQ-AUTH-59); the
+// SPA decides whether to act on it.
 func (s *Server) handleListSignInProviders(w http.ResponseWriter, r *http.Request) {
 	items := []signInProviderDTO{}
 	providers, err := s.rp.ListProviders(r.Context())
@@ -117,11 +143,17 @@ func (s *Server) handleListSignInProviders(w http.ResponseWriter, r *http.Reques
 		}
 		items = append(items, signInProviderDTO{ID: string(p.ID), Name: p.Name})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":         items,
+		"auto_redirect": s.opts.OIDCAutoRedirect,
+	})
 }
 
 type beginOIDCSignInRequest struct {
 	ProviderID string `json:"provider_id"`
+	// ReturnFragment is location.hash of the page starting the sign-in.
+	// A value that fails validReturnFragment is ignored.
+	ReturnFragment string `json:"return_fragment,omitempty"`
 }
 
 // handleBeginOIDCSignIn implements POST /api/v1/auth/oidc/begin: starts
@@ -145,8 +177,19 @@ func (s *Server) handleBeginOIDCSignIn(w http.ResponseWriter, r *http.Request) {
 		s.writeOIDCError(w, r, err)
 		return
 	}
+	if validReturnFragment(req.ReturnFragment) {
+		s.rp.SetReturnFragment(state, req.ReturnFragment)
+	}
 	s.setOIDCFlowCookie(w, state)
 	writeJSON(w, http.StatusOK, map[string]string{"auth_url": authURL})
+}
+
+// redirectToSignInLanding answers 302 to target plus fragment. The
+// Location header is set directly: http.Redirect cleans the path part of
+// a relative target, which would rewrite a fragment holding "//" or "..".
+func redirectToSignInLanding(w http.ResponseWriter, target, fragment string) {
+	w.Header().Set("Location", target+fragment)
+	w.WriteHeader(http.StatusFound)
 }
 
 // handleOIDCBrowserCallback implements GET /api/v1/oidc/callback, the
@@ -161,8 +204,11 @@ func (s *Server) handleOIDCBrowserCallback(w http.ResponseWriter, r *http.Reques
 	code := q.Get("code")
 	kind := s.rp.PeekPendingFlow(state)
 
+	// returnFragment is read once the flow cookie has matched, so only
+	// the browser that started the flow is sent to its page.
+	var returnFragment string
 	signInFail := func(reason string) {
-		http.Redirect(w, r, oidcSignInLanding+"?oidc_error="+url.QueryEscape(reason), http.StatusFound)
+		redirectToSignInLanding(w, oidcSignInLanding+"?oidc_error="+url.QueryEscape(reason), returnFragment)
 	}
 	linkResult := func(outcome string) {
 		http.Redirect(w, r, fmt.Sprintf(oidcLinkLandingTempl, url.QueryEscape(outcome)), http.StatusFound)
@@ -187,6 +233,7 @@ func (s *Server) handleOIDCBrowserCallback(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.clearOIDCFlowCookie(w)
+	returnFragment = s.rp.ReturnFragment(state)
 	if code == "" {
 		// The provider redirected back without a code: the user denied
 		// consent or the provider reported an error (?error=...). The
@@ -246,6 +293,6 @@ func (s *Server) handleOIDCBrowserCallback(w http.ResponseWriter, r *http.Reques
 			"method", "oidc")
 		s.appendAudit(auditCtx, "auth.login", "principal:"+p.CanonicalEmail, store.OutcomeSuccess, "",
 			map[string]string{"remote": remoteHost(r.RemoteAddr), "method": "oidc"})
-		http.Redirect(w, r, oidcSignInLanding, http.StatusFound)
+		redirectToSignInLanding(w, oidcSignInLanding, returnFragment)
 	}
 }

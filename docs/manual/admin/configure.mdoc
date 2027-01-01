@@ -697,6 +697,11 @@ mandates its own naming). Most operators leave it unset and just set
 `secure_cookies = true` is the production policy; only override
 during local development behind a trusted localhost reverse proxy.
 
+**Redirect to the OIDC provider.** `oidc_auto_redirect = true` sends the
+Suite's sign-in page straight to the external OIDC provider when exactly
+one is offered; the password form stays at `/?signin=password`. Off by
+default. See [OIDC RP federation](administer#oidc-rp-federation).
+
 **Android App Links.** `android_app_links` registers the Android
 client's signing certificate so `GET /.well-known/assetlinks.json` on
 the public listener serves a Digital Asset Links document and Android

@@ -1642,6 +1642,11 @@ type UIConfig struct {
 	// operators who do not ship an Android client need not think about
 	// this key.
 	AndroidAppLinks []AndroidAppLinkConfig `toml:"android_app_links,omitempty"`
+	// OIDCAutoRedirect sends a visitor of the Suite's sign-in page
+	// straight to the external OIDC provider when exactly one provider is
+	// offered for sign-in (REQ-AUTH-59, issue #567). The password form
+	// stays at /?signin=password. Default false. Read at startup.
+	OIDCAutoRedirect bool `toml:"oidc_auto_redirect,omitempty"`
 }
 
 // AndroidAppLinkConfig identifies one Android app allowed to verify as

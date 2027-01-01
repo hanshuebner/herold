@@ -45,6 +45,9 @@ key_file  = "/var/lib/herold/admin.key"
 # Secure cookie flag is correct even though herold's own web listener
 # is plaintext on loopback.
 secure_cookies = true
+# Send the sign-in page straight to the only external OIDC provider; the
+# password form stays at /?signin=password. Off by default.
+# oidc_auto_redirect = true
 
 [server.storage]
 backend = "sqlite"

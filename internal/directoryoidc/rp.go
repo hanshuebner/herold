@@ -159,6 +159,9 @@ type pendingAuth struct {
 	// endpoint -- providers that enforce exact-match redirect_uri
 	// consistency (most do) reject the exchange otherwise.
 	redirectOverride string
+	// returnFragment is the URL fragment ("#/...") of the page that
+	// started the flow; the callback redirects back to it.
+	returnFragment string
 	// pkceVerifier is the RFC 7636 code_verifier whose S256 challenge
 	// went out on the authorization request; the token request sends it
 	// back so a stolen authorization code is useless on its own.
@@ -1064,6 +1067,30 @@ func (r *RP) PeekPendingFlow(state string) FlowKind {
 		return FlowKindLink
 	}
 	return FlowKindSignIn
+}
+
+// SetReturnFragment records the URL fragment of the page that started
+// the pending flow identified by state. It lives and expires with the
+// flow. An unknown state is ignored. The caller validates the value.
+func (r *RP) SetReturnFragment(state, fragment string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.pending[state]
+	if !ok {
+		return
+	}
+	p.returnFragment = fragment
+	r.pending[state] = p
+}
+
+// ReturnFragment reports the fragment recorded for the pending flow,
+// without consuming the state. Empty when the state is unknown or
+// expired, or when no fragment was recorded.
+func (r *RP) ReturnFragment(state string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.gcExpiredLocked()
+	return r.pending[state].returnFragment
 }
 
 func (r *RP) gcExpiredLocked() {

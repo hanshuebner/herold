@@ -57,6 +57,13 @@ func newSessionHarness(t *testing.T) *sessionHarness {
 // gate (current behaviour for tests that don't exercise it).
 func newSessionHarnessWithIdleTTL(t *testing.T, idleTTL time.Duration) *sessionHarness {
 	t.Helper()
+	return newSessionHarnessWithOptions(t, func(o *protoadmin.Options) { o.Session.IdleTTL = idleTTL })
+}
+
+// newSessionHarnessWithOptions builds the session harness with the
+// server options adjusted by mutate.
+func newSessionHarnessWithOptions(t *testing.T, mutate func(*protoadmin.Options)) *sessionHarness {
+	t.Helper()
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	fs := sqlitetest.Open(t, clk)
 	th, _ := testharness.Start(t, testharness.Options{
@@ -68,7 +75,7 @@ func newSessionHarnessWithIdleTTL(t *testing.T, idleTTL time.Duration) *sessionH
 	})
 	dir := directory.New(fs.Meta(), nil, clk, nil)
 	rp := directoryoidc.New(fs.Meta(), nil, &http.Client{Timeout: 5 * time.Second}, clk)
-	srv := protoadmin.NewServer(fs, dir, rp, nil, clk, protoadmin.Options{
+	opts := protoadmin.Options{
 		BootstrapPerWindow:      1,
 		BootstrapWindow:         5 * time.Minute,
 		RequestsPerMinutePerKey: 100,
@@ -77,10 +84,11 @@ func newSessionHarnessWithIdleTTL(t *testing.T, idleTTL time.Duration) *sessionH
 			CookieName:     "herold_public_session",
 			CSRFCookieName: "herold_public_csrf",
 			TTL:            24 * time.Hour,
-			IdleTTL:        idleTTL,
 			SecureCookies:  false,
 		},
-	})
+	}
+	mutate(&opts)
+	srv := protoadmin.NewServer(fs, dir, rp, nil, clk, opts)
 	if err := th.AttachAdmin("admin", srv, protoadmin.ListenerModePlain); err != nil {
 		t.Fatalf("AttachAdmin: %v", err)
 	}

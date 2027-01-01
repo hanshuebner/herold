@@ -8,10 +8,16 @@ import { expect, type Page, type APIRequestContext } from '@playwright/test';
 
 export const ALICE = 'alice@example.local';
 export const ALICE_PASSWORD = 'testpass123...';
+/** Used by the OIDC specs, so their requests do not share alice's
+ *  per-principal rate limit with the rest of the suite. All seeded
+ *  principals have the same password. */
+export const FILIP = 'filip@example.local';
 
-export async function login(page: Page): Promise<void> {
-  await page.goto('/#/mail');
-  await page.locator('#email').fill(ALICE);
+export async function login(page: Page, email: string = ALICE): Promise<void> {
+  // The password form's own address, which also holds on an instance that
+  // redirects the sign-in page to an OIDC provider.
+  await page.goto('/?signin=password#/mail');
+  await page.locator('#email').fill(email);
   await page.locator('#password').fill(ALICE_PASSWORD);
   await page.locator('.submit-btn').click();
   // Wait for the authenticated shell (compose button) rather than for rows

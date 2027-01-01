@@ -28,6 +28,7 @@ import { jmap, setJmapOnSessionStateChange, setJmapOnUnauthenticated } from '../
 import { UnauthenticatedError } from '../jmap/errors';
 import { get, readCsrfToken, setOnUnauthenticated } from '../api/client';
 import type { SessionResource } from '../jmap/types';
+import { holdAutoRedirect, noteSignedIn } from './auto-redirect';
 
 export type AuthStatus =
   | 'idle'
@@ -256,6 +257,7 @@ class Auth {
       const [session] = await Promise.all([jmap.bootstrap(), this.loadMe()]);
       this.session = session;
       this.status = 'ready';
+      noteSignedIn();
     } catch (err) {
       if (err instanceof UnauthenticatedError) {
         this.status = 'unauthenticated';
@@ -264,6 +266,14 @@ class Auth {
         this.errorMessage = err instanceof Error ? err.message : String(err);
       }
     }
+  }
+
+  /**
+   * Run bootstrap again from the sign-in page, for a session that turns out
+   * to be valid (signed in from another tab).
+   */
+  resume(): void {
+    this.status = 'idle';
   }
 
   /**
@@ -380,6 +390,9 @@ class Auth {
    * transition to 'unauthenticated' regardless of server response.
    */
   async logout(): Promise<void> {
+    // Held before the request: a 401 on a parallel request, in this tab or
+    // another, can put up the sign-in page while the logout is in flight.
+    holdAutoRedirect();
     try {
       // Cookie-authenticated writes need the CSRF token; without it the
       // server refuses the request and the session stays valid.
@@ -418,6 +431,12 @@ class Auth {
    * Idempotent: repeated calls while already unauthenticated are no-ops.
    */
   signalUnauthenticated(reason: 'expired' | 'revoked' | null = null): void {
+    // Also when already unauthenticated: an untyped 401 (JMAP) can arrive
+    // before the typed one that names the revocation.
+    if (reason === 'revoked') {
+      holdAutoRedirect();
+      this.forcedLoginReason = reason;
+    }
     if (this.status === 'unauthenticated') return;
     // Reset per-account store state while the session is still set so
     // account-scoped localStorage keys resolve to the departing account.

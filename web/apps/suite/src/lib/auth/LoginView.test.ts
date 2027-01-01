@@ -50,7 +50,7 @@ vi.mock('./auth.svelte', () => ({
 // The provider list is covered by LoginView.oidc.test.ts; here no
 // provider is configured so the password form is the whole page.
 vi.mock('./oidc', () => ({
-  listSignInProviders: vi.fn().mockResolvedValue([]),
+  getSignInOptions: vi.fn().mockResolvedValue({ providers: [], autoRedirect: false }),
   beginSignIn: vi.fn(),
   signInErrorKey: (r: string) => `login.oidc.error.${r}`,
   takeSignInError: () => null,
@@ -85,6 +85,13 @@ async function submitForm(): Promise<void> {
 
 // ── Tests ─────────────────────────────────────────────────────────────────
 
+/** Render and wait for the password form (shown once the providers answered). */
+async function renderForm(): Promise<{ container: HTMLElement }> {
+  const view = render(LoginView);
+  await waitFor(() => expect(view.container.querySelector('form')).not.toBeNull());
+  return view;
+}
+
 describe('LoginView — empty-field validation (re #53)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -93,27 +100,27 @@ describe('LoginView — empty-field validation (re #53)', () => {
   });
 
   it('does not call auth.login when password is empty', async () => {
-    render(LoginView);
+    await renderForm();
     await fillEmail('alice@example.local');
     await submitForm();
     expect(mockLogin).not.toHaveBeenCalled();
   });
 
   it('does not call auth.login when email is empty', async () => {
-    render(LoginView);
+    await renderForm();
     await fillPassword('testpass123...');
     await submitForm();
     expect(mockLogin).not.toHaveBeenCalled();
   });
 
   it('does not call auth.login when both fields are empty', async () => {
-    render(LoginView);
+    await renderForm();
     await submitForm();
     expect(mockLogin).not.toHaveBeenCalled();
   });
 
   it('does not call auth.login when email is whitespace only', async () => {
-    render(LoginView);
+    await renderForm();
     await fillEmail('   ');
     await fillPassword('testpass123...');
     await submitForm();
@@ -121,7 +128,7 @@ describe('LoginView — empty-field validation (re #53)', () => {
   });
 
   it('shows the login.fieldsRequired message when password is empty', async () => {
-    render(LoginView);
+    await renderForm();
     await fillEmail('alice@example.local');
     await submitForm();
     await waitFor(() => {
@@ -132,7 +139,7 @@ describe('LoginView — empty-field validation (re #53)', () => {
   });
 
   it('shows the login.fieldsRequired message when email is empty', async () => {
-    render(LoginView);
+    await renderForm();
     await fillPassword('testpass123...');
     await submitForm();
     await waitFor(() => {
@@ -143,7 +150,7 @@ describe('LoginView — empty-field validation (re #53)', () => {
   });
 
   it('does not show "HTTP 400" text when a field is empty', async () => {
-    render(LoginView);
+    await renderForm();
     await fillEmail('alice@example.local');
     await submitForm();
     // No network request fires; the error shown must be the validation message,
@@ -158,7 +165,7 @@ describe('LoginView — empty-field validation (re #53)', () => {
   it('calls auth.login when both fields are filled', async () => {
     // login resolves to undefined (success handled by auth state machine).
     mockLogin.mockResolvedValue(undefined);
-    render(LoginView);
+    await renderForm();
     await fillEmail('alice@example.local');
     await fillPassword('testpass123...');
     await submitForm();
@@ -187,7 +194,7 @@ describe('LoginView — TOTP step-up error gating (re #29)', () => {
       mockAuth.needsStepUp = true;
       return Promise.reject(new Error('Enter your two-factor authentication code to continue.'));
     });
-    render(LoginView);
+    await renderForm();
     await fillEmail('alice@example.local');
     await fillPassword('testpass123...');
     await submitForm();
@@ -212,7 +219,7 @@ describe('LoginView — TOTP step-up error gating (re #29)', () => {
     mockAuth.needsStepUp = true;
     // auth.login() throws; needsStepUp stays true.
     mockLogin.mockRejectedValueOnce(new Error('Invalid TOTP code.'));
-    render(LoginView);
+    await renderForm();
     // The TOTP field is rendered because needsStepUp was true at mount.
     await submitForm();
     await waitFor(() => {
@@ -225,7 +232,7 @@ describe('LoginView — TOTP step-up error gating (re #29)', () => {
   it('calls login and shows no error on successful TOTP submit', async () => {
     mockAuth.needsStepUp = true;
     mockLogin.mockResolvedValueOnce(undefined);
-    render(LoginView);
+    await renderForm();
     await submitForm();
     await waitFor(() => {
       expect(mockLogin).toHaveBeenCalledOnce();
@@ -242,7 +249,7 @@ describe('LoginView — TOTP step-up error gating (re #29)', () => {
     // puppeteer browser test against a live instance (re #68).
     mockAuth.needsStepUp = true;
     mockLogin.mockRejectedValueOnce(new Error('Invalid TOTP code.'));
-    const { container } = render(LoginView);
+    const { container } = await renderForm();
     // The mock auth is not reactive, so the TOTP input rendered on mount
     // (needsStepUp was true at render time). Submit to trigger doLogin().
     await submitForm();

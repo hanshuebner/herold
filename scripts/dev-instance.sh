@@ -300,6 +300,10 @@ enabled = true
 # over TLS and keeps the secure-by-default policy.
 [server.ui]
 secure_cookies = false
+# HEROLD_DEV_OIDC_AUTO_REDIRECT=1: the sign-in page goes straight to the
+# only OIDC provider (with HEROLD_DEV_OIDC_AUTOPROVISION=1 that is
+# fakeoidc); the password form is at /?signin=password.
+oidc_auto_redirect = $([ -n "${HEROLD_DEV_OIDC_AUTO_REDIRECT:-}" ] && echo true || echo false)
 
 # The Android client's OAuth2 refresh path (re #358) is exercised by
 # real token expiry rather than deleting the access token's API-key row

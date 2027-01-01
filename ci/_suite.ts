@@ -72,10 +72,17 @@ export function suite(p: Pipeline): Suite {
       "admin": async () => await $`pnpm --dir web --filter @herold/admin test:e2e`,
       "suite, live": async () => {
         // A separable identity, and a fake SMTP server that it submits to
-        // (sub-account-external-submission.spec.ts).
+        // (sub-account-external-submission.spec.ts); a fake OIDC provider the
+        // sign-in page redirects to (oidc-auto-redirect.spec.ts).
         const instance = new Deno.Command("bash", {
           args: ["-c", "exec scripts/dev-instance.sh start > report/instance.out 2> report/instance.log"],
-          env: { HEROLD_DEV_SUB_ACCOUNTS: "1", HEROLD_DEV_EXTERNAL_SUBMISSION: "1" }, stdin: "null",
+          env: {
+            HEROLD_DEV_SUB_ACCOUNTS: "1",
+            HEROLD_DEV_EXTERNAL_SUBMISSION: "1",
+            HEROLD_DEV_OIDC_AUTOPROVISION: "1",
+            HEROLD_DEV_OIDC_AUTO_REDIRECT: "1",
+          },
+          stdin: "null",
         }).spawn();
         try {
           const said = await ready(instance);

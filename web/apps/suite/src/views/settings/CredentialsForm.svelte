@@ -26,6 +26,7 @@
   import { toast } from '../../lib/toast/toast.svelte';
   import { confirm } from '../../lib/dialog/confirm.svelte';
   import { credentials, type CredentialDTO, type CredentialKind } from '../../lib/settings/credentials.svelte';
+  import { holdAutoRedirect } from '../../lib/auth/auto-redirect';
   import { localeTag, t } from '../../lib/i18n/i18n.svelte';
   import Button from '@herold/design-system/Button.svelte';
 
@@ -97,6 +98,8 @@
       kind: 'danger',
     });
     if (!ok) return;
+    // Revoking the current session is a sign-out (REQ-AUTH-59).
+    if (isCurrent) holdAutoRedirect();
     try {
       await credentials.revoke(c.kind, c.id);
       if (isCurrent) {

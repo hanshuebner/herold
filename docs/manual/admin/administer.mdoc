@@ -891,6 +891,47 @@ curl -X POST https://mail.example.com/api/v1/oidc/providers \
   identity with a verified email; leave them off to admit only linked
   accounts.
 
+### Send the sign-in page straight to the provider
+
+Where people sign in through the provider as a rule, the Suite's sign-in
+page can skip itself:
+
+```toml
+[server.ui]
+oidc_auto_redirect = true   # default false; restart herold after changing
+```
+
+With the option on and **exactly one** provider offered for sign-in, the
+sign-in page goes to that provider at once and returns to the page the
+user opened, for example a link to a message. This includes the sign-in
+after an expired session. Accounts without a link are refused by herold,
+see the error on the sign-in page, and sign in with their password.
+
+The sign-in page shows the password form, and stays, when:
+
+- the user signed out, or the session was revoked ("signed out from
+  another device"). This holds for every tab of that browser, across
+  reloads and restarts, until somebody signs in there again. Signing out
+  of the admin UI does not count;
+- the provider sign-in failed or was cancelled;
+- the same tab started a provider sign-in less than a minute before, so
+  a provider that returns without a session cannot loop;
+- the browser blocks site storage.
+
+The password form has an address of its own, which never redirects:
+
+```
+https://mail.example.com/?signin=password
+```
+
+Give it to people whose account has no link, and use it yourself when
+the provider is down. The redirect screen links to it. A page address
+can follow it (`https://mail.example.com/?signin=password#/settings/security`).
+
+A revocation is recognised for ten minutes. A browser that first returns
+later finds its session gone like an expired one and is redirected; to
+lock somebody out, end their session at the provider too.
+
 ### Inspect
 
 ```bash

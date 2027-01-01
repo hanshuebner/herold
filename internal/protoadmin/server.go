@@ -413,6 +413,11 @@ type Options struct {
 	// not_implemented.
 	BugReportsDir string
 
+	// OIDCAutoRedirect is [server.ui] oidc_auto_redirect. The public
+	// provider list reports it as auto_redirect and the Suite's sign-in
+	// page acts on it (REQ-AUTH-59).
+	OIDCAutoRedirect bool
+
 	// AndroidUpdate backs GET /api/v1/android/update and
 	// /api/v1/android/update/apk (re #583). Nil means the feature is off:
 	// the first answers 204, the second 404.

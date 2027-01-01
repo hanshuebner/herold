@@ -6,9 +6,12 @@
  * redirects back to GET /api/v1/oidc/callback, which completes the flow
  * server-side and redirects into the Suite:
  *
- *   sign-in success  ->  /                      (session cookie set)
- *   sign-in failure  ->  /?oidc_error=<reason>
+ *   sign-in success  ->  /<hash>                (session cookie set)
+ *   sign-in failure  ->  /?oidc_error=<reason><hash>
  *   link outcome     ->  /#/settings/security?oidc_link=<outcome>
+ *
+ * <hash> is the location.hash of the page that started the sign-in, so the
+ * user returns to the page they opened.
  *
  * Matching is by the provider's `sub`, never by email, so only a provider
  * identity linked to an account (or auto-provisioned by the operator's
@@ -42,10 +45,33 @@ export async function listSignInProviders(): Promise<SignInProvider[]> {
   }
 }
 
-/** Starts a sign-in and returns the provider URL to navigate to. */
-export async function beginSignIn(providerId: string): Promise<string> {
+/** What the sign-in page needs to know about external providers. */
+export interface SignInOptions {
+  providers: SignInProvider[];
+  /** [server.ui] oidc_auto_redirect (see auto-redirect.ts). */
+  autoRedirect: boolean;
+}
+
+/** Like listSignInProviders, with the operator's redirect option. */
+export async function getSignInOptions(): Promise<SignInOptions> {
+  try {
+    const res = await get<{ items?: SignInProvider[]; auto_redirect?: boolean }>(
+      '/api/v1/auth/oidc/providers',
+    );
+    return { providers: res?.items ?? [], autoRedirect: res?.auto_redirect === true };
+  } catch {
+    return { providers: [], autoRedirect: false };
+  }
+}
+
+/**
+ * Starts a sign-in and returns the provider URL to navigate to.
+ * `returnFragment` is the page's location.hash; the callback returns there.
+ */
+export async function beginSignIn(providerId: string, returnFragment = ''): Promise<string> {
   const res = await post<{ auth_url: string }>('/api/v1/auth/oidc/begin', {
     provider_id: providerId,
+    ...(returnFragment ? { return_fragment: returnFragment } : {}),
   });
   return res.auth_url;
 }

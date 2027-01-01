@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/hanshuebner/herold/internal/directoryoidc"
+	"github.com/hanshuebner/herold/internal/protoadmin"
 	"github.com/hanshuebner/herold/internal/store"
 	"github.com/hanshuebner/herold/internal/testfakes/fakeoidc"
 )
@@ -465,5 +467,115 @@ func TestOIDCBrowser_ProviderLoadedFromStore(t *testing.T) {
 	}
 	if status, got := b.mePrincipalID(); status != http.StatusOK || got != uint64(pid) {
 		t.Fatalf("/auth/me: status=%d pid=%d want %d", status, got, pid)
+	}
+}
+
+// providerItems is the public provider list response.
+type providerItems struct {
+	Items []struct {
+		ID string `json:"id"`
+	} `json:"items"`
+	AutoRedirect *bool `json:"auto_redirect"`
+}
+
+// TestOIDCBrowser_ProvidersReportAutoRedirect: the public list carries
+// [server.ui] oidc_auto_redirect, off unless the operator sets it
+// (REQ-AUTH-59).
+func TestOIDCBrowser_ProvidersReportAutoRedirect(t *testing.T) {
+	t.Parallel()
+	for _, on := range []bool{false, true} {
+		t.Run(fmt.Sprintf("option=%t", on), func(t *testing.T) {
+			t.Parallel()
+			sh := newSessionHarnessWithOptions(t, func(o *protoadmin.Options) { o.OIDCAutoRedirect = on })
+			b := newOIDCBrowser(t, sh)
+			res, raw := b.do(http.MethodGet, "/api/v1/auth/oidc/providers", nil)
+			if res.StatusCode != http.StatusOK {
+				t.Fatalf("status=%d body=%s", res.StatusCode, raw)
+			}
+			var out providerItems
+			if err := json.Unmarshal(raw, &out); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if out.AutoRedirect == nil || *out.AutoRedirect != on {
+				t.Fatalf("auto_redirect in %s, want %t", raw, on)
+			}
+		})
+	}
+}
+
+// signInReturning runs a sign-in that starts on the page with the given
+// fragment and returns the callback's Location header.
+func (e *oidcBrowserEnv) signInReturning(t *testing.T, fragment string, callback func(string) string) string {
+	t.Helper()
+	b := newOIDCBrowser(t, e.sh)
+	res, raw := b.do(http.MethodPost, "/api/v1/auth/oidc/begin", map[string]string{
+		"provider_id": browserOIDCProvider, "return_fragment": fragment,
+	})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("begin: status=%d body=%s", res.StatusCode, raw)
+	}
+	var out struct {
+		AuthURL string `json:"auth_url"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	cb := providerRedirect(t, out.AuthURL)
+	if callback != nil {
+		cb = callback(cb)
+	}
+	res, _ = b.do(http.MethodGet, cb, nil)
+	if res.StatusCode != http.StatusFound {
+		t.Fatalf("callback: status=%d", res.StatusCode)
+	}
+	return res.Header.Get("Location")
+}
+
+// TestOIDCBrowser_SignInReturnsToStartingPage: the fragment of the page
+// that started a sign-in comes back on the landing redirect, verbatim,
+// and only ever as a fragment of this origin's root.
+func TestOIDCBrowser_SignInReturnsToStartingPage(t *testing.T) {
+	t.Parallel()
+	e := newOIDCBrowserEnv(t)
+	e.stub.SetIdentity(fakeoidc.Identity{Subject: "pocket-uuid-1", Email: "alice@private.example", EmailVerified: true})
+	settings := newOIDCBrowser(t, e.sh)
+	e.passwordLogin(settings)
+	e.link(t, settings)
+
+	cases := []struct{ name, fragment, want string }{
+		{"route", "#/mail/thread/abc-123", "/#/mail/thread/abc-123"},
+		{"query", "#/mail/search?q=a%20b&tab=x", "/#/mail/search?q=a%20b&tab=x"},
+		{"dot segments kept", "#/a//b/../c", "/#/a//b/../c"},
+		{"empty", "", "/"},
+		{"absolute url", "https://evil.example/", "/"},
+		{"protocol relative", "//evil.example/", "/"},
+		{"path", "/admin", "/"},
+		{"no route slash", "#evil", "/"},
+		{"header injection", "#/a\r\nSet-Cookie: x=1", "/"},
+		{"space", "#/a b", "/"},
+		{"non-ascii", "#/\u00e9", "/"},
+		{"too long", "#/" + strings.Repeat("a", 2047), "/"},
+	}
+	for _, tc := range cases {
+		if got := e.signInReturning(t, tc.fragment, nil); got != tc.want {
+			t.Errorf("%s: Location = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	// A refused sign-in keeps the page too, behind the error parameter.
+	cancel := func(cb string) string {
+		u := mustParse(t, cb)
+		q := u.Query()
+		q.Del("code")
+		q.Set("error", "access_denied")
+		u.RawQuery = q.Encode()
+		return u.String()
+	}
+	if got, want := e.signInReturning(t, "#/mail/thread/9", cancel), "/?oidc_error=cancelled#/mail/thread/9"; got != want {
+		t.Errorf("cancelled: Location = %q, want %q", got, want)
+	}
+	e.stub.SetIdentity(fakeoidc.Identity{Subject: "stranger", Email: "x@private.example", EmailVerified: true})
+	if got, want := e.signInReturning(t, "#/mail/thread/9", nil), "/?oidc_error=not_linked#/mail/thread/9"; got != want {
+		t.Errorf("not linked: Location = %q, want %q", got, want)
 	}
 }

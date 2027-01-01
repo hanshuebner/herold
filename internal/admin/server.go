@@ -1166,6 +1166,8 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 		// Bug reports (issue #416): each report is a directory drop
 		// under <data_dir>/bug-reports/<id>/, created on first POST.
 		BugReportsDir: filepath.Join(cfg.Server.DataDir, "bug-reports"),
+		// Sign-in page redirect to the only OIDC provider (REQ-AUTH-59).
+		OIDCAutoRedirect: cfg.Server.UI.OIDCAutoRedirect,
 	}
 	// External-submission retryer: redelivers submissions parked
 	// held-for-reauth once the identity's auth recovers (re #70,

@@ -1,14 +1,27 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { auth } from './auth.svelte';
   import { t } from '../i18n/i18n.svelte';
   import {
     beginSignIn,
-    listSignInProviders,
+    getSignInOptions,
     signInErrorKey,
     takeSignInError,
+    type SignInOptions,
     type SignInProvider,
   } from './oidc';
+  import {
+    autoRedirectProvider,
+    DECIDE_DEADLINE_MS,
+    holdAutoRedirect,
+    NAVIGATE_STALL_MS,
+    noteSignInAttempt,
+    passwordAddress,
+    probeSession,
+    redirectBlocker,
+    releaseAutoRedirect,
+    whenVisible,
+  } from './auto-redirect';
 
   let email = $state('');
   let password = $state('');
@@ -23,21 +36,107 @@
   /** Provider whose sign-in is being started (disables the buttons). */
   let redirectingTo = $state<string | null>(null);
 
+  // A failed provider sign-in lands here with ?oidc_error=<reason>.
+  const signInError = takeSignInError();
+  if (signInError !== null) {
+    errorMessage = t(signInErrorKey(signInError));
+    noteSignInAttempt();
+  }
+
+  function blockedNow(): boolean {
+    return (
+      redirectBlocker({
+        search: window.location.search,
+        signInError,
+        needsStepUp: auth.needsStepUp,
+        forcedReason: auth.forcedLoginReason,
+      }) !== null
+    );
+  }
+
+  /**
+   * 'deciding' and 'redirecting' belong to the automatic redirect and hide
+   * the form; a page that may not redirect starts on the form.
+   */
+  let phase = $state<'deciding' | 'redirecting' | 'form'>(
+    untrack(() => (blockedNow() ? 'form' : 'deciding')),
+  );
+  /** Provider name shown while redirecting. */
+  let targetName = $state('');
+  /** Bounds the time the form stays hidden. */
+  let formTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function showForm(): void {
+    clearTimeout(formTimer);
+    phase = 'form';
+    redirectingTo = null;
+  }
+
+  async function autoRedirect(options: Promise<SignInOptions>): Promise<void> {
+    // A background tab waits until it is looked at: several tabs expiring
+    // together would overwrite each other's pending provider flow.
+    await whenVisible();
+    if (phase !== 'deciding') return;
+    formTimer = setTimeout(showForm, DECIDE_DEADLINE_MS);
+    const provider = autoRedirectProvider(await options);
+    if (phase !== 'deciding') return;
+    if (provider === null || blockedNow()) return showForm();
+    const session = await probeSession();
+    if (phase !== 'deciding') return;
+    if (session === 'revoked') {
+      holdAutoRedirect();
+      auth.forcedLoginReason = 'revoked';
+      return showForm();
+    }
+    noteSignInAttempt();
+    if (session === 'active') {
+      clearTimeout(formTimer);
+      auth.resume();
+      return;
+    }
+    targetName = provider.name;
+    phase = 'redirecting';
+    redirectingTo = provider.id;
+    try {
+      const url = await beginSignIn(provider.id, window.location.hash);
+      if (phase !== 'redirecting') return;
+      window.location.assign(url);
+      clearTimeout(formTimer);
+      formTimer = setTimeout(showForm, NAVIGATE_STALL_MS);
+    } catch (err) {
+      if (phase !== 'redirecting') return;
+      errorMessage = err instanceof Error && err.message ? err.message : t('login.oidc.error.failed');
+      showForm();
+    }
+  }
+
   onMount(() => {
-    // A failed provider sign-in lands here with ?oidc_error=<reason>.
-    const reason = takeSignInError();
-    if (reason !== null) errorMessage = t(signInErrorKey(reason));
-    void listSignInProviders().then((list) => {
-      providers = list;
+    const options = getSignInOptions();
+    void options.then((o) => {
+      providers = o.providers;
     });
+    if (phase === 'deciding') void autoRedirect(options);
+
+    // Back from the provider may restore this page as it was left.
+    const onPageShow = (e: PageTransitionEvent): void => {
+      if (e.persisted) showForm();
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      window.removeEventListener('pageshow', onPageShow);
+      clearTimeout(formTimer);
+      phase = 'form';
+    };
   });
 
   async function signInWith(provider: SignInProvider): Promise<void> {
     if (redirectingTo !== null) return;
     redirectingTo = provider.id;
     errorMessage = null;
+    releaseAutoRedirect();
+    noteSignInAttempt();
     try {
-      window.location.assign(await beginSignIn(provider.id));
+      window.location.assign(await beginSignIn(provider.id, window.location.hash));
     } catch (err) {
       errorMessage = err instanceof Error && err.message ? err.message : t('login.oidc.error.failed');
       redirectingTo = null;
@@ -125,6 +224,19 @@
   <div class="login-card">
     <h1 class="wordmark">Herold</h1>
 
+    {#if phase !== 'form'}
+      <div class="handover" role="status" aria-live="polite">
+        <p class="handover-message">
+          {phase === 'redirecting'
+            ? t('login.oidc.redirectingTo', { name: targetName })
+            : t('auth.connecting')}
+        </p>
+        <div class="spinner" aria-hidden="true"></div>
+        {#if phase === 'redirecting'}
+          <a class="password-link" href={passwordAddress()}>{t('login.oidc.usePassword')}</a>
+        {/if}
+      </div>
+    {:else}
     {#if auth.forcedLoginReason === 'expired'}
       <p class="session-notice" role="status">
         {t('login.sessionExpired')}
@@ -209,6 +321,7 @@
           </button>
         {/each}
       </div>
+    {/if}
     {/if}
   </div>
 </div>
@@ -331,6 +444,43 @@
   .submit-btn:disabled {
     opacity: 0.6;
     cursor: not-allowed;
+  }
+
+  .handover {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--spacing-05);
+    color: var(--text-secondary);
+    text-align: center;
+  }
+  .handover-message {
+    margin: 0;
+  }
+  .spinner {
+    width: 24px;
+    height: 24px;
+    border: 2px solid var(--layer-02);
+    border-top-color: var(--interactive);
+    border-radius: 50%;
+    animation: spin 800ms linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .spinner {
+      animation: none;
+    }
+  }
+  .password-link {
+    color: var(--interactive);
+    text-decoration: underline;
+    min-height: var(--touch-min);
+    display: inline-flex;
+    align-items: center;
   }
 
   .oidc {

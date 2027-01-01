@@ -1345,6 +1345,8 @@ export const de = {
   'login.oidc.or': 'oder',
   'login.oidc.signInWith': 'Mit {name} anmelden',
   'login.oidc.redirecting': 'Weiterleitung...',
+  'login.oidc.redirectingTo': 'Weiterleitung zu {name}...',
+  'login.oidc.usePassword': 'Stattdessen mit Passwort anmelden',
   'login.oidc.error.not_linked':
     'Dieses Konto beim Anmeldedienst ist mit keinem Herold-Konto verknüpft. Melden Sie sich mit Ihrem Passwort an und verknüpfen Sie es unter Einstellungen > Sicherheit.',
   'login.oidc.error.expired': 'Die Anmeldung hat zu lange gedauert oder wurde bereits verwendet. Bitte versuchen Sie es erneut.',

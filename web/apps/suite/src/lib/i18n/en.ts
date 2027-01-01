@@ -1328,6 +1328,8 @@ export const en = {
   'login.oidc.or': 'or',
   'login.oidc.signInWith': 'Sign in with {name}',
   'login.oidc.redirecting': 'Redirecting...',
+  'login.oidc.redirectingTo': 'Redirecting to {name}...',
+  'login.oidc.usePassword': 'Sign in with a password instead',
   'login.oidc.error.not_linked':
     'This account at the sign-in provider is not linked to a Herold account. Sign in with your password and link it under Settings > Security.',
   'login.oidc.error.expired': 'The sign-in took too long or was already used. Please try again.',

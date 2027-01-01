@@ -17,7 +17,7 @@
  */
 
 import { test, expect } from '@playwright/test';
-import { login } from './live-helpers';
+import { FILIP, login } from './live-helpers';
 
 const PROVIDER = 'fakeoidc';
 const SCREENSHOT_DIR = process.env.SCREENSHOT_DIR;
@@ -35,7 +35,7 @@ test('link the provider in settings, then sign in through it', async ({ page, re
   );
 
   // Link from settings after a password sign-in.
-  await login(page);
+  await login(page, FILIP);
   await page.goto('/#/settings/security');
   const list = page.getByTestId('oidc-provider-list');
   await expect(list).toContainText(PROVIDER);
@@ -51,17 +51,17 @@ test('link the provider in settings, then sign in through it', async ({ page, re
 
   // Sign out, then sign in through the provider.
   await page.context().clearCookies();
-  await page.goto('/#/mail');
+  await page.goto('/?signin=password#/mail');
   const button = page.getByRole('button', { name: `Sign in with ${PROVIDER}` });
   await expect(button).toBeVisible();
   await shot(page, 'oidc-signin-page');
   await button.click();
   await page.locator('button.compose').first().waitFor({ timeout: 15_000 });
   const me = await page.evaluate(async () => (await fetch('/api/v1/auth/me')).json());
-  expect(me.email).toBe('alice@example.local');
+  expect(me.email).toBe(FILIP);
 
   // Unlink again so the instance is back to its seeded state, and check
-  // the provider no longer signs alice in.
+  // the provider no longer signs filip in.
   await page.goto('/#/settings/security');
   await list.getByRole('button', { name: 'Unlink' }).click();
   await page.getByRole('button', { name: 'Unlink' }).last().click();
