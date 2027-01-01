@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -40,6 +41,11 @@ func setExternalRefusedTx(ctx context.Context, tx pgx.Tx, ref store.ExternalAcco
 	read, write, key, err := externalAccountQueries(ref)
 	if err != nil {
 		return false, err
+	}
+	// A disabled import attempts no sign-in: an attempt that ends after it
+	// was disabled leaves no refusal.
+	if refused && ref.Kind == store.ExternalAccountIMAP {
+		read = strings.Replace(read, "WHERE id = $1", "WHERE id = $1 AND state <> 'disabled'", 1)
 	}
 	var pid, since int64
 	if err := tx.QueryRow(ctx, read, key...).Scan(&pid, &since); err != nil {

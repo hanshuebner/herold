@@ -40,6 +40,11 @@ func setExternalRefusedTx(ctx context.Context, tx *sql.Tx, ref store.ExternalAcc
 	if err != nil {
 		return false, err
 	}
+	// A disabled import attempts no sign-in: an attempt that ends after it
+	// was disabled leaves no refusal.
+	if refused && ref.Kind == store.ExternalAccountIMAP {
+		read += ` AND state <> 'disabled'`
+	}
 	var pid, since int64
 	if err := tx.QueryRowContext(ctx, read, key...).Scan(&pid, &since); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

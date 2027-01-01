@@ -277,7 +277,7 @@ func (m *metadata) UpdateIMAPImportAccount(ctx context.Context, update store.IMA
 		if res.RowsAffected() == 0 {
 			return store.ErrNotFound
 		}
-		return nil
+		return forgetDisabledIMAPRefusalTx(ctx, tx, update.ID, update.State, now)
 	})
 	if err != nil {
 		return store.IMAPImportAccount{}, err
@@ -375,7 +375,7 @@ func (m *metadata) SetIMAPImportAccountState(ctx context.Context, id string, sta
 		if tag.RowsAffected() == 0 {
 			return store.ErrNotFound
 		}
-		return nil
+		return forgetDisabledIMAPRefusalTx(ctx, tx, id, state, now)
 	})
 }
 
@@ -835,4 +835,14 @@ func (m *metadata) DeleteIMAPImportMessageState(ctx context.Context, accountID, 
 		}
 		return nil
 	})
+}
+
+// forgetDisabledIMAPRefusalTx clears the refusal of an import that state
+// disables.
+func forgetDisabledIMAPRefusalTx(ctx context.Context, tx pgx.Tx, id string, state store.IMAPImportAccountState, now time.Time) error {
+	if state != store.IMAPImportAccountStateDisabled {
+		return nil
+	}
+	return forgetExternalRefusedTx(ctx, tx,
+		store.ExternalAccountRef{Kind: store.ExternalAccountIMAP, ID: id}, now)
 }

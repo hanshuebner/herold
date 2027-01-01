@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/hanshuebner/herold/internal/store"
 )
@@ -154,9 +155,79 @@ func testExternalAccountRefusal(t *testing.T, s store.Store) {
 		}
 	}
 
+	// The conditional writes keep the time of the refusal in step with the
+	// state they write.
+	read := func() store.IdentitySubmission {
+		t.Helper()
+		got, err := meta.GetIdentitySubmission(ctx, identityID)
+		if err != nil {
+			t.Fatalf("GetIdentitySubmission: %v", err)
+		}
+		return got
+	}
+	for _, step := range []struct {
+		name    string
+		write   func(store.IdentitySubmission) error
+		refused bool
+		changes int64
+	}{
+		{"set ok", func(r store.IdentitySubmission) error {
+			return meta.SetIdentitySubmissionState(ctx, r, store.IdentitySubmissionStateOK, r.StateAt.Add(time.Second))
+		}, false, 1},
+		{"set auth-failed", func(r store.IdentitySubmission) error {
+			return meta.SetIdentitySubmissionState(ctx, r, store.IdentitySubmissionStateAuthFailed, r.StateAt.Add(time.Second))
+		}, true, 1},
+		{"set unreachable", func(r store.IdentitySubmission) error {
+			return meta.SetIdentitySubmissionState(ctx, r, store.IdentitySubmissionStateUnreachable, r.StateAt.Add(time.Second))
+		}, true, 0},
+		{"keep password", func(r store.IdentitySubmission) error {
+			return meta.UpdateIdentitySubmissionKeepingPassword(ctx, r, "user")
+		}, false, 1},
+		{"set auth-failed again", func(r store.IdentitySubmission) error {
+			return meta.SetIdentitySubmissionState(ctx, r, store.IdentitySubmissionStateAuthFailed, r.StateAt.Add(time.Second))
+		}, true, 1},
+	} {
+		before := state()
+		if err := step.write(read()); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if got := since(smtp) != 0; got != step.refused || state() != before+step.changes {
+			t.Fatalf("%s: refused = %v, state +%d; want %v, +%d", step.name, got, state()-before, step.refused, step.changes)
+		}
+	}
+
+	// A disabled import attempts no sign-in, so it is not refused.
+	imap := refs[2]
+	setImportState := func(st store.IMAPImportAccountState) {
+		t.Helper()
+		if err := meta.SetIMAPImportAccountState(ctx, imp.ID, st, "", nil); err != nil {
+			t.Fatalf("SetIMAPImportAccountState: %v", err)
+		}
+	}
+	updateImport := func(st store.IMAPImportAccountState) {
+		t.Helper()
+		if _, err := meta.UpdateIMAPImportAccount(ctx, store.IMAPImportAccountUpdate{
+			ID: imp.ID, PrincipalID: p.ID, AccountName: imp.AccountName, Host: imp.Host, Port: imp.Port,
+			TLSMode: imp.TLSMode, Username: imp.Username, AuthMethod: imp.AuthMethod, State: st,
+		}); err != nil {
+			t.Fatalf("UpdateIMAPImportAccount: %v", err)
+		}
+	}
+	for _, disable := range []func(store.IMAPImportAccountState){setImportState, updateImport} {
+		set(imap, true, true)
+		before := state()
+		disable(store.IMAPImportAccountStateDisabled)
+		if since(imap) != 0 || state() != before+1 {
+			t.Fatalf("disable: since = %d, state +%d; want 0, +1", since(imap), state()-before)
+		}
+		// An attempt that ends after the import was disabled.
+		set(imap, true, false)
+		disable(store.IMAPImportAccountStateEnabled)
+	}
+
 	// Deleting a refused account advances the state.
 	set(refs[0], true, true)
-	set(refs[2], true, true)
+	set(imap, true, true)
 	for _, del := range []func() error{
 		func() error { return meta.DeleteCalendarGrant(ctx, p.ID, "google") },
 		func() error { return meta.DeleteIdentitySubmission(ctx, identityID) },
