@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -32,8 +33,10 @@ type faultMeta struct {
 	store.Metadata
 	// cfgErr fails the config lookup while set.
 	cfgErr error
-	// failUpdates and failInserts fail that many calls.
-	failUpdates, failInserts int
+	// identityErr fails the identity lookup while set.
+	identityErr error
+	// failUpdates, failInserts and failClaims fail that many calls.
+	failUpdates, failInserts, failClaims int
 	// beforeNotice runs once, when a notification looks for the Inbox;
 	// afterInsert runs once, after a message insert.
 	beforeNotice, afterInsert func()
@@ -44,6 +47,21 @@ func (m *faultMeta) GetIdentitySubmission(ctx context.Context, id string) (store
 		return store.IdentitySubmission{}, m.cfgErr
 	}
 	return m.Metadata.GetIdentitySubmission(ctx, id)
+}
+
+func (m *faultMeta) GetJMAPIdentity(ctx context.Context, id string) (store.JMAPIdentity, error) {
+	if m.identityErr != nil {
+		return store.JMAPIdentity{}, m.identityErr
+	}
+	return m.Metadata.GetJMAPIdentity(ctx, id)
+}
+
+func (m *faultMeta) ClaimExternalRelay(ctx context.Context, id string) (bool, error) {
+	if m.failClaims > 0 {
+		m.failClaims--
+		return false, errLocked
+	}
+	return m.Metadata.ClaimExternalRelay(ctx, id)
 }
 
 func (m *faultMeta) UpdateEmailSubmissionHeld(ctx context.Context, id string, held bool, undo string, props []byte) error {
@@ -121,6 +139,17 @@ type abandonFixture struct {
 // attempt is in flight.
 func park(t *testing.T, st store.Store, during func(*abandonFixture)) *abandonFixture {
 	t.Helper()
+	f := submit(t, st, during, nil)
+	if got := f.parked(t); got != 1 {
+		t.Fatalf("parked rows = %d, want 1", got)
+	}
+	return f
+}
+
+// submit creates one EmailSubmission whose relay attempt refuses the sign-in.
+// create adds properties to the EmailSubmission/set create object.
+func submit(t *testing.T, st store.Store, during func(*abandonFixture), create map[string]any) *abandonFixture {
+	t.Helper()
 	ctx := context.Background()
 	h, p, mid, _, router := newExternalSetupFromStore(t, st, extsubmit.Outcome{})
 	f := &abandonFixture{h: h, st: st, p: p, clk: h.clk.(*clock.FakeClock), logs: &bytes.Buffer{}}
@@ -159,11 +188,11 @@ func park(t *testing.T, st store.Store, during func(*abandonFixture)) *abandonFi
 		Notify: AbandonNotifier(faultStore{st, f.meta}, f.clk),
 	}
 
+	object := map[string]any{"identityId": abandonIdentityID, "emailId": renderEmailID(mid)}
+	maps.Copy(object, create)
 	args, _ := json.Marshal(map[string]any{
 		"accountId": protojmap.AccountIDForPrincipal(p.ID),
-		"create": map[string]any{"k1": map[string]any{
-			"identityId": abandonIdentityID, "emailId": renderEmailID(mid),
-		}},
+		"create":    map[string]any{"k1": object},
 	})
 	resp, mErr := setHandler{h: h}.executeAs(p, args)
 	if mErr != nil {
@@ -174,9 +203,6 @@ func park(t *testing.T, st store.Store, during func(*abandonFixture)) *abandonFi
 		t.Fatalf("not created: %s", js)
 	}
 	h.Wait()
-	if got := f.parked(t); got != 1 {
-		t.Fatalf("parked rows = %d, want 1", got)
-	}
 	return f
 }
 
@@ -406,16 +432,19 @@ func testAbandon(t *testing.T, open func(*testing.T) store.Store) {
 	})
 }
 
+func openSQLiteStore(t *testing.T) store.Store {
+	t.Helper()
+	st, err := storesqlite.Open(context.Background(), filepath.Join(t.TempDir(), "store.db"), nil,
+		clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)))
+	if err != nil {
+		t.Fatalf("storesqlite.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
 func TestEmailSubmission_External_Abandon_SQLite(t *testing.T) {
-	testAbandon(t, func(t *testing.T) store.Store {
-		st, err := storesqlite.Open(context.Background(), filepath.Join(t.TempDir(), "store.db"), nil,
-			clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)))
-		if err != nil {
-			t.Fatalf("storesqlite.Open: %v", err)
-		}
-		t.Cleanup(func() { _ = st.Close() })
-		return st
-	})
+	testAbandon(t, openSQLiteStore)
 }
 
 func TestEmailSubmission_External_Abandon_Postgres(t *testing.T) {

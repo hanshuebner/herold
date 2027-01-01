@@ -649,15 +649,19 @@ func (s *Store) HasExternalSubmission(ctx context.Context, pid store.PrincipalID
 }
 
 // SubmissionConfig returns the external SMTP submission configuration for the
-// Identity identified by identityJMAPID owned by pid. Returns an error when no
-// configuration exists or when the identity does not belong to pid.
+// Identity identified by identityJMAPID owned by pid. Returns store.ErrNotFound
+// when no configuration exists or when the identity does not belong to pid, and
+// the store's error when a lookup fails.
 func (s *Store) SubmissionConfig(ctx context.Context, pid store.PrincipalID, identityJMAPID string) (store.IdentitySubmission, error) {
 	if s.st == nil {
 		return store.IdentitySubmission{}, store.ErrNotFound
 	}
 	if identityJMAPID != "default" {
 		row, err := s.st.Meta().GetJMAPIdentity(ctx, identityJMAPID)
-		if err != nil || row.PrincipalID != pid {
+		if err != nil {
+			return store.IdentitySubmission{}, err
+		}
+		if row.PrincipalID != pid {
 			return store.IdentitySubmission{}, store.ErrNotFound
 		}
 	}

@@ -21,6 +21,10 @@ import (
 // afternoon.
 const DefaultHoldWindow = 72 * time.Hour
 
+// ConfigRemovedReason is the diagnostic wording for a submission that has no
+// external SMTP configuration left to go through.
+const ConfigRemovedReason = "the external SMTP configuration of this identity was removed"
+
 // RetryMetaStore is the metadata surface the Retryer uses. It is a narrow
 // subset of store.Metadata; tests inject a stub.
 type RetryMetaStore interface {
@@ -68,6 +72,15 @@ type retrySubmissionProperties struct {
 	// DSNBlobIDs lists the delivery status notifications generated for the
 	// submission (RFC 8621 7.1).
 	DSNBlobIDs []string `json:"dsnBlobIds,omitempty"`
+	// RecipientOutcomes holds each recipient's own result, keyed by address.
+	RecipientOutcomes map[string]retryRecipientOutcome `json:"recipientOutcomes,omitempty"`
+}
+
+// retryRecipientOutcome mirrors the emailsubmission package's
+// externalRecipientOutcome.
+type retryRecipientOutcome struct {
+	Accepted bool   `json:"accepted"`
+	Reply    string `json:"reply,omitempty"`
 }
 
 // Retryer retries parked external submissions when an identity's auth state
@@ -224,19 +237,40 @@ func (r *Retryer) abandonUnconfigured(ctx context.Context, identityID string) {
 			_ = json.Unmarshal(row.Properties, &props)
 		}
 		r.abandon(ctx, row, OutcomePermanent,
-			"delivery abandoned: the external SMTP configuration of this identity was removed", props)
+			"delivery abandoned: "+ConfigRemovedReason, props)
 	}
 }
 
-// abandon ends a parked submission as failed and tells the sender.
+// abandon ends a parked submission as failed for every recipient.
 func (r *Retryer) abandon(ctx context.Context, row store.EmailSubmissionRow, state OutcomeState, diag string, props retrySubmissionProperties) {
-	props.ExtState = string(state)
-	props.ExtDiag = diag
-	if r.Notify != nil {
-		failed := make([]RecipientOutcome, 0, len(props.RcptTo))
+	r.conclude(ctx, row, Outcome{State: state, Diagnostic: diag}, props)
+}
+
+// conclude ends a parked submission with outcome and tells the sender about
+// every recipient that is refused. The row stays parked while a notice is
+// missing.
+func (r *Retryer) conclude(ctx context.Context, row store.EmailSubmissionRow, outcome Outcome, props retrySubmissionProperties) {
+	props.ExtState = string(outcome.State)
+	props.ExtDiag = outcome.Diagnostic
+
+	recipients := outcome.Recipients
+	if len(recipients) == 0 && outcome.State != OutcomeOK {
+		// Nothing reached RCPT TO: the failure applies to every recipient.
 		for _, rcpt := range props.RcptTo {
-			failed = append(failed, RecipientOutcome{Rcpt: rcpt, Category: state, Reply: diag})
+			recipients = append(recipients, RecipientOutcome{Rcpt: rcpt, Category: outcome.State, Reply: outcome.Diagnostic})
 		}
+	}
+	var failed []RecipientOutcome
+	if len(recipients) > 0 {
+		props.RecipientOutcomes = make(map[string]retryRecipientOutcome, len(recipients))
+		for _, ro := range recipients {
+			props.RecipientOutcomes[ro.Rcpt] = retryRecipientOutcome{Accepted: ro.Accepted, Reply: ro.Reply}
+			if !ro.Accepted {
+				failed = append(failed, ro)
+			}
+		}
+	}
+	if r.Notify != nil && len(failed) > 0 {
 		ids, err := r.Notify(ctx, row.PrincipalID, props.MailFrom, row.ID, failed)
 		if err != nil {
 			r.logger().LogAttrs(ctx, slog.LevelError, "extsubmit.retryer: notify sender; staying parked",
@@ -332,9 +366,7 @@ func (r *Retryer) retryRow(ctx context.Context, row store.EmailSubmissionRow, su
 			slog.String("identity_id", row.IdentityID),
 			slog.String("activity", observe.ActivityUser),
 			slog.String("mta_id", outcome.MTAID))
-		props.ExtState = string(OutcomeOK)
-		props.ExtDiag = outcome.Diagnostic
-		r.finalise(ctx, row, false, "final", props)
+		r.conclude(ctx, row, outcome, props)
 
 	case OutcomeAuthFailed:
 		// Auth is still failing. Leave the submission parked; the held-submission
@@ -352,9 +384,7 @@ func (r *Retryer) retryRow(ctx context.Context, row store.EmailSubmissionRow, su
 			slog.String("identity_id", row.IdentityID),
 			slog.String("activity", observe.ActivityUser),
 			slog.String("diagnostic", outcome.Diagnostic))
-		props.ExtState = string(OutcomePermanent)
-		props.ExtDiag = outcome.Diagnostic
-		r.finalise(ctx, row, false, "final", props)
+		r.conclude(ctx, row, outcome, props)
 
 	default:
 		// Transient or unreachable within the hold window: leave parked.

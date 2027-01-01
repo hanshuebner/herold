@@ -1245,10 +1245,8 @@ func dsnStatusCodeFor(cat extsubmit.OutcomeState) string {
 }
 
 // failExternalSubmission transitions submissionID to a terminal permanent
-// failure with diag. Used both by execExternalRelay's own setup-error path
-// (message/blob unreadable, re #108) and by the relay scheduler when a
-// submission it claimed can no longer be relayed (e.g. the identity's
-// external submission config was removed during the hold window, re #478).
+// failure with diag, for execExternalRelay's setup errors (message or blob
+// unreadable, re #108).
 func (h *handlerSet) failExternalSubmission(ctx context.Context, pid store.PrincipalID, submissionID, mailFrom string, recipients []string, diag string) {
 	props := externalSubmissionProperties{
 		RcptTo:   recipients,
@@ -1296,8 +1294,25 @@ func (h *handlerSet) DispatchDueExternalRelays(ctx context.Context, now time.Tim
 }
 
 // dispatchDueExternalRelay claims one due row and, on success, launches its
-// relay. Returns true iff this call won the claim.
+// relay. Returns true iff this call won the claim. A row whose submission
+// config is gone is failed; on any other lookup error it stays due and the
+// next poll tries it again.
 func (h *handlerSet) dispatchDueExternalRelay(ctx context.Context, row store.EmailSubmissionRow) bool {
+	var props externalSubmissionProperties
+	if len(row.Properties) > 0 {
+		_ = json.Unmarshal(row.Properties, &props)
+	}
+
+	cfg, cfgErr := h.externalRouter.SubmissionConfig(ctx, row.PrincipalID, row.IdentityID)
+	if errors.Is(cfgErr, store.ErrNotFound) {
+		return h.abandonDueExternalRelay(ctx, row, props)
+	}
+	if cfgErr != nil {
+		slog.WarnContext(ctx, "emailsubmission: scheduled ext relay: get submission config",
+			"submission_id", row.ID, "err", cfgErr)
+		return false
+	}
+
 	claimed, err := h.store.Meta().ClaimExternalRelay(ctx, row.ID)
 	if err != nil {
 		slog.ErrorContext(ctx, "emailsubmission: claim scheduled ext relay",
@@ -1308,18 +1323,6 @@ func (h *handlerSet) dispatchDueExternalRelay(ctx context.Context, row store.Ema
 		// Lost the race to a concurrent destroy (or another scheduler
 		// tick); the row is either canceled or already being relayed.
 		return false
-	}
-
-	var props externalSubmissionProperties
-	if len(row.Properties) > 0 {
-		_ = json.Unmarshal(row.Properties, &props)
-	}
-
-	cfg, cfgErr := h.externalRouter.SubmissionConfig(ctx, row.PrincipalID, row.IdentityID)
-	if cfgErr != nil {
-		h.failExternalSubmission(ctx, row.PrincipalID, row.ID, props.MailFrom, props.RcptTo,
-			fmt.Sprintf("internal error: identity submission config not available: %s", cfgErr))
-		return true
 	}
 
 	p := store.Principal{ID: row.PrincipalID}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -43,6 +44,44 @@ func (h *handlerSet) injectExternalRelayDSNs(
 			"submission_id", submissionID, "principal_id", p.ID, "err", err)
 	}
 	return blobIDs
+}
+
+// abandonDueExternalRelay fails a due row that has no server left to go to,
+// and tells the sender. The row stays due until the notices and the final state
+// are stored; claiming it comes last, so an interrupted attempt is repeated by
+// the next poll. Returns true iff this call completed it.
+func (h *handlerSet) abandonDueExternalRelay(ctx context.Context, row store.EmailSubmissionRow, props externalSubmissionProperties) bool {
+	const diag = "delivery abandoned: " + extsubmit.ConfigRemovedReason
+	failed := make([]extsubmit.RecipientOutcome, 0, len(props.RcptTo))
+	for _, rcpt := range props.RcptTo {
+		failed = append(failed, extsubmit.RecipientOutcome{Rcpt: rcpt, Category: extsubmit.OutcomePermanent, Reply: diag})
+	}
+	blobIDs, err := h.deliverFailureNotices(ctx, store.Principal{ID: row.PrincipalID}, props.MailFrom, row.ID, failed)
+	if err != nil {
+		slog.ErrorContext(ctx, "emailsubmission: scheduled ext relay: notify sender",
+			"submission_id", row.ID, "err", err)
+		return false
+	}
+	props.ExtState = string(extsubmit.OutcomePermanent)
+	props.ExtDiag = diag
+	props.DSNBlobIDs = blobIDs
+	propsJSON, _ := json.Marshal(props)
+	if err := h.store.Meta().UpdateEmailSubmissionHeld(ctx, row.ID, false, string(undoStatusFinal), propsJSON); err != nil {
+		slog.ErrorContext(ctx, "emailsubmission: scheduled ext relay: fail row",
+			"submission_id", row.ID, "err", err)
+		return false
+	}
+	claimed, err := h.store.Meta().ClaimExternalRelay(ctx, row.ID)
+	if err != nil {
+		slog.ErrorContext(ctx, "emailsubmission: claim scheduled ext relay",
+			"submission_id", row.ID, "err", err)
+		return false
+	}
+	if _, err := h.store.Meta().IncrementJMAPState(ctx, row.PrincipalID, store.JMAPStateKindEmailSubmission); err != nil {
+		slog.WarnContext(ctx, "emailsubmission: ext relay: bump jmap state after fail",
+			"submission_id", row.ID, "err", err)
+	}
+	return claimed
 }
 
 // failureNoticeMessageID is the Message-ID (without angle brackets) of the
