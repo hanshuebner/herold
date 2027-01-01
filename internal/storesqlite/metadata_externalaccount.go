@@ -62,12 +62,17 @@ func setExternalRefusedTx(ctx context.Context, tx *sql.Tx, ref store.ExternalAcc
 	if _, err := tx.ExecContext(ctx, write, append([]any{next}, key...)...); err != nil {
 		return false, mapErr(err)
 	}
-	return true, bumpExternalAccountStateTx(ctx, tx, store.PrincipalID(pid), now)
+	op, entityID := store.ChangeOpUpdated, uint64(0)
+	if refused {
+		op, entityID = store.ChangeOpCreated, ref.ChangeEntityID()
+	}
+	return true, bumpExternalAccountStateTx(ctx, tx, store.PrincipalID(pid), entityID, op, now)
 }
 
 // bumpExternalAccountStateTx advances the ExternalAccount JMAP state and
-// appends the change-feed row that arms the push flush.
-func bumpExternalAccountStateTx(ctx context.Context, tx *sql.Tx, pid store.PrincipalID, now time.Time) error {
+// appends the change-feed row that arms the push flush, with the EntityID and
+// Op that ExternalAccountRef.ChangeEntityID describes.
+func bumpExternalAccountStateTx(ctx context.Context, tx *sql.Tx, pid store.PrincipalID, entityID uint64, op store.ChangeOp, now time.Time) error {
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO jmap_states (principal_id, external_account_state, updated_at_us)
 		VALUES (?, 1, ?)
@@ -77,7 +82,7 @@ func bumpExternalAccountStateTx(ctx context.Context, tx *sql.Tx, pid store.Princ
 		int64(pid), usMicros(now)); err != nil {
 		return mapErr(err)
 	}
-	return appendStateChange(ctx, tx, pid, store.EntityKindExternalAccount, 0, 0, store.ChangeOpUpdated, now)
+	return appendStateChange(ctx, tx, pid, store.EntityKindExternalAccount, entityID, 0, op, now)
 }
 
 // forgetExternalRefusedTx clears the refusal of an account that is about to be
@@ -145,8 +150,8 @@ func announceRefusedMoveTx(ctx context.Context, tx *sql.Tx, ref store.ExternalAc
 	if since == 0 || store.PrincipalID(pid) == newPID {
 		return nil
 	}
-	if err := bumpExternalAccountStateTx(ctx, tx, store.PrincipalID(pid), now); err != nil {
+	if err := bumpExternalAccountStateTx(ctx, tx, store.PrincipalID(pid), 0, store.ChangeOpUpdated, now); err != nil {
 		return err
 	}
-	return bumpExternalAccountStateTx(ctx, tx, newPID, now)
+	return bumpExternalAccountStateTx(ctx, tx, newPID, 0, store.ChangeOpUpdated, now)
 }

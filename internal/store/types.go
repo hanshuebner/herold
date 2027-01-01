@@ -982,6 +982,8 @@ const (
 	EntityKindInternalizeStatus EntityKind = "internalize_status"
 	// EntityKindExternalAccount is the synthetic kind that arms the push
 	// flush when an external account moves between ok and refused (re #607).
+	// ExternalAccountRef.ChangeEntityID describes how the row names the
+	// account that became refused (re #604).
 	EntityKindExternalAccount EntityKind = "external_account"
 	// EntityKindSeenAddress is a `SeenAddress` row (REQ-MAIL-11e..m).
 	// The feed carries (Kind, EntityID = SeenAddressID, ParentEntityID = 0, Op).

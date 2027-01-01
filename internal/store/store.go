@@ -2145,7 +2145,8 @@ type Metadata interface {
 	// SetExternalAccountRefused records (refused) or clears the refused
 	// sign-in of one external account. Only a transition writes: it sets or
 	// clears RefusedSince, advances the ExternalAccount state and appends an
-	// EntityKindExternalAccount change, and reports changed = true. A missing
+	// EntityKindExternalAccount change (see ExternalAccountRef.ChangeEntityID),
+	// and reports changed = true. A missing
 	// account is (false, nil).
 	SetExternalAccountRefused(ctx context.Context, ref ExternalAccountRef, refused bool) (changed bool, err error)
 
