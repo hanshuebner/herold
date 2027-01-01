@@ -1114,6 +1114,9 @@ export const de = {
     'Einen Ton abspielen, wenn eine neue Nachricht oder ein Anruf eingeht und dieser Tab geöffnet ist.',
   'settings.notifications.soundsAria': 'Benachrichtigungstöne',
   // Desktop-Benachrichtigungs-Toggle (re #23).
+  'settings.notifications.externalAccountLabel': 'Anmeldung an externem Konto abgelehnt',
+  'settings.notifications.externalAccountHint':
+    'Dieses Gerät benachrichtigen, wenn ein externer Kalender, Mailserver oder Nachrichtenimport die Anmeldung ablehnt.',
   'settings.notifications.desktopLabel': 'Desktop-Benachrichtigungen',
   'settings.notifications.desktopHint':
     'Zeigt eine Desktop-Benachrichtigung für neue Posteingangs-Nachrichten an, wenn dieser Tab geöffnet ist und die Berechtigung erteilt wurde.',

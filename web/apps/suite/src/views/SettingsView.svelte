@@ -698,6 +698,23 @@
         </div>
 
         <div class="row vertical">
+          <span class="label">{t('settings.notifications.externalAccountLabel')}</span>
+          <p class="hint">{t('settings.notifications.externalAccountHint')}</p>
+          <label class="switch" aria-label={t('settings.notifications.externalAccountLabel')}>
+            <input
+              type="checkbox"
+              data-testid="push-external-account"
+              checked={pushSubscription.externalAccountNotify}
+              onchange={(e) =>
+                void pushSubscription.setExternalAccountNotify(
+                  (e.currentTarget as HTMLInputElement).checked,
+                )}
+            />
+            <span class="track" aria-hidden="true"></span>
+          </label>
+        </div>
+
+        <div class="row vertical">
           <span class="label">{t('settings.notifications.forgetAllLabel')}</span>
           <p class="hint">
             {t('settings.notifications.forgetAllHint')}

@@ -22,6 +22,26 @@ import { Capability } from '../jmap/types';
 const DENIED_KEY = 'herold:push:denied_until';
 const SW_PATH = '/sw.js';
 const DEVICE_CLIENT_ID_KEY = 'herold:push:device_client_id';
+const EXTERNAL_ACCOUNT_KEY = 'herold:push:external_account';
+
+/** The datatypes this client asks herold to push. */
+const PUSH_TYPES = ['Email', 'Message', 'Conversation', 'ExternalAccount'];
+
+/** The fields of a PushSubscription/get entry this store reads. */
+interface ServerSubscription {
+  id: string;
+  url?: string;
+  types?: string[] | null;
+  notificationRules?: { perEventType?: Record<string, boolean> } & Record<string, unknown>;
+}
+
+/** `rules` with the external account notice switched on or off. */
+function withExternalAccountRule(
+  rules: ServerSubscription['notificationRules'],
+  on: boolean,
+): Record<string, unknown> {
+  return { ...rules, perEventType: { ...rules?.perEventType, external_account: on } };
+}
 
 /** Permission state as reported by the browser or as inferred from stored state. */
 export type PushPermissionState = 'default' | 'granted' | 'denied' | 'unavailable';
@@ -47,6 +67,12 @@ class PushSubscriptionStore {
 
   /** Error from the last operation, if any. */
   errorMessage = $state<string | null>(null);
+
+  /**
+   * Whether this device is notified of an external account's refused sign-in
+   * (REQ-PUSH-110). On unless the user switched it off.
+   */
+  externalAccountNotify = $state(localStorage.getItem(EXTERNAL_ACCOUNT_KEY) !== 'false');
 
   /** The JMAP subscription id herold assigned, for subsequent destroy calls. */
   #jmapSubscriptionId = $state<string | null>(null);
@@ -134,6 +160,96 @@ class PushSubscriptionStore {
     } finally {
       this.busy = false;
     }
+  }
+
+  /**
+   * Bring the registration this device already has up to date: the pushed
+   * types and the external account rule. Runs at app start, so a device that
+   * enabled notifications earlier receives new kinds.
+   */
+  async syncRegistration(): Promise<void> {
+    if (!('serviceWorker' in navigator) || !this.available) return;
+    try {
+      const reg = await navigator.serviceWorker.getRegistration('/');
+      const browserSub = await reg?.pushManager?.getSubscription();
+      if (!browserSub) return;
+      const rows = await this.#serverSubscriptions(browserSub.endpoint);
+      const first = rows[0];
+      if (!first) return;
+      this.#browserSub = browserSub;
+      this.#jmapSubscriptionId = first.id;
+      this.subscribed = true;
+
+      const update: Record<string, Record<string, unknown>> = {};
+      for (const row of rows) {
+        const patch: Record<string, unknown> = {};
+        const types = row.types ?? [];
+        // An empty list stands for every type.
+        const missing = PUSH_TYPES.filter((type) => !types.includes(type));
+        if (types.length > 0 && missing.length > 0) patch.types = [...types, ...missing];
+        const rule = row.notificationRules?.perEventType?.external_account ?? true;
+        if (rule !== this.externalAccountNotify) {
+          patch.notificationRules = withExternalAccountRule(
+            row.notificationRules,
+            this.externalAccountNotify,
+          );
+        }
+        if (Object.keys(patch).length > 0) update[row.id] = patch;
+      }
+      await this.#updateSubscriptions(update);
+    } catch (err) {
+      console.warn('push: updating the registration failed', err);
+    }
+  }
+
+  /** Switch the external account notice of this device on or off. */
+  async setExternalAccountNotify(on: boolean): Promise<void> {
+    const before = this.externalAccountNotify;
+    this.externalAccountNotify = on;
+    localStorage.setItem(EXTERNAL_ACCOUNT_KEY, String(on));
+    this.errorMessage = null;
+    try {
+      if (!('serviceWorker' in navigator)) return;
+      const reg = await navigator.serviceWorker.getRegistration('/');
+      const browserSub = await reg?.pushManager?.getSubscription();
+      if (!browserSub) return;
+      const rows = await this.#serverSubscriptions(browserSub.endpoint);
+      await this.#updateSubscriptions(
+        Object.fromEntries(
+          rows.map((row) => [
+            row.id,
+            { notificationRules: withExternalAccountRule(row.notificationRules, on) },
+          ]),
+        ),
+      );
+    } catch (err) {
+      this.externalAccountNotify = before;
+      localStorage.setItem(EXTERNAL_ACCOUNT_KEY, String(before));
+      this.errorMessage = err instanceof Error ? err.message : 'Failed to save the setting';
+    }
+  }
+
+  /** This account's registrations of the browser endpoint. */
+  async #serverSubscriptions(endpoint: string): Promise<ServerSubscription[]> {
+    const { responses } = await jmap.batch((b) => {
+      b.call('PushSubscription/get', {}, [Capability.Core]);
+    });
+    strict(responses);
+    const args = responses[0]?.[1] as { list?: ServerSubscription[] } | undefined;
+    return (args?.list ?? []).filter((s) => s.url === endpoint);
+  }
+
+  async #updateSubscriptions(update: Record<string, Record<string, unknown>>): Promise<void> {
+    if (Object.keys(update).length === 0) return;
+    const { responses } = await jmap.batch((b) => {
+      b.call('PushSubscription/set', { update }, [Capability.Core]);
+    });
+    strict(responses);
+    const result = responses[0]?.[1] as
+      | { notUpdated?: Record<string, { type: string; description?: string }> }
+      | undefined;
+    const failed = Object.values(result?.notUpdated ?? {})[0];
+    if (failed) throw new Error(failed.description ?? failed.type);
   }
 
   /**
@@ -239,7 +355,10 @@ class PushSubscriptionStore {
               deviceClientId: getOrCreateDeviceClientId(),
               url: sub.endpoint,
               keys: { p256dh: keys.p256dh, auth: keys.auth },
-              types: ['Email', 'Message', 'Conversation'],
+              types: PUSH_TYPES,
+              ...(this.externalAccountNotify
+                ? {}
+                : { notificationRules: withExternalAccountRule(undefined, false) }),
               vapidKeyAtRegistration: vapidKey,
             },
           },

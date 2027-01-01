@@ -230,6 +230,38 @@ async function _flushRing() {
   } catch { /* never throw */ }
 }
 
+// ── Language of the notification texts ─────────────────────────────────────
+//
+// The page posts its language setting ({type:'herold-locale'}); it is kept in
+// the IDB meta store so a worker started by a push reads it. Without a stored
+// value the browser's language applies.
+
+async function _writeLocale(locale) {
+  try {
+    const db = await _dbOpen();
+    await new Promise(function (resolve) {
+      const tx = db.transaction([_DEBUG_META], 'readwrite');
+      tx.oncomplete = function () { db.close(); resolve(); };
+      tx.onerror = function () { db.close(); resolve(); };
+      tx.objectStore(_DEBUG_META).put(locale, 'locale');
+    });
+  } catch { /* never throw */ }
+}
+
+async function _readLocale() {
+  let stored;
+  try {
+    const db = await _dbOpen();
+    stored = await new Promise(function (resolve) {
+      const req = db.transaction([_DEBUG_META], 'readonly').objectStore(_DEBUG_META).get('locale');
+      req.onsuccess = function (e) { db.close(); resolve(e.target.result); };
+      req.onerror = function () { db.close(); resolve(undefined); };
+    });
+  } catch { /* fall back to the browser language */ }
+  const language = stored || (self.navigator && self.navigator.language) || '';
+  return String(language).toLowerCase().startsWith('de') ? 'de' : 'en';
+}
+
 // ── Install / activate ─────────────────────────────────────────────────────
 
 // eslint-disable-next-line no-unused-vars
@@ -266,6 +298,10 @@ self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
   }
+  if (event.data && event.data.type === 'herold-locale') {
+    const written = _writeLocale(event.data.locale === 'de' ? 'de' : 'en');
+    if (event.waitUntil) event.waitUntil(written);
+  }
   if (event.data && event.data.type === 'herold-debug') {
     _debugEnabled = event.data.enabled === true;
     _writeDebugEnabled(_debugEnabled).catch(function () {});
@@ -294,13 +330,13 @@ self.addEventListener('push', (event) => {
     return;
   }
 
-  const options = buildNotificationOptions(payload);
-  if (!options) {
-    event.waitUntil(_flushRing());
-    return;
-  }
-
   event.waitUntil((async () => {
+    const locale = payload.kind === 'external-account' ? await _readLocale() : 'en';
+    const options = buildNotificationOptions(payload, locale);
+    if (!options) {
+      await _flushRing();
+      return;
+    }
     // Push notifications only surface when no tab is open. While a tab is open
     // the page shows its own in-page desktop notification for new mail, so a
     // push notification here would be a duplicate (re #83). matchAll with
@@ -317,13 +353,51 @@ self.addEventListener('push', (event) => {
   })());
 });
 
+// ── External account notice (re #604, REQ-PUSH-110) ────────────────────────
+
+const _EXTERNAL_ACCOUNT_KINDS = ['calendar', 'smtp', 'imap'];
+
+const _EXTERNAL_ACCOUNT_TEXTS = {
+  en: {
+    title: 'Sign-in refused',
+    calendar: 'Google Calendar {account}: events are no longer imported.',
+    smtp: '{account}: sending through the external mail server has stopped.',
+    imap: '{account}: mail is no longer imported.',
+  },
+  de: {
+    title: 'Anmeldung abgelehnt',
+    calendar: 'Google Kalender {account}: Termine werden nicht mehr importiert.',
+    smtp: '{account}: Der Versand über den externen Mailserver ist unterbrochen.',
+    imap: '{account}: Es werden keine Nachrichten mehr importiert.',
+  },
+};
+
+/** True when the payload or notification data names one external account. */
+function namesExternalAccount(data) {
+  return (
+    _EXTERNAL_ACCOUNT_KINDS.includes(data.accountKind) &&
+    typeof data.accountId === 'string' &&
+    data.accountId !== ''
+  );
+}
+
+/**
+ * The repair route of an external account. It is built from the kind and id,
+ * so the target is a path of this origin.
+ */
+function externalAccountPath(data) {
+  return namesExternalAccount(data)
+    ? `/#/settings/external-accounts/${data.accountKind}/${encodeURIComponent(data.accountId)}`
+    : '/#/settings';
+}
+
 /**
  * Build the Notification options from a push payload.
  * Returns null if the payload kind is unrecognised.
  *
  * Payload shapes per REQ-PUSH-41..45.
  */
-function buildNotificationOptions(payload) {
+function buildNotificationOptions(payload, locale) {
   const kind = payload.kind;
 
   switch (kind) {
@@ -419,6 +493,23 @@ function buildNotificationOptions(payload) {
           messageId: payload.messageId,
         },
         actions: [{ action: 'view', title: 'View' }],
+      };
+    }
+
+    case 'external-account': {
+      if (!namesExternalAccount(payload)) return null;
+      const texts = _EXTERNAL_ACCOUNT_TEXTS[locale] ?? _EXTERNAL_ACCOUNT_TEXTS.en;
+      return {
+        title: texts.title,
+        body: texts[payload.accountKind].replace('{account}', () => payload.account ?? ''),
+        // One notification per account: a newer one replaces it.
+        tag: `external-account/${payload.accountKind}/${payload.accountId}`,
+        badge: '/icons/badge-72.png',
+        data: {
+          kind: 'external-account',
+          accountKind: payload.accountKind,
+          accountId: payload.accountId,
+        },
       };
     }
 
@@ -550,6 +641,8 @@ function resolveNotificationPath(data, action) {
         ? `/#/chat/${encodeURIComponent(data.conversationId)}`
         : '/';
     }
+    case 'external-account':
+      return externalAccountPath(data);
     default:
       return '/';
   }

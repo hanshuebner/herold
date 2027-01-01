@@ -191,6 +191,21 @@
     untrack(() => void externalAccounts.load());
   });
 
+  // Bring this device's push registration up to date (REQ-PUSH-110).
+  $effect(() => {
+    if (auth.status !== 'ready') return;
+    untrack(() => void pushSubscription.syncRegistration());
+  });
+
+  // Tell the service worker the language its notification texts use.
+  $effect(() => {
+    const locale = settings.locale;
+    if (!('serviceWorker' in navigator)) return;
+    void navigator.serviceWorker.ready.then((reg) =>
+      reg.active?.postMessage({ type: 'herold-locale', locale }),
+    );
+  });
+
   // Apply theme reactively.
   $effect(() => {
     applyTheme(settings.theme);

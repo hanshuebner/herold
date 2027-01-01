@@ -1098,6 +1098,9 @@ export const en = {
     'Play a sound when a new message or call arrives while this tab is open.',
   'settings.notifications.soundsAria': 'Notification sounds',
   // Desktop notification toggle (re #23).
+  'settings.notifications.externalAccountLabel': 'External account sign-in refused',
+  'settings.notifications.externalAccountHint':
+    'Notify this device when an external calendar, mail server or mail import no longer accepts the sign-in.',
   'settings.notifications.desktopLabel': 'Desktop notifications',
   'settings.notifications.desktopHint':
     'Show a desktop notification for new inbox messages when this tab is open and permission is granted.',
