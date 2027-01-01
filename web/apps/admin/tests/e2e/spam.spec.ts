@@ -99,6 +99,11 @@ async function mock(page: Page, withData: boolean): Promise<URL[]> {
   return logRequests;
 }
 
+// The mocks answer at the network layer. In WebKit, requests of a page that
+// the app's service worker controls pass them by, so the spec runs without
+// the worker.
+test.use({ serviceWorkers: 'block' });
+
 test.describe('spam filter page', () => {
   test('shows figures, chart, top lists and log', async ({ page }) => {
     await mock(page, true);
