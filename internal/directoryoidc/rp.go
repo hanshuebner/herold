@@ -48,6 +48,10 @@ type Provider struct {
 	// reference resolves. A provider registered with an inline secret
 	// is unavailable after a restart until it is re-registered.
 	Available bool
+	// SecondFactor and SecondFactorAMR are the "counts as second factor"
+	// setting (REQ-AUTH-44).
+	SecondFactor    bool
+	SecondFactorAMR []string
 }
 
 // ProviderConfig is the registration payload accepted by AddProvider.
@@ -77,6 +81,13 @@ type ProviderConfig struct {
 	// by this provider is created under. Required for AutoProvision to
 	// provision anything (see store.OIDCProvider.AutoProvisionDomain).
 	AutoProvisionDomain string
+	// SecondFactor marks sign-ins and step-ups at this provider as a
+	// second factor when the ID token carries an accepted amr value. Off
+	// by default.
+	SecondFactor bool
+	// SecondFactorAMR lists the accepted amr values; empty means
+	// DefaultSecondFactorAMR.
+	SecondFactorAMR []string
 }
 
 // PrincipalProvisioner creates a fully usable local principal (default
@@ -147,11 +158,18 @@ type RP struct {
 // pendingAuth tracks in-flight OAuth flows. Entries expire after
 // pendingTTL.
 type pendingAuth struct {
+	kind       FlowKind
 	providerID ProviderID
-	// PrincipalID is 0 for sign-in flows; non-zero for link flows.
+	// principalID is 0 for sign-in flows; non-zero for link and step-up
+	// flows.
 	principalID PrincipalID
-	nonce       string
-	createdAt   time.Time
+	// sessionID, popup and returnPath belong to step-up flows: the session
+	// that asked, and how the callback page hands control back to it.
+	sessionID  string
+	popup      bool
+	returnPath string
+	nonce      string
+	createdAt  time.Time
 	// redirectOverride, when non-empty, is the redirect_uri BeginSignInAt
 	// used for this flow instead of the provider's configured
 	// RedirectURL (issue #238). exchangeAndVerify must send the same
@@ -168,8 +186,8 @@ type pendingAuth struct {
 	pkceVerifier string
 }
 
-// FlowKind reports whether a pending state was opened by BeginLink or
-// BeginSignIn. Callers (e.g. the admin OIDC callback) read this from
+// FlowKind reports whether a pending state was opened by BeginLink,
+// BeginSignIn or BeginStepUp. Callers (e.g. the admin OIDC callback) read this from
 // PeekPending so they can dispatch to the correct completion without
 // consuming the state.
 type FlowKind int
@@ -181,6 +199,8 @@ const (
 	FlowKindLink
 	// FlowKindSignIn is a sign-in flow (no prior principal).
 	FlowKindSignIn
+	// FlowKindStepUp is a confirmation of an existing session.
+	FlowKindStepUp
 )
 
 // New returns an RP ready to serve requests.
@@ -264,6 +284,11 @@ func (r *RP) AddProvider(ctx context.Context, p ProviderConfig) (ProviderID, err
 	if p.Name == "" || p.IssuerURL == "" || p.ClientID == "" {
 		return "", fmt.Errorf("directoryoidc: missing required fields")
 	}
+	amr, err := NormalizeSecondFactorAMR(p.SecondFactorAMR)
+	if err != nil {
+		return "", err
+	}
+	p.SecondFactorAMR = amr
 	secretRef := "inline:" + p.Name
 	if p.ClientSecretRef != "" {
 		if !sysconfig.IsSecretReference(p.ClientSecretRef) {
@@ -297,6 +322,8 @@ func (r *RP) AddProvider(ctx context.Context, p ProviderConfig) (ProviderID, err
 		Scopes:              scopesWithOpenID(p.Scopes),
 		AutoProvision:       p.AutoProvision,
 		AutoProvisionDomain: p.AutoProvisionDomain,
+		SecondFactor:        p.SecondFactor,
+		SecondFactorAMR:     p.SecondFactorAMR,
 	}); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			return "", fmt.Errorf("%w: provider %s", ErrConflict, p.Name)
@@ -345,6 +372,8 @@ func (r *RP) ListProviders(ctx context.Context) ([]Provider, error) {
 			AutoProvision:       row.AutoProvision,
 			AutoProvisionDomain: row.AutoProvisionDomain,
 			Available:           loaded || sysconfig.IsSecretReference(row.ClientSecretRef),
+			SecondFactor:        row.SecondFactor,
+			SecondFactorAMR:     row.SecondFactorAMR,
 		})
 	}
 	return out, nil
@@ -411,6 +440,7 @@ func (r *RP) beginLink(ctx context.Context, pid PrincipalID, providerID Provider
 	r.mu.Lock()
 	r.gcExpiredLocked()
 	r.pending[st] = pendingAuth{
+		kind:             FlowKindLink,
 		providerID:       providerID,
 		principalID:      pid,
 		nonce:            nonce,
@@ -472,6 +502,7 @@ func (r *RP) beginSignIn(ctx context.Context, providerID ProviderID, redirectOve
 	r.mu.Lock()
 	r.gcExpiredLocked()
 	r.pending[st] = pendingAuth{
+		kind:             FlowKindSignIn,
 		providerID:       providerID,
 		nonce:            nonce,
 		createdAt:        r.clk.Now(),
@@ -504,8 +535,8 @@ func (r *RP) CompleteLink(ctx context.Context, state, code string) (PrincipalID,
 		)
 		return 0, err
 	}
-	if pending.principalID == 0 {
-		return 0, fmt.Errorf("%w: state is for sign-in, not link", ErrInvalidState)
+	if pending.kind != FlowKindLink {
+		return 0, fmt.Errorf("%w: state is not for a link", ErrInvalidState)
 	}
 	r.logger.LogAttrs(ctx, slog.LevelInfo, "directoryoidc.callback",
 		slog.String("activity", observe.ActivityAudit),
@@ -561,8 +592,45 @@ func (r *RP) CompleteLink(ctx context.Context, state, code string) (PrincipalID,
 // AutoProvisionDomain configured, or the derived address collides with
 // an existing principal or alias -- REQ #230's account-takeover guard).
 func (r *RP) CompleteSignIn(ctx context.Context, state, code string) (PrincipalID, error) {
+	res, err := r.CompleteSignInResult(ctx, state, code)
+	return res.PrincipalID, err
+}
+
+// SignInResult is the outcome of a completed sign-in.
+type SignInResult struct {
+	PrincipalID PrincipalID
+	ProviderID  ProviderID
+	// SecondFactor reports that the session starts elevated: the provider
+	// counts as a second factor, amr holds an accepted value and auth_time
+	// is at most five minutes old (REQ-AUTH-74).
+	SecondFactor bool
+}
+
+// CompleteSignInResult is CompleteSignIn that also reports whether the
+// sign-in counts as a second factor.
+func (r *RP) CompleteSignInResult(ctx context.Context, state, code string) (SignInResult, error) {
+	pid, pending, claims, err := r.completeSignIn(ctx, state, code)
+	if err != nil {
+		return SignInResult{}, err
+	}
+	res := SignInResult{PrincipalID: pid, ProviderID: pending.providerID}
+	provider, err := r.meta.GetOIDCProvider(ctx, string(pending.providerID))
+	if err != nil {
+		// The sign-in stands; without the setting it starts unelevated.
+		r.logger.LogAttrs(ctx, slog.LevelWarn, "directoryoidc.sign_in.provider_lookup_failed",
+			slog.String("activity", observe.ActivityAudit),
+			slog.String("provider", string(pending.providerID)),
+			slog.String("err", err.Error()))
+		return res, nil
+	}
+	res.SecondFactor = signInElevates(provider, claims, r.clk.Now())
+	return res, nil
+}
+
+func (r *RP) completeSignIn(ctx context.Context, state, code string) (PrincipalID, pendingAuth, map[string]any, error) {
+	var none pendingAuth
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return 0, none, nil, err
 	}
 	pending, err := r.takePending(state)
 	if err != nil {
@@ -571,10 +639,10 @@ func (r *RP) CompleteSignIn(ctx context.Context, state, code string) (PrincipalI
 			slog.String("flow", "sign-in"),
 			slog.String("err", err.Error()),
 		)
-		return 0, err
+		return 0, none, nil, err
 	}
-	if pending.principalID != 0 {
-		return 0, fmt.Errorf("%w: state is for link, not sign-in", ErrInvalidState)
+	if pending.kind != FlowKindSignIn {
+		return 0, none, nil, fmt.Errorf("%w: state is not for a sign-in", ErrInvalidState)
 	}
 	r.logger.LogAttrs(ctx, slog.LevelInfo, "directoryoidc.callback",
 		slog.String("activity", observe.ActivityAudit),
@@ -589,14 +657,15 @@ func (r *RP) CompleteSignIn(ctx context.Context, state, code string) (PrincipalI
 			slog.String("provider", string(pending.providerID)),
 			slog.String("err", err.Error()),
 		)
-		return 0, err
+		return 0, none, nil, err
 	}
 	link, err := r.meta.LookupOIDCLink(ctx, string(pending.providerID), sub)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return r.autoProvisionAndSignIn(ctx, pending, sub, claims)
+			pid, perr := r.autoProvisionAndSignIn(ctx, pending, sub, claims)
+			return pid, pending, claims, perr
 		}
-		return 0, fmt.Errorf("directoryoidc: lookup link: %w", err)
+		return 0, none, nil, fmt.Errorf("directoryoidc: lookup link: %w", err)
 	}
 	// REQ-SUBACCT-02: a sub-principal is never authenticatable, on any
 	// credential kind -- including a linked external identity. Reject
@@ -604,7 +673,7 @@ func (r *RP) CompleteSignIn(ctx context.Context, state, code string) (PrincipalI
 	// carries no more enumeration signal than an unlinked subject does.
 	p, perr := r.meta.GetPrincipalByID(ctx, link.PrincipalID)
 	if perr != nil {
-		return 0, fmt.Errorf("directoryoidc: load account: %w", perr)
+		return 0, none, nil, fmt.Errorf("directoryoidc: load account: %w", perr)
 	}
 	if !p.IsAuthenticatable() {
 		r.logger.LogAttrs(ctx, slog.LevelWarn, "directoryoidc.sign_in.rejected",
@@ -613,7 +682,7 @@ func (r *RP) CompleteSignIn(ctx context.Context, state, code string) (PrincipalI
 			slog.Uint64("principal_id", uint64(link.PrincipalID)),
 			slog.String("reason", "principal not authenticatable"),
 		)
-		return 0, ErrNotFound
+		return 0, none, nil, ErrNotFound
 	}
 	r.logger.LogAttrs(ctx, slog.LevelInfo, "directoryoidc.sign_in",
 		slog.String("activity", observe.ActivityAudit),
@@ -621,7 +690,7 @@ func (r *RP) CompleteSignIn(ctx context.Context, state, code string) (PrincipalI
 		slog.Uint64("principal_id", uint64(link.PrincipalID)),
 	)
 	r.reconcileAfterSignIn(ctx, pending.providerID, link.PrincipalID, claims, false)
-	return link.PrincipalID, nil
+	return link.PrincipalID, pending, claims, nil
 }
 
 // reconcileAfterSignIn runs the claim-to-grant reconciliation pass
@@ -1063,10 +1132,7 @@ func (r *RP) PeekPendingFlow(state string) FlowKind {
 	if !ok {
 		return FlowKindUnknown
 	}
-	if p.principalID != 0 {
-		return FlowKindLink
-	}
-	return FlowKindSignIn
+	return p.kind
 }
 
 // SetReturnFragment records the URL fragment of the page that started

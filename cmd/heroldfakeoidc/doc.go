@@ -16,10 +16,10 @@
 //
 // A login's identity defaults to sub=dev-user,
 // email=dev-user@fakeoidc.local (pre-verified) so a bare click-through
-// of the /authorize URL always works; individual fields can be
-// overridden per request via ?sub=&email=&name=&email_verified=
-// query parameters, letting a maintainer at a browser pick an address
-// without recompiling anything.
+// of the /authorize URL always works; individual fields (and the amr
+// claim, "phr" by default) can be overridden per request via
+// ?sub=&email=&name=&email_verified=&amr= query parameters, letting a
+// maintainer at a browser pick an address without recompiling anything.
 //
 // Usage:
 //

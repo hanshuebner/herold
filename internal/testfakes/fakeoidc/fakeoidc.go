@@ -14,6 +14,11 @@
 // which lets a human at a browser (or scripts/dev-instance.sh) drive a
 // login for an address of their choosing without recompiling anything.
 //
+// The provider keeps a login session per subject. An /authorize request
+// reuses it, and reports its time as `auth_time`, unless prompt=login or
+// an elapsed max_age asks for a new authentication. The `amr` claim is
+// ["phr"] unless SetAMR or ?amr= says otherwise.
+//
 // For tests, use New which registers cleanup on testing.TB. For
 // standalone dev-tooling that runs outside a test (cmd/heroldfakeoidc),
 // use NewServer and call Close when done.
@@ -84,6 +89,11 @@ type Fault struct {
 	// "HS256" an HMAC keyed with the public modulus, the classic
 	// algorithm-confusion forgery).
 	Alg string
+	// IgnorePrompt reuses the subject's login session although the request
+	// asks for a new authentication, as a non-conforming provider would.
+	IgnorePrompt bool
+	// OmitAuthTime leaves the auth_time claim out.
+	OmitAuthTime bool
 }
 
 // Options configures a Server.
@@ -98,6 +108,10 @@ type Options struct {
 	// code_challenge, the way Pocket ID treats a client with PKCE
 	// enabled. A challenge that is present is always enforced at /token.
 	RequirePKCE bool
+	// Now supplies the time for auth_time and login sessions. Defaults to
+	// time.Now. Token iat and exp always use the wall clock, which the
+	// relying party's verifier compares them with.
+	Now func() time.Time
 }
 
 // Server is a running fake OIDC provider backed by httptest.
@@ -109,12 +123,16 @@ type Server struct {
 	key          *rsa.PrivateKey
 	kid          string
 	issuer       string
+	now          func() time.Time
 
 	mu       sync.Mutex
 	counter  int
 	def      Identity
 	fault    Fault
 	authReqs map[string]authRequest // code -> pending request
+	amr      []string
+	sessions map[string]time.Time // subject -> time of its login
+	lastAuth url.Values
 }
 
 // authRequest is the state captured at /authorize time and consumed at
@@ -124,6 +142,8 @@ type authRequest struct {
 	nonce         string
 	codeChallenge string
 	identity      Identity
+	authTime      time.Time
+	amr           []string
 }
 
 // NewServer starts a fake OIDC provider and returns it. The server is
@@ -148,6 +168,12 @@ func NewServer(opts Options) *Server {
 		kid:          "fakeoidc-key",
 		def:          defaultIdentity,
 		authReqs:     make(map[string]authRequest),
+		amr:          []string{"phr"},
+		sessions:     make(map[string]time.Time),
+		now:          opts.Now,
+	}
+	if s.now == nil {
+		s.now = time.Now
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", s.handleDiscovery)
@@ -202,6 +228,53 @@ func (s *Server) SetFault(f Fault) {
 	s.fault = f
 }
 
+// SetAMR sets the amr values of subsequent logins; none leaves the claim
+// out.
+func (s *Server) SetAMR(values ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.amr = values
+}
+
+// SetSessionAuthTime makes the provider hold a login session of subject
+// that was authenticated at t.
+func (s *Server) SetSessionAuthTime(subject string, t time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessions[subject] = t
+}
+
+// LastAuthorizeQuery returns the query of the latest /authorize request.
+func (s *Server) LastAuthorizeQuery() url.Values {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastAuth
+}
+
+// authenticateLocked returns the auth_time of a login of subject: the
+// time of its session, or now when there is none or the request asks for
+// a new authentication (prompt=login, or max_age elapsed).
+func (s *Server) authenticateLocked(subject string, q url.Values) time.Time {
+	now := s.now()
+	at, ok := s.sessions[subject]
+	force := false
+	if !s.fault.IgnorePrompt {
+		for _, p := range strings.Fields(q.Get("prompt")) {
+			force = force || p == "login"
+		}
+		if v := q.Get("max_age"); v != "" {
+			if secs, err := strconv.ParseInt(v, 10, 64); err == nil && ok {
+				force = force || !now.Before(at.Add(time.Duration(secs)*time.Second))
+			}
+		}
+	}
+	if !ok || force {
+		at = now
+		s.sessions[subject] = at
+	}
+	return at
+}
+
 func (s *Server) handleDiscovery(w http.ResponseWriter, _ *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"issuer":                                s.issuer,
@@ -232,7 +305,7 @@ func (s *Server) handleJWKS(w http.ResponseWriter, _ *http.Request) {
 
 // handleAuthorize validates client_id + redirect_uri, computes this
 // request's identity (the current default, overridden field-by-field by
-// any of ?sub=&email=&name=&email_verified= present on the request),
+// any of ?sub=&email=&name=&email_verified=&amr= present on the request),
 // mints a single-use code bound to it, and redirects back to
 // redirect_uri carrying ?code=&state=.
 func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
@@ -279,6 +352,11 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	if v := q.Get("email_verified"); v != "" {
 		id.EmailVerified = v == "true" || v == "1"
 	}
+	amr := s.amr
+	if q.Has("amr") {
+		amr = strings.Fields(q.Get("amr"))
+	}
+	s.lastAuth = q
 	s.counter++
 	code := "code-" + strconv.Itoa(s.counter)
 	s.authReqs[code] = authRequest{
@@ -286,6 +364,8 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		nonce:         q.Get("nonce"),
 		codeChallenge: challenge,
 		identity:      id,
+		authTime:      s.authenticateLocked(id.Subject, q),
+		amr:           amr,
 	}
 	s.mu.Unlock()
 
@@ -374,6 +454,12 @@ func (s *Server) signIDToken(req authRequest, fault Fault) (string, error) {
 		"nonce":          req.nonce,
 		"email":          req.identity.Email,
 		"email_verified": req.identity.EmailVerified,
+	}
+	if !fault.OmitAuthTime {
+		payload["auth_time"] = req.authTime.Unix()
+	}
+	if len(req.amr) > 0 {
+		payload["amr"] = req.amr
 	}
 	if fault.WrongNonce {
 		payload["nonce"] = "not-the-nonce-the-rp-issued"
