@@ -9,6 +9,7 @@
   import { sync } from '../../lib/jmap/sync.svelte';
   import { router } from '../../lib/router/router.svelte';
   import { connectGoogle } from '../../lib/invite/google';
+  import { focusInView } from '../../lib/external-accounts/bring-to-view';
   import {
     disconnectGoogleCalendar,
     loadGoogleGrant,
@@ -88,8 +89,7 @@
     const button = section.querySelector<HTMLButtonElement>(
       '[data-testid="calendar-reconnect"], [data-testid="calendar-connect"]',
     );
-    button?.scrollIntoView({ block: 'nearest' });
-    button?.focus({ preventScroll: true });
+    if (button) focusInView(button);
     untrack(() => router.replace('/settings/calendar'));
   });
 

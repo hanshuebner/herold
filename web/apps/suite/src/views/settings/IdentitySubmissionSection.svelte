@@ -42,6 +42,8 @@
   import { t } from '../../lib/i18n/i18n.svelte';
   import { auth } from '../../lib/auth/auth.svelte';
 
+  import { focusInView } from '../../lib/external-accounts/bring-to-view';
+
   interface Props {
     identity: Identity;
     /** Called after a successful PUT or DELETE so the parent can refresh. */
@@ -60,10 +62,7 @@
     // An OAuth sign-in has the reconnect button in place of the field.
     const target = passwordInput ?? reconnect?.querySelector('button');
     if (!focusPassword || !target) return;
-    // 'nearest' scrolls the settings column alone; centring would also shift
-    // the clipped shell around it and hide the top bar.
-    target.scrollIntoView({ block: 'nearest' });
-    target.focus({ preventScroll: true });
+    focusInView(target);
     onfocused?.();
   });
 

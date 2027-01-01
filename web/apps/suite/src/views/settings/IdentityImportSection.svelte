@@ -31,6 +31,7 @@
   import Button from '@herold/design-system/Button.svelte';
   import type { Identity } from '../../lib/mail/types';
   import { startImportConsent } from '../../lib/external-accounts/repair';
+  import { focusInView } from '../../lib/external-accounts/bring-to-view';
   import type {
     IMAPImportTLSMode,
     IMAPImportAuthMethod,
@@ -221,8 +222,7 @@
     if (consentAvailable && !formOpen) {
       const button = reconnect?.querySelector('button');
       if (!button) return;
-      button.scrollIntoView({ block: 'nearest' });
-      button.focus({ preventScroll: true });
+      focusInView(button);
       onfocused?.();
       return;
     }
@@ -231,10 +231,7 @@
       return;
     }
     if (!credentialInput) return;
-    // 'nearest' scrolls the settings column alone; centring would also shift
-    // the clipped shell around it and hide the top bar.
-    credentialInput.scrollIntoView({ block: 'nearest' });
-    credentialInput.focus({ preventScroll: true });
+    focusInView(credentialInput);
     onfocused?.();
   });
 

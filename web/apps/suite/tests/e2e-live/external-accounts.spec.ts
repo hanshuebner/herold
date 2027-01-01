@@ -268,7 +268,16 @@ test('refused sign-ins: notice, repair from it, notice gone', async ({ page }) =
     await expect(page.getByTestId('import-reconnect-btn')).toBeFocused();
     await expect(page).toHaveURL(/#\/settings\/identities\/800002$/);
     await shot(page, '09-imap-route-reconnect');
+    // A cold load at phone width, where the sections above load later.
     await page.setViewportSize(PHONE);
+    const repairRoute = route('imap', await importId(page));
+    await page.goto('about:blank');
+    await page.goto(repairRoute);
+    await expect(page.getByTestId('import-reconnect-btn')).toBeFocused(slow);
+    await expect(page.getByTestId('import-reconnect-btn')).toBeInViewport();
+    await page.waitForTimeout(3_000);
+    await expect(page.getByTestId('import-reconnect-btn')).toBeInViewport();
+    await shotAsIs(page, '09-imap-route-cold-phone');
     await page.goto('/#/mail');
     await page.getByRole('button', { name: /Reconnect: import@/ }).click();
     await expect(page.getByText('Mail import reconnected.')).toBeVisible(slow);
@@ -344,6 +353,12 @@ test('refused sign-ins: notice, repair from it, notice gone', async ({ page }) =
     await page.goto(route('imap', 'no-such/import'));
     await expect(page.getByTestId('external-account-missing')).toBeVisible();
     await shot(page, '15-route-unknown');
+    await page.setViewportSize(PHONE);
+    await page.goto('about:blank');
+    await page.goto(route('smtp', 'someone-elses'));
+    await expect(page.getByTestId('external-account-missing')).toBeInViewport();
+    await shotAsIs(page, '15-route-unknown-cold-phone');
+    await page.setViewportSize(DESKTOP);
   });
 
   await test.step('leave the account as it was', async () => {

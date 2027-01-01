@@ -11,6 +11,7 @@
   import { router } from '../router/router.svelte';
   import type { ExternalAccount } from './external-accounts.svelte';
   import { settingsPathFor } from './repair';
+  import { bringToView } from './bring-to-view';
 
   let missing = $state(false);
   let error = $state<string | null>(null);
@@ -46,6 +47,12 @@
     }
   }
 
+  /** The message may sit below the settings navigation at phone width. */
+  let message = $state<HTMLElement | null>(null);
+  $effect(() => {
+    if (message && (missing || error)) bringToView(message);
+  });
+
   $effect(() => {
     const wantKind = kind;
     const wantId = id;
@@ -57,7 +64,7 @@
   });
 </script>
 
-<div data-testid="external-account-route">
+<div data-testid="external-account-route" bind:this={message}>
   {#if missing}
     <p role="alert" data-testid="external-account-missing">{t('externalAccounts.notFound')}</p>
     <Button onclick={() => router.navigate('/settings/account')}>
