@@ -131,6 +131,15 @@
     return cause ? t(`spam.cause.${cause}`) : '';
   }
 
+  // A delivered message under suspicion says so in the log; the figures
+  // count it with "delivered".
+  function outcomeText(item: SpamLogItem): string {
+    if (item.outcome === 'delivered' && item.verdict === 'suspect') {
+      return t('spam.log.suspectDelivered');
+    }
+    return t(`spam.outcome.${item.outcome}`);
+  }
+
   function hidesSubject(item: SpamLogItem): boolean {
     return item.subject === '' && !superAdminState.isSuperAdmin;
   }
@@ -377,7 +386,7 @@
                 <td data-label={t('spam.log.col.outcome')} class="result">
                   <span class="outcome">
                     <span class="key" style:background="var(--spam-{item.outcome})"></span>
-                    {t(`spam.outcome.${item.outcome}`)}
+                    {outcomeText(item)}
                   </span>
                 </td>
                 <td data-label={t('spam.log.col.reason')} class="reason">

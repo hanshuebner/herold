@@ -107,7 +107,8 @@ async function mock(page: Page, withData: boolean): Promise<URL[]> {
     logRequests.push(url);
     if (!withData) return route.fulfill({ json: { items: [], next: null } });
     if (url.searchParams.get('cursor')) {
-      return route.fulfill({ json: { items: [item('3', 'Third offer')], next: null } });
+      const third = { ...item('3', 'Third offer', 'delivered'), verdict: 'suspect' };
+      return route.fulfill({ json: { items: [third], next: null } });
     }
     const filtered = url.searchParams.has('sender_domain');
     return route.fulfill({
@@ -161,6 +162,7 @@ test.describe('spam filter page', () => {
     await expect(page.getByRole('cell', { name: 'First offer' })).toBeVisible();
     await page.getByRole('button', { name: 'Load more' }).click();
     await expect(page.getByRole('cell', { name: 'Third offer' })).toBeVisible();
+    await expect(page.getByRole('row', { name: /Third offer/ })).toContainText('suspect, delivered');
   });
 
   test('a top list link opens the filtered log and back returns', async ({ page }) => {

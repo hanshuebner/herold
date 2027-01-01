@@ -592,7 +592,9 @@ redirected message the account that redirects it. Mail your users send,
 including mail between local accounts, is not listed. A message with a
 spam verdict that was delivered outside Junk reads "delivered despite
 spam verdict", with the reason where known: a never-spam filter rule, a
-mailing list or webhook recipient, or the recipient's own filter.
+mailing list or webhook recipient, or the recipient's own filter. In the
+log, a delivered message that the classifier found suspect reads
+"suspect, delivered"; the figures count it with the delivered ones.
 
 The page says since when records exist. Records are kept for
 `[spam] log_retention_days` (see the configuration reference).

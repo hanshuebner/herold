@@ -730,6 +730,7 @@ export const en = {
   'spam.cause.mailing_list': 'recipient is a mailing list',
   'spam.cause.webhook': 'recipient is a webhook',
   'spam.cause.filter': 'recipient\'s own filter',
+  'spam.log.suspectDelivered': 'suspect, delivered',
   'spam.log.override': 'Not moved because of a filter rule: {rule}',
   'spam.log.empty': 'No records in this period.',
   'spam.log.emptyFiltered': 'No records match these filters.',

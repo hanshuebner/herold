@@ -736,6 +736,7 @@ export const de = {
   'spam.cause.mailing_list': 'Empfänger ist eine Mailingliste',
   'spam.cause.webhook': 'Empfänger ist ein Webhook',
   'spam.cause.filter': 'Eigener Filter des Empfängers',
+  'spam.log.suspectDelivered': 'Verdacht, zugestellt',
   'spam.log.override': 'Wegen einer Filterregel nicht verschoben: {rule}',
   'spam.log.empty': 'Keine Einträge in diesem Zeitraum.',
   'spam.log.emptyFiltered': 'Keine Einträge passen zu diesen Filtern.',
