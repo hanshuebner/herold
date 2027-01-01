@@ -19,6 +19,9 @@ func (s *Server) handleDiagDNSCheck(w http.ResponseWriter, r *http.Request) {
 			"domain is required", "")
 		return
 	}
+	if !s.requireDomainReach(w, r, caller, domain) {
+		return
+	}
 	if s.opts.DNSVerifier == nil {
 		writeProblem(w, r, http.StatusNotImplemented, "diag/not_implemented",
 			"DNS verifier is not configured on this server", "")

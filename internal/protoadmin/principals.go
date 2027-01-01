@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/hanshuebner/herold/internal/directory"
@@ -82,6 +83,10 @@ type createPrincipalRequest struct {
 type createPrincipalResponse struct {
 	principalDTO
 	GeneratedPassword string `json:"generated_password,omitempty"`
+	// TOTPEnrollmentRequired and Notice are set when the request asked
+	// for the admin role, which the account does not have yet.
+	TOTPEnrollmentRequired bool   `json:"totp_enrollment_required,omitempty"`
+	Notice                 string `json:"notice,omitempty"`
 }
 
 func (s *Server) handleListPrincipals(w http.ResponseWriter, r *http.Request) {
@@ -112,7 +117,7 @@ func (s *Server) handleListPrincipals(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	rows, err := s.store.Meta().ListPrincipals(r.Context(), after, limit)
+	rows, err := s.principalsInReach(r.Context(), s.reachOf(r.Context(), caller), after, limit)
 	if err != nil {
 		s.writeStoreError(w, r, err)
 		return
@@ -127,6 +132,38 @@ func (s *Server) handleListPrincipals(w http.ResponseWriter, r *http.Request) {
 		next = &tok
 	}
 	writeJSON(w, http.StatusOK, pageDTO[principalDTO]{Items: items, Next: next})
+}
+
+// principalsInReach returns up to limit accounts after the cursor that the
+// caller of reach may act on.
+func (s *Server) principalsInReach(ctx context.Context, reach *adminReach, after store.PrincipalID, limit int) ([]store.Principal, error) {
+	if reach.all() {
+		return s.store.Meta().ListPrincipals(ctx, after, limit)
+	}
+	const page = 500
+	var out []store.Principal
+	for {
+		rows, err := s.store.Meta().ListPrincipals(ctx, after, page)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range rows {
+			ok, err := reach.account(ctx, p.ID)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+			if out = append(out, p); len(out) == limit {
+				return out, nil
+			}
+		}
+		if len(rows) < page {
+			return out, nil
+		}
+		after = rows[len(rows)-1].ID
+	}
 }
 
 func (s *Server) handleCreatePrincipal(w http.ResponseWriter, r *http.Request) {
@@ -174,6 +211,20 @@ func (s *Server) handleCreatePrincipal(w http.ResponseWriter, r *http.Request) {
 			"unknown flag", "")
 		return
 	}
+	// An operator creates accounts on its domains; creating operators is
+	// the super-admin's (REQ-ADM-307).
+	if !s.requireDomainReach(w, r, caller, emailDomainOf(strings.TrimSpace(req.Email))) {
+		return
+	}
+	// A new account has no second factor, so it is created without the
+	// admin role and gets it by a later grant (REQ-AUTH-44).
+	adminPending := flags.Has(store.PrincipalFlagAdmin)
+	if adminPending {
+		if !requireSuperAdmin(w, r, caller) {
+			return
+		}
+		flags &^= store.PrincipalFlagAdmin
+	}
 	pid, err := s.dir.CreatePrincipal(r.Context(), req.Email, password)
 	if err != nil {
 		s.writeDirectoryError(w, r, err)
@@ -201,11 +252,20 @@ func (s *Server) handleCreatePrincipal(w http.ResponseWriter, r *http.Request) {
 		fmt.Sprintf("principal:%d", p.ID),
 		store.OutcomeSuccess, "", map[string]string{"email": p.CanonicalEmail})
 	w.Header().Set("Location", fmt.Sprintf("/api/v1/principals/%d", p.ID))
-	writeJSON(w, http.StatusCreated, createPrincipalResponse{
+	resp := createPrincipalResponse{
 		principalDTO:      toPrincipalDTO(p),
 		GeneratedPassword: generated,
-	})
+	}
+	if adminPending {
+		resp.TOTPEnrollmentRequired = true
+		resp.Notice = adminPendingNotice
+	}
+	writeJSON(w, http.StatusCreated, resp)
 }
+
+// adminPendingNotice answers a request to create an admin.
+const adminPendingNotice = "The account was created without the admin role. " +
+	"Its owner enrols TOTP, or links a provider that counts as a second factor; then grant the admin role."
 
 func (s *Server) handleGetPrincipal(w http.ResponseWriter, r *http.Request) {
 	pid, ok := parsePID(w, r)
@@ -312,6 +372,9 @@ func (s *Server) writePrincipalPatch(ctx context.Context, caller store.Principal
 		flags, okFlags := principalFlagsFromStrings(*req.Flags)
 		if !okFlags {
 			return p, false, refuse(http.StatusBadRequest, "validation_failed", "unknown flag"), nil
+		}
+		if flags&store.PrincipalFlagAdmin != 0 && !p.Flags.Has(store.PrincipalFlagAdmin) && !isSuperAdmin(caller) {
+			return p, false, refuse(http.StatusForbidden, "forbidden", "only a super-admin may grant the admin role"), nil
 		}
 		// A second factor is mandatory for an admin grant (REQ-AUTH-44,
 		// issue #12 slice 5): the admin flag MUST NOT be conferred on a

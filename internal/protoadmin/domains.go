@@ -25,9 +25,12 @@ func (s *Server) handleListDomains(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreError(w, r, err)
 		return
 	}
+	reach := s.reachOf(r.Context(), caller)
 	items := make([]domainDTO, 0, len(rows))
 	for _, d := range rows {
-		items = append(items, toDomainDTO(d))
+		if reach.domain(d.Name) {
+			items = append(items, toDomainDTO(d))
+		}
 	}
 	writeJSON(w, http.StatusOK, pageDTO[domainDTO]{Items: items, Next: nil})
 }
@@ -80,6 +83,12 @@ func (s *Server) handleDeleteDomain(w http.ResponseWriter, r *http.Request) {
 			"name is required", "")
 		return
 	}
+	// Deleting a domain ends the operator rights for it.
+	grants, err := s.store.Meta().ListGrantsOnResource(r.Context(), store.GrantResourceDomain, strings.ToLower(name))
+	if err != nil {
+		s.writeStoreError(w, r, err)
+		return
+	}
 	aliasesRemoved, err := s.store.Meta().DeleteDomain(r.Context(), name)
 	if err != nil {
 		s.writeStoreError(w, r, err)
@@ -88,6 +97,9 @@ func (s *Server) handleDeleteDomain(w http.ResponseWriter, r *http.Request) {
 	s.appendAuditDomain(r.Context(), "domain.delete",
 		fmt.Sprintf("domain:%s", name),
 		store.OutcomeSuccess, "",
-		map[string]string{"aliases_removed": strconv.Itoa(aliasesRemoved)}, name)
+		map[string]string{
+			"aliases_removed": strconv.Itoa(aliasesRemoved),
+			"grants_removed":  strconv.Itoa(len(grants)),
+		}, name)
 	w.WriteHeader(http.StatusNoContent)
 }

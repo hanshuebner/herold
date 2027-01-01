@@ -192,8 +192,8 @@ func TestAliasUpdate_Refusals(t *testing.T) {
 	}
 }
 
-// A domain-limited operator may do to an alias what create and delete
-// allow that operator, and the audit entry carries the alias's domain.
+// A domain-limited operator creates and changes the aliases of its domains
+// alone, and the audit entry carries the alias's domain.
 // An account that is no admin is refused.
 func TestAliasUpdate_Authorisation(t *testing.T) {
 	for _, be := range openSubmissionBackends(t) {
@@ -207,7 +207,17 @@ func TestAliasUpdate_Authorisation(t *testing.T) {
 			_, userKey := e.h.createAPIKey(e.adminKey, bob)
 
 			for _, d := range []string{"alpha.example", "beta.example"} {
-				res, buf := e.h.doRequest("POST", "/api/v1/aliases", opKey, map[string]any{
+				creator, own := opKey, d == "alpha.example"
+				if !own {
+					res, buf := e.h.doRequest("POST", "/api/v1/aliases", opKey, map[string]any{
+						"local": "team", "domain": d, "target_principal_id": bob,
+					})
+					if res.StatusCode != http.StatusForbidden {
+						t.Fatalf("operator create on %s: %d: %s", d, res.StatusCode, buf)
+					}
+					creator = e.adminKey
+				}
+				res, buf := e.h.doRequest("POST", "/api/v1/aliases", creator, map[string]any{
 					"local": "team", "domain": d, "target_principal_id": bob,
 				})
 				if res.StatusCode != http.StatusCreated {
@@ -218,7 +228,11 @@ func TestAliasUpdate_Authorisation(t *testing.T) {
 				if res, buf = e.h.doRequest("PATCH", path, userKey, body); res.StatusCode != http.StatusForbidden {
 					t.Fatalf("non-admin PATCH: %d: %s", res.StatusCode, buf)
 				}
-				if res, buf = e.h.doRequest("PATCH", path, opKey, body); res.StatusCode != http.StatusOK {
+				want := http.StatusOK
+				if !own {
+					want = http.StatusForbidden
+				}
+				if res, buf = e.h.doRequest("PATCH", path, opKey, body); res.StatusCode != want {
 					t.Fatalf("operator PATCH on %s: %d: %s", d, res.StatusCode, buf)
 				}
 			}

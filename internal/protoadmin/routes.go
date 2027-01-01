@@ -43,7 +43,11 @@ func (s *Server) registerRoutes(mux routeRegistrar) {
 	// (PrincipalFlagAdmin AND an unexpired entry in session_elevations).
 	// API-key callers with ScopeAdmin in their credential are permitted
 	// without an elevation record (REQ-AUTH-SCOPE-02, REQ-AUTH-74, issue #79).
+	// A route registered with authAdmin is open to domain operators: its
+	// handler confines them with admin_reach.go, and requireAuth does so
+	// for every {pid}. Server-wide administration uses authServer.
 	authAdmin := func(h http.HandlerFunc) http.HandlerFunc { return s.requireAuth(s.requireElevation(h)) }
+	authServer := func(h http.HandlerFunc) http.HandlerFunc { return authAdmin(s.requireServerAdmin(h)) }
 
 	// Health (unauth).
 	mux.HandleFunc("GET /api/v1/healthz/live", s.handleHealthLive)
@@ -157,20 +161,20 @@ func (s *Server) registerRoutes(mux routeRegistrar) {
 
 	// Domains.
 	mux.HandleFunc("GET /api/v1/domains", authAdmin(s.handleListDomains))
-	mux.HandleFunc("POST /api/v1/domains", authAdmin(s.handleCreateDomain))
-	mux.HandleFunc("DELETE /api/v1/domains/{name}", authAdmin(s.handleDeleteDomain))
+	mux.HandleFunc("POST /api/v1/domains", authServer(s.handleCreateDomain))
+	mux.HandleFunc("DELETE /api/v1/domains/{name}", authServer(s.handleDeleteDomain))
 
 	// Domain-scoped operator management (REQ-ADM-307, re #145).
 	// Super-admin only: listing operators and assigning/revoking managed domains.
-	mux.HandleFunc("GET /api/v1/admin/operators", authAdmin(s.handleListOperators))
-	mux.HandleFunc("GET /api/v1/principals/{pid}/managed-domains", authAdmin(s.handleListManagedDomains))
-	mux.HandleFunc("POST /api/v1/principals/{pid}/managed-domains", authAdmin(s.handleAssignManagedDomain))
-	mux.HandleFunc("DELETE /api/v1/principals/{pid}/managed-domains/{domain}", authAdmin(s.handleRevokeManagedDomain))
+	mux.HandleFunc("GET /api/v1/admin/operators", authServer(s.handleListOperators))
+	mux.HandleFunc("GET /api/v1/principals/{pid}/managed-domains", authServer(s.handleListManagedDomains))
+	mux.HandleFunc("POST /api/v1/principals/{pid}/managed-domains", authServer(s.handleAssignManagedDomain))
+	mux.HandleFunc("DELETE /api/v1/principals/{pid}/managed-domains/{domain}", authServer(s.handleRevokeManagedDomain))
 
 	// Domain-scoped DKIM keys (REQ-ADM-11, REQ-ADM-310, REQ-OPS-60, REQ-OPS-62).
-	mux.HandleFunc("POST /api/v1/domains/{name}/dkim", authAdmin(s.handleGenerateDKIMKey))
+	mux.HandleFunc("POST /api/v1/domains/{name}/dkim", authServer(s.handleGenerateDKIMKey))
 	mux.HandleFunc("GET /api/v1/domains/{name}/dkim", authAdmin(s.handleListDKIMKeys))
-	mux.HandleFunc("DELETE /api/v1/domains/{name}/dkim/{selector}", authAdmin(s.handleDeleteDKIMKey))
+	mux.HandleFunc("DELETE /api/v1/domains/{name}/dkim/{selector}", authServer(s.handleDeleteDKIMKey))
 
 	// Aliases.
 	mux.HandleFunc("GET /api/v1/aliases", authAdmin(s.handleListAliases))
@@ -185,18 +189,18 @@ func (s *Server) registerRoutes(mux routeRegistrar) {
 
 	// OIDC providers.
 	mux.HandleFunc("GET /api/v1/oidc/providers", authAdmin(s.handleListOIDCProviders))
-	mux.HandleFunc("POST /api/v1/oidc/providers", authAdmin(s.handleCreateOIDCProvider))
-	mux.HandleFunc("DELETE /api/v1/oidc/providers/{id}", authAdmin(s.handleDeleteOIDCProvider))
+	mux.HandleFunc("POST /api/v1/oidc/providers", authServer(s.handleCreateOIDCProvider))
+	mux.HandleFunc("DELETE /api/v1/oidc/providers/{id}", authServer(s.handleDeleteOIDCProvider))
 
 	// Google Calendar OAuth client row (issue #574).
-	mux.HandleFunc("GET /api/v1/calendar/oauth-clients", authAdmin(s.handleListCalendarOAuthClients))
-	mux.HandleFunc("POST /api/v1/calendar/oauth-clients", authAdmin(s.handleCreateCalendarOAuthClient))
-	mux.HandleFunc("GET /api/v1/calendar/oauth-clients/{provider}", authAdmin(s.handleGetCalendarOAuthClient))
-	mux.HandleFunc("DELETE /api/v1/calendar/oauth-clients/{provider}", authAdmin(s.handleDeleteCalendarOAuthClient))
+	mux.HandleFunc("GET /api/v1/calendar/oauth-clients", authServer(s.handleListCalendarOAuthClients))
+	mux.HandleFunc("POST /api/v1/calendar/oauth-clients", authServer(s.handleCreateCalendarOAuthClient))
+	mux.HandleFunc("GET /api/v1/calendar/oauth-clients/{provider}", authServer(s.handleGetCalendarOAuthClient))
+	mux.HandleFunc("DELETE /api/v1/calendar/oauth-clients/{provider}", authServer(s.handleDeleteCalendarOAuthClient))
 
 	// Server.
 	mux.HandleFunc("GET /api/v1/server/status", authAdmin(s.handleServerStatus))
-	mux.HandleFunc("GET /api/v1/server/config-check", authAdmin(s.handleServerConfigCheck))
+	mux.HandleFunc("GET /api/v1/server/config-check", authServer(s.handleServerConfigCheck))
 
 	// Audit log.
 	mux.HandleFunc("GET /api/v1/audit", authAdmin(s.handleAuditLog))
@@ -223,13 +227,13 @@ func (s *Server) registerRoutes(mux routeRegistrar) {
 	mux.HandleFunc("DELETE /api/v1/queue/{id}", authAdmin(s.handleDeleteQueueItem))
 
 	// ACME certs.
-	mux.HandleFunc("GET /api/v1/certs", authAdmin(s.handleListACMECerts))
-	mux.HandleFunc("GET /api/v1/certs/{hostname}", authAdmin(s.handleGetACMECert))
-	mux.HandleFunc("POST /api/v1/certs/{hostname}/renew", authAdmin(s.handleRenewACMECert))
+	mux.HandleFunc("GET /api/v1/certs", authServer(s.handleListACMECerts))
+	mux.HandleFunc("GET /api/v1/certs/{hostname}", authServer(s.handleGetACMECert))
+	mux.HandleFunc("POST /api/v1/certs/{hostname}/renew", authServer(s.handleRenewACMECert))
 
 	// Spam policy.
-	mux.HandleFunc("GET /api/v1/spam/policy", authAdmin(s.handleGetSpamPolicy))
-	mux.HandleFunc("PUT /api/v1/spam/policy", authAdmin(s.handlePutSpamPolicy))
+	mux.HandleFunc("GET /api/v1/spam/policy", authServer(s.handleGetSpamPolicy))
+	mux.HandleFunc("PUT /api/v1/spam/policy", authServer(s.handlePutSpamPolicy))
 	// Spam status: is filtering on, and if not, why (Wave 4.1, issue #301).
 	mux.HandleFunc("GET /api/v1/spam/status", authAdmin(s.handleGetSpamStatus))
 
@@ -249,39 +253,39 @@ func (s *Server) registerRoutes(mux routeRegistrar) {
 
 	// Registered apps (REQ-APP-10..14, REQ-APP-30..31). Admin scope +
 	// elevation on every route; 503 without the data key.
-	mux.HandleFunc("GET /api/v1/apps", authAdmin(s.handleListApps))
-	mux.HandleFunc("POST /api/v1/apps", authAdmin(s.handleCreateApp))
-	mux.HandleFunc("GET /api/v1/apps/{id}", authAdmin(s.handleGetApp))
-	mux.HandleFunc("PATCH /api/v1/apps/{id}", authAdmin(s.handlePatchApp))
-	mux.HandleFunc("DELETE /api/v1/apps/{id}", authAdmin(s.handleDeleteApp))
-	mux.HandleFunc("POST /api/v1/apps/{id}/approve", authAdmin(s.handleApproveApp))
-	mux.HandleFunc("POST /api/v1/apps/{id}/refresh", authAdmin(s.handleRefreshApp))
-	mux.HandleFunc("POST /api/v1/apps/{id}/rotate-secret", authAdmin(s.handleRotateAppSecret))
-	mux.HandleFunc("POST /api/v1/apps/{id}/disable", authAdmin(s.handleDisableApp))
-	mux.HandleFunc("POST /api/v1/apps/{id}/enable", authAdmin(s.handleEnableApp))
+	mux.HandleFunc("GET /api/v1/apps", authServer(s.handleListApps))
+	mux.HandleFunc("POST /api/v1/apps", authServer(s.handleCreateApp))
+	mux.HandleFunc("GET /api/v1/apps/{id}", authServer(s.handleGetApp))
+	mux.HandleFunc("PATCH /api/v1/apps/{id}", authServer(s.handlePatchApp))
+	mux.HandleFunc("DELETE /api/v1/apps/{id}", authServer(s.handleDeleteApp))
+	mux.HandleFunc("POST /api/v1/apps/{id}/approve", authServer(s.handleApproveApp))
+	mux.HandleFunc("POST /api/v1/apps/{id}/refresh", authServer(s.handleRefreshApp))
+	mux.HandleFunc("POST /api/v1/apps/{id}/rotate-secret", authServer(s.handleRotateAppSecret))
+	mux.HandleFunc("POST /api/v1/apps/{id}/disable", authServer(s.handleDisableApp))
+	mux.HandleFunc("POST /api/v1/apps/{id}/enable", authServer(s.handleEnableApp))
 
 	// OIDC provider extensions (show / update).
 	mux.HandleFunc("GET /api/v1/oidc/providers/{id}", authAdmin(s.handleGetOIDCProvider))
-	mux.HandleFunc("PATCH /api/v1/oidc/providers/{id}", authAdmin(s.handlePatchOIDCProvider))
+	mux.HandleFunc("PATCH /api/v1/oidc/providers/{id}", authServer(s.handlePatchOIDCProvider))
 
 	// OAuth2 native-client registry (issue #199, DB-backed client
 	// registry replacing the compiled-in map): an operator registers a
 	// native client without a herold rebuild.
-	mux.HandleFunc("GET /api/v1/oauth2/clients", authAdmin(s.handleListOAuthClients))
-	mux.HandleFunc("POST /api/v1/oauth2/clients", authAdmin(s.handleCreateOAuthClient))
-	mux.HandleFunc("GET /api/v1/oauth2/clients/{id}", authAdmin(s.handleGetOAuthClient))
-	mux.HandleFunc("PATCH /api/v1/oauth2/clients/{id}", authAdmin(s.handleUpdateOAuthClient))
-	mux.HandleFunc("DELETE /api/v1/oauth2/clients/{id}", authAdmin(s.handleDeleteOAuthClient))
+	mux.HandleFunc("GET /api/v1/oauth2/clients", authServer(s.handleListOAuthClients))
+	mux.HandleFunc("POST /api/v1/oauth2/clients", authServer(s.handleCreateOAuthClient))
+	mux.HandleFunc("GET /api/v1/oauth2/clients/{id}", authServer(s.handleGetOAuthClient))
+	mux.HandleFunc("PATCH /api/v1/oauth2/clients/{id}", authServer(s.handleUpdateOAuthClient))
+	mux.HandleFunc("DELETE /api/v1/oauth2/clients/{id}", authServer(s.handleDeleteOAuthClient))
 
 	// External-IdP claim-to-grant mapping admin surface (epic #188,
 	// REQ-AC-60..70). authz-trusted is additionally superadmin-gated
 	// inside the handler (REQ-AC-66); allowlist and rule CRUD are
 	// admin-gated here and further narrowed to the caller's own
 	// delegable resource authority inside the handler (REQ-AC-64).
-	mux.HandleFunc("PUT /api/v1/oidc/providers/{id}/authz-trusted", authAdmin(s.handleSetOIDCProviderAuthzTrusted))
+	mux.HandleFunc("PUT /api/v1/oidc/providers/{id}/authz-trusted", authServer(s.handleSetOIDCProviderAuthzTrusted))
 	mux.HandleFunc("GET /api/v1/oidc/providers/{id}/claim-allowlist", authAdmin(s.handleListClaimAllowlist))
-	mux.HandleFunc("POST /api/v1/oidc/providers/{id}/claim-allowlist", authAdmin(s.handleAddClaimAllowlistEntry))
-	mux.HandleFunc("DELETE /api/v1/oidc/providers/{id}/claim-allowlist/{claim}", authAdmin(s.handleDeleteClaimAllowlistEntry))
+	mux.HandleFunc("POST /api/v1/oidc/providers/{id}/claim-allowlist", authServer(s.handleAddClaimAllowlistEntry))
+	mux.HandleFunc("DELETE /api/v1/oidc/providers/{id}/claim-allowlist/{claim}", authServer(s.handleDeleteClaimAllowlistEntry))
 	mux.HandleFunc("GET /api/v1/oidc/providers/{id}/claim-mapping-rules", authAdmin(s.handleListClaimMappingRules))
 	mux.HandleFunc("POST /api/v1/oidc/providers/{id}/claim-mapping-rules", authAdmin(s.handleCreateClaimMappingRule))
 	mux.HandleFunc("DELETE /api/v1/oidc/providers/{id}/claim-mapping-rules/{rule_id}", authAdmin(s.handleDeleteClaimMappingRule))
@@ -324,7 +328,7 @@ func (s *Server) registerRoutes(mux routeRegistrar) {
 	// moderator may action held posts but must not mint more moderators.
 	mux.HandleFunc("GET /api/v1/lists/{id}/moderators", authAdmin(s.handleListMailingListModerators))
 	mux.HandleFunc("POST /api/v1/lists/{id}/moderators", authAdmin(s.handleAddMailingListModerator))
-	mux.HandleFunc("DELETE /api/v1/lists/{id}/moderators/{pid}", authAdmin(s.handleRemoveMailingListModerator))
+	mux.HandleFunc("DELETE /api/v1/lists/{id}/moderators/{moderator_id}", authAdmin(s.handleRemoveMailingListModerator))
 
 	// External SMTP submission per-Identity credentials
 	// (REQ-AUTH-EXT-SUBMIT-04). Also registered in RegisterSelfServiceRoutes
@@ -452,10 +456,10 @@ func (s *Server) registerRoutes(mux routeRegistrar) {
 	mux.HandleFunc("OPTIONS /api/v1/clientlog/public", s.handleClientLogPreflight)
 
 	// Client-log admin REST surfaces (REQ-ADM-23, REQ-ADM-230..233).
-	mux.HandleFunc("GET /api/v1/admin/clientlog", authAdmin(s.handleAdminListClientLog))
-	mux.HandleFunc("GET /api/v1/admin/clientlog/timeline", authAdmin(s.handleAdminClientLogTimeline))
-	mux.HandleFunc("POST /api/v1/admin/clientlog/livetail", authAdmin(s.handleAdminClientLogLivetailSet))
-	mux.HandleFunc("DELETE /api/v1/admin/clientlog/livetail/{user_id}", authAdmin(s.handleAdminClientLogLivetailClear))
+	mux.HandleFunc("GET /api/v1/admin/clientlog", authServer(s.handleAdminListClientLog))
+	mux.HandleFunc("GET /api/v1/admin/clientlog/timeline", authServer(s.handleAdminClientLogTimeline))
+	mux.HandleFunc("POST /api/v1/admin/clientlog/livetail", authServer(s.handleAdminClientLogLivetailSet))
+	mux.HandleFunc("DELETE /api/v1/admin/clientlog/livetail/{user_id}", authServer(s.handleAdminClientLogLivetailClear))
 	mux.HandleFunc("GET /api/v1/admin/clientlog/stats", authAdmin(s.handleAdminClientLogStats))
 
 	// Bug reports (issue #416, REQ-ADM-320..324). POST is gated on the

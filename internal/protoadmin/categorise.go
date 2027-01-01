@@ -105,10 +105,11 @@ func (s *Server) handleRecategorisePrincipal(w http.ResponseWriter, r *http.Requ
 	jobID := newJobID()
 	registry := s.catJobs()
 	registry.Put(s.clk.Now(), CategoriseJobStatus{
-		ID:    jobID,
-		State: "running",
-		Done:  0,
-		Total: 0,
+		PrincipalID: pid,
+		ID:          jobID,
+		State:       "running",
+		Done:        0,
+		Total:       0,
 	})
 	// Detach the goroutine from the request lifetime so a client that
 	// closes the connection does not abort the slow path. STANDARDS.md
@@ -121,10 +122,11 @@ func (s *Server) handleRecategorisePrincipal(w http.ResponseWriter, r *http.Requ
 		processed, err := s.opts.Categoriser.RecategoriseRecent(bgCtx, pid, limit,
 			func(done, total int) {
 				registry.Put(s.clk.Now(), CategoriseJobStatus{
-					ID:    jobID,
-					State: "running",
-					Done:  done,
-					Total: total,
+					PrincipalID: pid,
+					ID:          jobID,
+					State:       "running",
+					Done:        done,
+					Total:       total,
 				})
 			})
 		state := "done"
@@ -134,11 +136,12 @@ func (s *Server) handleRecategorisePrincipal(w http.ResponseWriter, r *http.Requ
 			errStr = err.Error()
 		}
 		registry.Put(s.clk.Now(), CategoriseJobStatus{
-			ID:    jobID,
-			State: state,
-			Done:  processed,
-			Total: processed,
-			Err:   errStr,
+			PrincipalID: pid,
+			ID:          jobID,
+			State:       state,
+			Done:        processed,
+			Total:       processed,
+			Err:         errStr,
 		})
 	}()
 	s.appendAudit(r.Context(), "categorisation.recategorise.start",
@@ -153,12 +156,11 @@ func (s *Server) handleRecategorisePrincipal(w http.ResponseWriter, r *http.Requ
 // Categoriser is wired so clients can poll completed jobs after a
 // restart-cycle removed the goroutine but the operator still wants
 // the registry view.
+//
+// A job is visible to the account it works on and to an admin who may
+// administer that account; anyone else gets the answer for an unknown id.
 func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 	caller, _ := principalFrom(r.Context())
-	// Anyone authenticated may poll any job they hold the id for; the
-	// id is opaque enough (16 hex bytes) that brute-forcing is not a
-	// concern in scope. We still require auth so unauthenticated
-	// scrapers don't see status.
 	if caller.ID == 0 {
 		writeProblem(w, r, http.StatusUnauthorized, "unauthorized", "auth required", "")
 		return
@@ -168,8 +170,18 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusBadRequest, "invalid_id", "missing job id", "")
 		return
 	}
-	registry := s.catJobs()
-	status, ok := registry.Get(id)
+	status, ok := s.catJobs().Get(id)
+	if ok && status.PrincipalID != caller.ID {
+		ok = false
+		if s.adminElevated(r, caller) {
+			var err error
+			ok, err = s.reachOf(r.Context(), caller).account(r.Context(), status.PrincipalID)
+			if err != nil {
+				s.writeStoreError(w, r, err)
+				return
+			}
+		}
+	}
 	if !ok {
 		writeProblem(w, r, http.StatusNotFound, "not_found", "no such job", id)
 		return

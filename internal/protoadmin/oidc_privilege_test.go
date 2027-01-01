@@ -95,12 +95,13 @@ func TestOIDCProviders_UnresolvableSecretRefRevealsNothing(t *testing.T) {
 // TestOIDCLink_BeginIsSelfOnly: an admin cannot start a link flow for
 // another principal (they would attach their own provider identity to the
 // victim and then sign in as the victim); an unauthenticated caller gets
-// 401. Unlinking stays open to an admin and is audited.
+// 401. Unlinking stays open to an admin of the account and is audited.
 func TestOIDCLink_BeginIsSelfOnly(t *testing.T) {
 	h := newHarness(t)
 	_, adminKey := h.bootstrap("sa@example.com")
 	promoteSuperAdmin(t, h, "sa@example.com")
-	_, opKey := createDomainOperator(t, h, adminKey, "op@example.com")
+	opID, opKey := createDomainOperator(t, h, adminKey, "op@example.com")
+	grantDomainOwner(t, h, opID, "example.com")
 	victim := h.createPrincipal(adminKey, "victim@example.com")
 	createOIDCProviderForTest(t, h, "idp")
 

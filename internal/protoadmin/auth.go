@@ -654,20 +654,44 @@ func (s *Server) requireElevation(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// gateOtherAccount applies the admin elevation requirement to an admin's
-// request on another account. It runs inside requireAuth, so it covers
-// every route whose path names an account as {pid}, whatever the handler
-// checks itself (REQ-AUTH-74). A caller without the admin flag passes
-// through to the handler, which refuses it.
+// gateOtherAccount applies to an admin's request on another account the
+// elevation requirement (REQ-AUTH-74) and the reach of the admin
+// (REQ-ADM-307). It runs inside requireAuth, so it covers every route
+// whose path names an account as {pid}, whatever the handler checks
+// itself. A caller without the admin flag passes through to the handler,
+// which refuses it.
 func (s *Server) gateOtherAccount(w http.ResponseWriter, r *http.Request, caller store.Principal) bool {
 	raw := r.PathValue("pid")
 	if raw == "" || !caller.Flags.Has(store.PrincipalFlagAdmin) {
 		return true
 	}
-	if pid, err := strconv.ParseUint(raw, 10, 64); err != nil || store.PrincipalID(pid) == caller.ID {
+	pid, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil || store.PrincipalID(pid) == caller.ID {
 		return true
 	}
-	return s.requireAdminElevation(w, r, caller)
+	return s.requireAdminElevation(w, r, caller) &&
+		s.requireAccountReach(w, r, caller, store.PrincipalID(pid))
+}
+
+// adminElevated reports whether requireAdminElevation would admit caller,
+// for a route that answers other callers without naming the requirement.
+func (s *Server) adminElevated(r *http.Request, caller store.Principal) bool {
+	if !caller.Flags.Has(store.PrincipalFlagAdmin) {
+		return false
+	}
+	if r.Header.Get("Authorization") != "" {
+		ac := auth.FromContext(r.Context())
+		return ac != nil && ac.Scopes.Has(auth.ScopeAdmin)
+	}
+	sessID := s.sessionIDFromRequest(r)
+	if sessID == "" {
+		return false
+	}
+	if _, err := s.store.Meta().GetActiveElevation(r.Context(), sessID, s.clk.Now().UnixMicro()); err != nil {
+		return false
+	}
+	s.extendElevation(r.Context(), sessID)
+	return true
 }
 
 // requireAdminElevation admits an admin operation of caller, an admin: a

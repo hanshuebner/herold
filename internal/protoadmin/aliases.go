@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/mail"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -38,6 +39,8 @@ func (s *Server) handleListAliases(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreError(w, r, err)
 		return
 	}
+	reach := s.reachOf(r.Context(), caller)
+	rows = slices.DeleteFunc(rows, func(a store.Alias) bool { return !reach.domain(a.Domain) })
 	items, err := s.aliasDTOs(r.Context(), rows...)
 	if err != nil {
 		s.writeStoreError(w, r, err)
@@ -129,6 +132,10 @@ func (s *Server) handleCreateAlias(w http.ResponseWriter, r *http.Request) {
 			"local and domain are required, and exactly one of target_principal_id / target_address must be set", "")
 		return
 	}
+	// The alias is an object of its domain; its target may be anywhere.
+	if !s.requireDomainReach(w, r, caller, req.Domain) {
+		return
+	}
 	targetAddress, ok := s.checkAliasTarget(w, r, store.PrincipalID(req.TargetPrincipalID), targetAddress)
 	if !ok {
 		return
@@ -178,6 +185,10 @@ func (s *Server) handleUpdateAlias(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	before, ok := s.aliasInReach(w, r, caller, id)
+	if !ok {
+		return
+	}
 	refuse := func(title string) {
 		writeProblem(w, r, http.StatusBadRequest, "validation_failed", title, "")
 	}
@@ -209,15 +220,6 @@ func (s *Server) handleUpdateAlias(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	before, found, err := s.aliasByID(r.Context(), id)
-	if err != nil {
-		s.writeStoreError(w, r, err)
-		return
-	}
-	if !found {
-		writeProblem(w, r, http.StatusNotFound, "not_found", "alias not found", "")
-		return
-	}
 	next := before
 
 	switch {
@@ -301,17 +303,17 @@ func (s *Server) handleDeleteAlias(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Resolve the alias's domain before deleting so the audit entry can be
-	// domain-tagged (REQ-ADM-307); best-effort -- an unresolved domain
-	// still lets the delete proceed, it just audits with domain="".
-	domain := s.aliasDomainByID(r.Context(), id)
+	alias, ok := s.aliasInReach(w, r, caller, id)
+	if !ok {
+		return
+	}
 	if err := s.store.Meta().DeleteAlias(r.Context(), id); err != nil {
 		s.writeStoreError(w, r, err)
 		return
 	}
 	s.appendAuditDomain(r.Context(), "alias.delete",
 		fmt.Sprintf("alias:%d", id),
-		store.OutcomeSuccess, "", nil, domain)
+		store.OutcomeSuccess, "", nil, alias.Domain)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -330,10 +332,22 @@ func (s *Server) aliasByID(ctx context.Context, id store.AliasID) (store.Alias, 
 	return store.Alias{}, false, nil
 }
 
-// aliasDomainByID best-effort resolves the domain of an existing alias for
-// audit-log domain tagging (REQ-ADM-307). Returns "" if the alias cannot be
-// found.
-func (s *Server) aliasDomainByID(ctx context.Context, id store.AliasID) string {
-	a, _, _ := s.aliasByID(ctx, id)
-	return a.Domain
+// aliasInReach loads an alias the caller may administer. It writes the
+// response and returns false otherwise.
+func (s *Server) aliasInReach(w http.ResponseWriter, r *http.Request, caller store.Principal, id store.AliasID) (store.Alias, bool) {
+	a, found, err := s.aliasByID(r.Context(), id)
+	if err != nil {
+		s.writeStoreError(w, r, err)
+		return a, false
+	}
+	reach := s.reachOf(r.Context(), caller)
+	switch {
+	case found && reach.domain(a.Domain):
+		return a, true
+	case reach.all():
+		writeProblem(w, r, http.StatusNotFound, "not_found", "alias not found", "")
+	default:
+		s.refuseOutOfReach(w, r, caller)
+	}
+	return a, false
 }

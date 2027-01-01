@@ -176,7 +176,8 @@ func newBugReportID(now time.Time) string {
 }
 
 // requireBugReportsScope returns true when the caller's credential
-// carries ScopeBugReports or ScopeAdmin (REQ-ADM-322, REQ-AUTH-SCOPE-02).
+// carries ScopeBugReports, or ScopeAdmin of a super-admin: the reports
+// come from every account (REQ-ADM-322, REQ-AUTH-SCOPE-02).
 // It writes the RFC 7807 403 response and returns false otherwise. Must
 // be called behind requireAuth so an auth.AuthContext is attached.
 func requireBugReportsScope(w http.ResponseWriter, r *http.Request) bool {
@@ -185,7 +186,8 @@ func requireBugReportsScope(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	if auth.RequireScope(ctx, auth.ScopeAdmin) == nil {
-		return true
+		caller, _ := principalFrom(ctx)
+		return requireSuperAdmin(w, r, caller)
 	}
 	writeProblem(w, r, http.StatusForbidden, "insufficient_scope",
 		"insufficient scope for this resource",

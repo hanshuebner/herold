@@ -192,11 +192,13 @@ type CategoriseJobRegistry interface {
 // job. Mirrors categorise.JobStatus to keep the admin response stable
 // even if the source struct grows fields.
 type CategoriseJobStatus struct {
-	ID    string `json:"id"`
-	State string `json:"state"`
-	Done  int    `json:"done"`
-	Total int    `json:"total"`
-	Err   string `json:"err,omitempty"`
+	// PrincipalID is the account the job works on.
+	PrincipalID store.PrincipalID `json:"-"`
+	ID          string            `json:"id"`
+	State       string            `json:"state"`
+	Done        int               `json:"done"`
+	Total       int               `json:"total"`
+	Err         string            `json:"err,omitempty"`
 }
 
 // Options configures a Server.

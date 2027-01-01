@@ -174,6 +174,9 @@ func (s *Server) handleGetQueueItem(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.requireQueueItemReach(w, r, caller, id) {
+		return
+	}
 	q, err := s.store.Meta().GetQueueItem(r.Context(), id)
 	if err != nil {
 		s.writeQueueError(w, r, err)
@@ -206,6 +209,9 @@ func (s *Server) handleRetryQueueItem(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.requireQueueItemReach(w, r, caller, id) {
+		return
+	}
 	domain := s.queueItemDomain(r.Context(), id)
 	if err := s.store.Meta().RescheduleQueueItem(r.Context(), id, s.clk.Now(), ""); err != nil {
 		s.writeQueueError(w, r, err)
@@ -223,6 +229,9 @@ func (s *Server) handleHoldQueueItem(w http.ResponseWriter, r *http.Request) {
 	}
 	id, ok := parseQueueItemID(w, r)
 	if !ok {
+		return
+	}
+	if !s.requireQueueItemReach(w, r, caller, id) {
 		return
 	}
 	domain := s.queueItemDomain(r.Context(), id)
@@ -244,6 +253,9 @@ func (s *Server) handleReleaseQueueItem(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	if !s.requireQueueItemReach(w, r, caller, id) {
+		return
+	}
 	domain := s.queueItemDomain(r.Context(), id)
 	if err := s.store.Meta().ReleaseQueueItem(r.Context(), id); err != nil {
 		s.writeQueueError(w, r, err)
@@ -263,6 +275,9 @@ func (s *Server) handleDeleteQueueItem(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.requireQueueItemReach(w, r, caller, id) {
+		return
+	}
 	domain := s.queueItemDomain(r.Context(), id)
 	if err := s.store.Meta().DeleteQueueItem(r.Context(), id); err != nil {
 		s.writeQueueError(w, r, err)
@@ -278,7 +293,7 @@ func (s *Server) handleQueueStats(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r, caller) {
 		return
 	}
-	counts, err := s.store.Meta().CountQueueByState(r.Context())
+	counts, err := s.countQueue(r.Context(), s.reachOf(r.Context(), caller))
 	if err != nil {
 		s.writeStoreError(w, r, err)
 		return
@@ -315,15 +330,18 @@ func (s *Server) handleQueueFlush(w http.ResponseWriter, r *http.Request) {
 			"flush only supports state=deferred", stateRaw)
 		return
 	}
+	// An operator flushes the items sent from its domains.
+	senderDomains := ResolveOperatorScope(r.Context(), s.store.Meta(), caller).Domains
 	now := s.clk.Now()
 	count := 0
 	cursor := store.QueueItemID(0)
 	const pageSize = 1000
 	for {
 		rows, err := s.store.Meta().ListQueueItems(r.Context(), store.QueueFilter{
-			State:   store.QueueStateDeferred,
-			Limit:   pageSize,
-			AfterID: cursor,
+			State:         store.QueueStateDeferred,
+			SenderDomains: senderDomains,
+			Limit:         pageSize,
+			AfterID:       cursor,
 		})
 		if err != nil {
 			s.writeStoreError(w, r, err)
@@ -351,6 +369,40 @@ func (s *Server) handleQueueFlush(w http.ResponseWriter, r *http.Request) {
 		"queue:state=deferred", store.OutcomeSuccess, "",
 		map[string]string{"count": strconv.Itoa(count)})
 	writeJSON(w, http.StatusOK, map[string]any{"flushed": count})
+}
+
+// requireQueueItemReach admits an operator to the items sent from its
+// domains.
+func (s *Server) requireQueueItemReach(w http.ResponseWriter, r *http.Request, caller store.Principal, id store.QueueItemID) bool {
+	reach := s.reachOf(r.Context(), caller)
+	if reach.all() {
+		return true
+	}
+	domain := s.queueItemDomain(r.Context(), id)
+	return s.admit(w, r, caller, domain != "" && reach.domain(domain), nil)
+}
+
+// countQueue counts the queue items of the caller's reach by state.
+func (s *Server) countQueue(ctx context.Context, reach *adminReach) (map[store.QueueState]int, error) {
+	if reach.all() {
+		return s.store.Meta().CountQueueByState(ctx)
+	}
+	const page = 1000
+	counts := map[store.QueueState]int{}
+	filter := store.QueueFilter{SenderDomains: reach.scope.Domains, Limit: page}
+	for {
+		rows, err := s.store.Meta().ListQueueItems(ctx, filter)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			counts[row.State]++
+		}
+		if len(rows) < page {
+			return counts, nil
+		}
+		filter.AfterID = rows[len(rows)-1].ID
+	}
 }
 
 // writeQueueError maps queue-store errors to RFC 7807 problems.

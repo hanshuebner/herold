@@ -219,7 +219,7 @@ var routeDecisions = map[string]routeDecision{
 	"POST /api/v1/lists/{id}/held/{hid}/discard":                        adminRoute,
 	"GET /api/v1/lists/{id}/moderators":                                 adminRoute,
 	"POST /api/v1/lists/{id}/moderators":                                adminRoute,
-	"DELETE /api/v1/lists/{id}/moderators/{pid}":                        adminRoute,
+	"DELETE /api/v1/lists/{id}/moderators/{moderator_id}":               adminRoute,
 	"GET /api/v1/principals/{pid}/imap-imports":                         adminRoute,
 	"POST /api/v1/principals/{pid}/imap-imports":                        adminRoute,
 	"PATCH /api/v1/principals/{pid}/imap-imports/{aid}":                 adminRoute,

@@ -127,15 +127,18 @@ func (s *Server) handleListDKIMKeys(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(w, r, caller) {
 		return
 	}
-	if s.opts.DKIMKeyManager == nil {
-		writeProblem(w, r, http.StatusNotImplemented, "not_implemented",
-			"DKIM key management is not configured on this server", "")
-		return
-	}
 	name := strings.ToLower(strings.TrimSpace(r.PathValue("name")))
 	if name == "" {
 		writeProblem(w, r, http.StatusBadRequest, "invalid_id",
 			"domain name is required", "")
+		return
+	}
+	if !s.requireDomainReach(w, r, caller, name) {
+		return
+	}
+	if s.opts.DKIMKeyManager == nil {
+		writeProblem(w, r, http.StatusNotImplemented, "not_implemented",
+			"DKIM key management is not configured on this server", "")
 		return
 	}
 	if _, err := s.store.Meta().GetDomain(r.Context(), name); err != nil {

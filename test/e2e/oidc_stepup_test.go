@@ -59,14 +59,14 @@ type stepUpEnv struct {
 // newStepUpEnv serves the admin API over st with an admin account that has
 // a password, no TOTP, and a link to a provider that counts as a second
 // factor.
-func newStepUpEnv(t *testing.T, st store.Store) *stepUpEnv {
+func newStepUpEnv(t *testing.T, st store.Store, mutate ...func(*protoadmin.Options)) *stepUpEnv {
 	t.Helper()
 	ctx := context.Background()
 	clk := fixtures.NewFakeClock()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	dir := directory.New(st.Meta(), quiet, clk, nil)
 	rp := directoryoidc.New(st.Meta(), quiet, &http.Client{Timeout: 5 * time.Second}, clk)
-	srv := protoadmin.NewServer(st, dir, rp, quiet, clk, protoadmin.Options{
+	opts := protoadmin.Options{
 		RequestsPerMinutePerKey: 10000,
 		Session: authsession.SessionConfig{
 			SigningKey:     []byte("oidc-step-up-test-key-32-bytes!!"),
@@ -75,7 +75,11 @@ func newStepUpEnv(t *testing.T, st store.Store) *stepUpEnv {
 			TTL:            24 * time.Hour,
 			IdleTTL:        time.Hour,
 		},
-	})
+	}
+	for _, m := range mutate {
+		m(&opts)
+	}
+	srv := protoadmin.NewServer(st, dir, rp, quiet, clk, opts)
 	th, _ := testharness.Start(t, testharness.Options{
 		Store:     st,
 		Clock:     clk,

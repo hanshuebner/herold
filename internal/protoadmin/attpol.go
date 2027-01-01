@@ -44,6 +44,9 @@ func (s *Server) handleGetMailboxAttPol(w http.ResponseWriter, r *http.Request) 
 			"address must be lowercased local@domain", addr)
 		return
 	}
+	if !s.requireAddressReach(w, r, caller, addr) {
+		return
+	}
 	row, err := s.store.Meta().GetInboundAttachmentPolicy(r.Context(), addr)
 	if err != nil {
 		s.writeStoreError(w, r, err)
@@ -68,6 +71,9 @@ func (s *Server) handlePutMailboxAttPol(w http.ResponseWriter, r *http.Request) 
 	if addr == "" || !strings.Contains(addr, "@") {
 		writeProblem(w, r, http.StatusBadRequest, "invalid_address",
 			"address must be lowercased local@domain", addr)
+		return
+	}
+	if !s.requireAddressReach(w, r, caller, addr) {
 		return
 	}
 	var req attpolRequest
@@ -113,6 +119,9 @@ func (s *Server) handleGetDomainAttPol(w http.ResponseWriter, r *http.Request) {
 			"domain must be a lowercase ASCII name", domain)
 		return
 	}
+	if !s.requireDomainReach(w, r, caller, domain) {
+		return
+	}
 	// Resolve via a synthetic "@<domain>" lookup so the same code path
 	// is exercised. The store's GetInboundAttachmentPolicy walks
 	// per-recipient first then per-domain; passing a placeholder local
@@ -140,6 +149,9 @@ func (s *Server) handlePutDomainAttPol(w http.ResponseWriter, r *http.Request) {
 	if domain == "" {
 		writeProblem(w, r, http.StatusBadRequest, "invalid_domain",
 			"domain must be a lowercase ASCII name", domain)
+		return
+	}
+	if !s.requireDomainReach(w, r, caller, domain) {
 		return
 	}
 	var req attpolRequest

@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -749,9 +750,24 @@ func (s *Server) handleIMAPImportStatus(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	snap := provider.Snapshot()
-	if snap == nil {
-		snap = []IMAPImportWorkerStatus{}
+	reach := s.reachOf(r.Context(), caller)
+	snap := []IMAPImportWorkerStatus{}
+	for _, st := range provider.Snapshot() {
+		if !reach.all() {
+			pid, err := strconv.ParseUint(st.PrincipalID, 10, 64)
+			if err != nil {
+				continue
+			}
+			ok, err := reach.account(r.Context(), store.PrincipalID(pid))
+			if err != nil {
+				s.writeStoreError(w, r, err)
+				return
+			}
+			if !ok {
+				continue
+			}
+		}
+		snap = append(snap, st)
 	}
 	writeJSON(w, http.StatusOK, pageDTO[IMAPImportWorkerStatus]{Items: snap})
 }

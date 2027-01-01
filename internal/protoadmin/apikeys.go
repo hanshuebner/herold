@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/hanshuebner/herold/internal/auth"
@@ -120,6 +121,15 @@ func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusBadRequest, "validation_failed", err.Error(), "")
 		return
 	}
+	// A key carries no right its creator lacks: admin scope is an
+	// admin's to hand out, and a bug-reports key reads the reports of
+	// every account (REQ-ADM-324).
+	if slices.Contains(scopes, auth.ScopeAdmin) && !requireAdmin(w, r, caller) {
+		return
+	}
+	if slices.Contains(scopes, auth.ScopeBugReports) && !requireSuperAdmin(w, r, caller) {
+		return
+	}
 	// Invariant: resolveAPIKeyScope never returns an empty set (it defaults
 	// to [mail.send] for an empty input), but guard here so a refactor
 	// cannot accidentally store "[]" in scope_json, which parseAPIKeyScope
@@ -221,29 +231,27 @@ func (s *Server) handleDeleteAPIKey(w http.ResponseWriter, r *http.Request) {
 			"api key id must be a positive integer", raw)
 		return
 	}
-	// Load the key to resolve its owner so we can apply self-or-admin.
-	keys, err := s.store.Meta().ListAPIKeysByPrincipal(r.Context(), caller.ID)
-	if err != nil {
+	// Load the key to resolve its owner.
+	key, err := s.store.Meta().GetAPIKeyByID(r.Context(), store.APIKeyID(n))
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.writeStoreError(w, r, err)
 		return
 	}
-	owned := false
-	for _, k := range keys {
-		if uint64(k.ID) == n {
-			owned = true
-			break
+	found := err == nil
+	if !found || key.PrincipalID != caller.ID {
+		if !caller.Flags.Has(store.PrincipalFlagAdmin) {
+			// 404 rather than 403 so non-admins cannot enumerate key ids
+			// by probing for 403s.
+			writeProblem(w, r, http.StatusNotFound, "not_found",
+				"api key not found", "")
+			return
 		}
-	}
-	if !owned && !caller.Flags.Has(store.PrincipalFlagAdmin) {
-		// 404 rather than 403 so non-admins cannot enumerate key ids
-		// by probing for 403s.
-		writeProblem(w, r, http.StatusNotFound, "not_found",
-			"api key not found", "")
-		return
-	}
-	// Another account's key is an admin operation (REQ-AUTH-74).
-	if !owned && !s.requireAdminElevation(w, r, caller) {
-		return
+		// Another account's key is an admin operation (REQ-AUTH-74),
+		// within the admin's reach (REQ-ADM-307). key is zero when there
+		// is no such key, which is in a super-admin's reach alone.
+		if !s.requireAdminElevation(w, r, caller) || !s.requireAccountReach(w, r, caller, key.PrincipalID) {
+			return
+		}
 	}
 	if err := s.store.Meta().DeleteAPIKey(r.Context(), store.APIKeyID(n)); err != nil {
 		s.writeStoreError(w, r, err)

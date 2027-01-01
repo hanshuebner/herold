@@ -1,6 +1,7 @@
 package protoadmin
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
@@ -151,9 +152,17 @@ func (s *Server) handleListWebhooks(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreError(w, r, err)
 		return
 	}
+	reach := s.reachOf(r.Context(), caller)
 	items := make([]webhookDTO, 0, len(rows))
 	for _, h := range rows {
-		items = append(items, toWebhookDTO(h, false))
+		ok, err := reach.webhook(r.Context(), h)
+		if err != nil {
+			s.writeStoreError(w, r, err)
+			return
+		}
+		if ok {
+			items = append(items, toWebhookDTO(h, false))
+		}
 	}
 	writeJSON(w, http.StatusOK, pageDTO[webhookDTO]{Items: items, Next: nil})
 }
@@ -167,9 +176,8 @@ func (s *Server) handleGetWebhook(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	hook, err := s.store.Meta().GetWebhook(r.Context(), id)
-	if err != nil {
-		s.writeHookError(w, r, err)
+	hook, ok := s.webhookInReach(w, r, caller, id)
+	if !ok {
 		return
 	}
 	writeJSON(w, http.StatusOK, toWebhookDTO(hook, false))
@@ -321,6 +329,9 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 	if req.RetryPolicy != nil {
 		hook.RetryPolicy = *req.RetryPolicy
 	}
+	if ok, err := s.reachOf(r.Context(), caller).webhook(r.Context(), hook); !s.admit(w, r, caller, ok, err) {
+		return
+	}
 	inserted, err := s.store.Meta().InsertWebhook(r.Context(), hook)
 	if err != nil {
 		s.writeHookError(w, r, err)
@@ -358,9 +369,8 @@ func (s *Server) handlePatchWebhook(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	hook, err := s.store.Meta().GetWebhook(r.Context(), id)
-	if err != nil {
-		s.writeHookError(w, r, err)
+	hook, ok := s.webhookInReach(w, r, caller, id)
+	if !ok {
 		return
 	}
 	var req patchWebhookRequest
@@ -459,6 +469,9 @@ func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if _, ok := s.webhookInReach(w, r, caller, id); !ok {
+		return
+	}
 	// Resolve the owning domain before deleting so the audit entry can be
 	// domain-tagged (REQ-ADM-307); best-effort -- an unresolved owner
 	// still lets the delete proceed, it just audits with domain="".
@@ -483,6 +496,42 @@ func webhookDomain(h store.Webhook) string {
 		return h.OwnerID
 	}
 	return ""
+}
+
+// webhook reports whether the caller may administer h: a subscription of
+// an account, of an address or of a domain.
+func (a *adminReach) webhook(ctx context.Context, h store.Webhook) (bool, error) {
+	if a.all() {
+		return true, nil
+	}
+	if h.OwnerKind == store.WebhookOwnerPrincipal {
+		pid, err := strconv.ParseUint(h.OwnerID, 10, 64)
+		if err != nil {
+			return a.address(ctx, h.OwnerID)
+		}
+		return a.account(ctx, store.PrincipalID(pid))
+	}
+	if strings.Contains(h.OwnerID, "@") {
+		return a.address(ctx, h.OwnerID)
+	}
+	return a.domain(h.OwnerID), nil
+}
+
+// webhookInReach loads a webhook the caller may administer. It writes the
+// response and returns false otherwise.
+func (s *Server) webhookInReach(w http.ResponseWriter, r *http.Request, caller store.Principal, id store.WebhookID) (store.Webhook, bool) {
+	reach := s.reachOf(r.Context(), caller)
+	hook, err := s.store.Meta().GetWebhook(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) && !reach.all() {
+		s.refuseOutOfReach(w, r, caller)
+		return hook, false
+	}
+	if err != nil {
+		s.writeHookError(w, r, err)
+		return hook, false
+	}
+	ok, err := reach.webhook(r.Context(), hook)
+	return hook, s.admit(w, r, caller, ok, err)
 }
 
 func (s *Server) writeHookError(w http.ResponseWriter, r *http.Request, err error) {

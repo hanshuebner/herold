@@ -115,7 +115,7 @@ func (s *Server) handleRemoveMailingListModerator(w http.ResponseWriter, r *http
 	if !ok {
 		return
 	}
-	raw := r.PathValue("pid")
+	raw := r.PathValue("moderator_id")
 	n, err := strconv.ParseUint(raw, 10, 64)
 	if err != nil || n == 0 {
 		writeProblem(w, r, http.StatusBadRequest, "invalid_id", "account id must be a positive integer", raw)
