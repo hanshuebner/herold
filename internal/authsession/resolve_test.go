@@ -241,3 +241,41 @@ func TestResolveSession_DisabledPrincipal(t *testing.T) {
 		t.Errorf("ResolveSession with disabled principal: got pid=%d, want 0", gotPID)
 	}
 }
+
+// TestResolveSession_RevokedSessionRefused: a session revoked from
+// another device keeps its row for a short tombstone period; the cookie
+// is refused from the moment of revocation (REQ-AUTH-77).
+func TestResolveSession_RevokedSessionRefused(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	clk := clock.NewFake(now)
+	st := newTestStore(t, clk)
+	cfg := resolveTestConfig()
+	cfg.IdleTTL = time.Hour
+	pid := insertTestPrincipal(t, st, "revoked@example.test", false)
+	const sessionID = "revoked-session-csrf-token"
+	if err := st.Meta().UpsertSession(context.Background(), store.SessionRow{
+		SessionID:   sessionID,
+		PrincipalID: pid,
+		CreatedAt:   now,
+		LastSeenAt:  now,
+		ExpiresAt:   now.Add(24 * time.Hour),
+	}); err != nil {
+		t.Fatalf("UpsertSession: %v", err)
+	}
+	req := requestWithSessionCookie(t, cfg, authsession.Session{
+		PrincipalID: pid,
+		ExpiresAt:   now.Add(24 * time.Hour),
+		CSRFToken:   sessionID,
+		Scopes:      auth.NewScopeSet(auth.ScopeEndUser),
+	})
+	if _, _, ok := authsession.ResolveSessionWithScope(req, cfg, st, clk); !ok {
+		t.Fatal("live session refused")
+	}
+	if err := st.Meta().TombstoneSession(context.Background(), sessionID, pid, now.UnixMicro(), int64(10*time.Minute/time.Microsecond)); err != nil {
+		t.Fatalf("TombstoneSession: %v", err)
+	}
+	if _, _, ok := authsession.ResolveSessionWithScope(req, cfg, st, clk); ok {
+		t.Fatal("revoked session accepted")
+	}
+}

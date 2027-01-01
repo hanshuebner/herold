@@ -90,6 +90,11 @@ func ResolveSessionWithScope(r *http.Request, cfg SessionConfig, st store.Store,
 			// expired+evicted. Either way the cookie is no longer valid.
 			return 0, nil, false
 		}
+		// A revoked session keeps its row for a short tombstone period;
+		// the cookie is refused for all of it (REQ-AUTH-77).
+		if row.Tombstoned {
+			return 0, nil, false
+		}
 		now := clk.Now()
 		if !row.LastSeenAt.IsZero() && now.Sub(row.LastSeenAt) > cfg.IdleTTL {
 			// Idle gate trips: remove the row so a future request with
