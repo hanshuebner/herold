@@ -806,12 +806,31 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 	// emission loop, long after the queue is running. We construct a
 	// second reporter below with the real queue once it exists.
 
+	// VERP bounce tokens (Stage 2, REQ-MLIST-50/51/52, issue #184).
+	// Loaded independently of the external-submission/IMAP-import data-
+	// key loads below (each guards its own feature's boot-time
+	// availability): a missing/unresolvable data_key_ref degrades to
+	// the S1 list-wide bounce address (logged loudly by Expander) rather
+	// than failing boot, since a dev/test instance may not have
+	// configured secrets yet.
+	var mlistTokenSigner *maillist.TokenSigner
+	if dk, dkErr := secrets.LoadDataKey(cfg.Server.Secrets); dkErr != nil {
+		logger.Warn("maillist: data key not available; VERP bounce tokens disabled (falling back to the S1 list-wide bounce address)",
+			slog.String("subsystem", "maillist"),
+			slog.String("err", dkErr.Error()))
+	} else {
+		mlistTokenSigner = maillist.NewTokenSigner(dk)
+	}
+	// One bounce processor serves inbound SMTP and the queue's loopback
+	// delivery.
+	mlistBounceProcessor := maillist.NewBounceProcessor(st.Meta(), st.Blobs(), mlistTokenSigner, clk, logger.With("subsystem", "maillist-bounce"))
+
 	// Outbound queue construction (Phase 3 Wave 3.1.5). The queue
 	// owns its scheduler / worker pool and is registered against the
 	// lifecycle errgroup below so SIGTERM drains in-flight deliveries.
 	// composeAdminAndUI receives the handle so JMAP EmailSubmission/set
 	// and the HTTP send API enqueue through the same instance.
-	outboundQ, err := buildOutboundQueue(cfg, st, dir, smtpServer, resolver, tlsRPTReporter, logger, clk)
+	outboundQ, err := buildOutboundQueue(cfg, st, dir, smtpServer, resolver, tlsRPTReporter, mlistBounceProcessor, logger, clk)
 	if err != nil {
 		return fmt.Errorf("admin: outbound queue: %w", err)
 	}
@@ -860,25 +879,9 @@ func StartServer(ctx context.Context, cfg *sysconfig.Config, opts StartOpts) err
 	// outbound queue -- there is no "recipient" for an archive copy).
 	mlistExpander.Blobs = st.Blobs()
 
-	// VERP bounce tokens (Stage 2, REQ-MLIST-50/51/52, issue #184).
-	// Loaded independently of the external-submission/IMAP-import data-
-	// key loads below (each guards its own feature's boot-time
-	// availability): a missing/unresolvable data_key_ref degrades to
-	// the S1 list-wide bounce address (logged loudly by Expander) rather
-	// than failing boot, since a dev/test instance may not have
-	// configured secrets yet.
-	var mlistTokenSigner *maillist.TokenSigner
-	if dk, dkErr := secrets.LoadDataKey(cfg.Server.Secrets); dkErr != nil {
-		logger.Warn("maillist: data key not available; VERP bounce tokens disabled (falling back to the S1 list-wide bounce address)",
-			slog.String("subsystem", "maillist"),
-			slog.String("err", dkErr.Error()))
-	} else {
-		mlistTokenSigner = maillist.NewTokenSigner(dk)
-	}
 	mlistExpander.TokenSigner = mlistTokenSigner
 	smtpServer.SetMailingListExpander(mlistExpander)
 
-	mlistBounceProcessor := maillist.NewBounceProcessor(st.Meta(), st.Blobs(), mlistTokenSigner, clk, logger.With("subsystem", "maillist-bounce"))
 	smtpServer.SetMailingListBounceProcessor(mlistBounceProcessor)
 
 	// Webhook dispatcher (Phase 3 Wave 3.5c-Z + Track A/C). Constructs

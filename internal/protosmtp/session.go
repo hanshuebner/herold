@@ -799,17 +799,15 @@ func (sess *session) cmdRCPT(rest string) bool {
 	// fail-closed contract covers a forged/expired token there, not
 	// here, matching how a DSN is always accepted and only classified
 	// once it is fully received).
-	if base, token, shaped := maillist.ParseVERPBounceLocalPart(local); shaped {
-		if ml, mlErr := sess.srv.store.Meta().GetMailingListByPostingAddress(sess.ctx, base+"@"+domain); mlErr == nil {
-			entry.mailingListBounce = &mailingListBounceTarget{List: ml, Token: token}
-			sess.envelope.rcpts = append(sess.envelope.rcpts, entry)
-			sess.st = stateRecipients
-			sess.writeReply("250 2.1.5 recipient ok")
-			return false
-		} else if !errors.Is(mlErr, store.ErrNotFound) {
-			sess.writeReply("451 4.3.0 directory lookup failed")
-			return false
-		}
+	if ml, token, mlErr := maillist.LookupBounceAddress(sess.ctx, sess.srv.store.Meta(), local, domain); mlErr == nil {
+		entry.mailingListBounce = &mailingListBounceTarget{List: ml, Token: token}
+		sess.envelope.rcpts = append(sess.envelope.rcpts, entry)
+		sess.st = stateRecipients
+		sess.writeReply("250 2.1.5 recipient ok")
+		return false
+	} else if !errors.Is(mlErr, store.ErrNotFound) {
+		sess.writeReply("451 4.3.0 directory lookup failed")
+		return false
 	}
 
 	// REQ-DIR-RCPT-12: the resolve_rcpt hook is inbound-only. Submission

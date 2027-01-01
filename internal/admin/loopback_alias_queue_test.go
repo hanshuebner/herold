@@ -16,6 +16,7 @@ import (
 
 	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/directory"
+	"github.com/hanshuebner/herold/internal/maillist"
 	"github.com/hanshuebner/herold/internal/protosmtp"
 	"github.com/hanshuebner/herold/internal/queue"
 	"github.com/hanshuebner/herold/internal/srs"
@@ -84,6 +85,9 @@ type aliasFixture struct {
 	ctx  context.Context
 	t    *testing.T
 	apid directory.PrincipalID
+
+	bounces *switchBounces
+	signer  *maillist.TokenSigner
 }
 
 // newAliasFixture seeds the hosted domain example.local with the principal
@@ -113,10 +117,13 @@ func newAliasFixtureMeta(t *testing.T, st store.Store, meta store.Metadata, wrap
 		res = wrap(dir)
 	}
 	f := &aliasFixture{st: st, out: &aliasOutbound{}, ing: &aliasIngester{}, dir: dir, clk: clk, ctx: ctx, t: t, apid: pid}
+	f.signer = maillist.NewTokenSigner([]byte(strings.Repeat("k", 32)))
+	f.bounces = &switchBounces{next: maillist.NewBounceProcessor(st.Meta(), st.Blobs(), f.signer, clk, discardLog())}
 	f.q = queue.New(queue.Options{
 		Store: st,
 		Deliverer: loopbackDeliverer{
 			inner: f.out, smtp: f.ing, meta: meta, dir: res, clk: clk, log: discardLog(),
+			bounces: f.bounces,
 		},
 		Signer:                prefixSigner{},
 		LocalRecipientChecker: localityChecker{meta: meta, dir: res, clk: clk},

@@ -12,6 +12,7 @@ import (
 	"github.com/hanshuebner/herold/internal/mailauth"
 	"github.com/hanshuebner/herold/internal/mailauth/keymgmt"
 	"github.com/hanshuebner/herold/internal/maildkim"
+	"github.com/hanshuebner/herold/internal/maillist"
 	"github.com/hanshuebner/herold/internal/observe"
 	"github.com/hanshuebner/herold/internal/protosmtp"
 	"github.com/hanshuebner/herold/internal/queue"
@@ -106,7 +107,8 @@ type localIngester interface {
 // the body through the public internet.
 //
 // Non-local domains fall through to the wrapped outbound deliverer. A
-// hosted address that is an external-target alias goes to the outbound
+// list bounce address goes to the list's bounce processor. A hosted
+// address that is an external-target alias goes to the outbound
 // deliverer with the alias target as recipient; any other unknown hosted
 // address fails permanently.
 type loopbackDeliverer struct {
@@ -116,6 +118,8 @@ type loopbackDeliverer struct {
 	dir   addressResolver
 	clk   clock.Clock
 	log   *slog.Logger
+	// bounces is the processor inbound SMTP hands list bounces to.
+	bounces protosmtp.MailingListBounceProcessor
 }
 
 // addressResolver is the slice of *directory.Directory loopbackDeliverer
@@ -154,6 +158,8 @@ func (d loopbackDeliverer) Deliver(ctx context.Context, req queue.DeliveryReques
 			Status: queue.DeliveryStatusPermanent,
 			Detail: res.detail,
 		}, nil
+	case recipientListBounce:
+		return d.processListBounce(ctx, req, res)
 	}
 	pid := res.pid
 	if d.log != nil {
@@ -200,6 +206,43 @@ func (d loopbackDeliverer) Deliver(ctx context.Context, req queue.DeliveryReques
 	return queue.DeliveryOutcome{Status: queue.DeliveryStatusSuccess}, nil
 }
 
+// processListBounce hands a message for a list bounce address to the
+// list's bounce processor, which verifies the token and scores the member
+// (REQ-MLIST-50..53). A token it cannot attribute fails permanently.
+func (d loopbackDeliverer) processListBounce(ctx context.Context, req queue.DeliveryRequest, res queuedRecipient) (queue.DeliveryOutcome, error) {
+	if d.bounces == nil {
+		return queue.DeliveryOutcome{
+			Status: queue.DeliveryStatusPermanent,
+			Detail: "no mailing-list bounce processor",
+		}, nil
+	}
+	raw, err := io.ReadAll(req.Message)
+	if err != nil {
+		return queue.DeliveryOutcome{
+			Status: queue.DeliveryStatusTransient,
+			Detail: "list bounce: read message: " + err.Error(),
+		}, err
+	}
+	result, err := d.bounces.ProcessBounce(ctx, maillist.BounceInput{
+		List:  res.list,
+		Token: res.token,
+		Raw:   raw,
+	})
+	if err != nil {
+		return queue.DeliveryOutcome{
+			Status: queue.DeliveryStatusTransient,
+			Detail: "list bounce: " + err.Error(),
+		}, nil
+	}
+	if !result.Attributed {
+		return queue.DeliveryOutcome{
+			Status: queue.DeliveryStatusPermanent,
+			Detail: "no such recipient on this server",
+		}, nil
+	}
+	return queue.DeliveryOutcome{Status: queue.DeliveryStatusSuccess}, nil
+}
+
 // forwardAlias sends a queued message to the external target of an alias.
 // The message stream, REQUIRETLS and the queue row's DSN parameters are
 // those of the alias recipient.
@@ -228,6 +271,7 @@ func (d loopbackDeliverer) forwardAlias(ctx context.Context, req queue.DeliveryR
 // address resolves to a principal on this server.
 //
 // The check is the resolution loopbackDeliverer performs at deliver time.
+// A list bounce address counts as local: its message is consumed here.
 // The queue calls it before the DKIM signing step, so that a missing DKIM
 // key does not permanently fail delivery to a local recipient (re #43).
 // Every recipient that leaves this server -- a foreign domain, or an alias
@@ -245,7 +289,7 @@ func (lc localityChecker) IsLocalRecipient(ctx context.Context, rcpt string) boo
 		return false
 	}
 	res, err := resolveQueuedRecipient(ctx, lc.meta, lc.dir, lc.clk, rcpt)
-	return err == nil && res.kind == recipientPrincipal
+	return err == nil && (res.kind == recipientPrincipal || res.kind == recipientListBounce)
 }
 
 // buildOutboundQueue constructs the production *queue.Queue alongside
@@ -264,7 +308,8 @@ func (lc localityChecker) IsLocalRecipient(ctx context.Context, rcpt string) boo
 // circuit on the deliverer chain so messages addressed to local
 // principals stay on this host instead of being MX-resolved. The same
 // pair also activates the locality checker so the queue skips DKIM
-// signing for local recipients (re #43).
+// signing for local recipients (re #43). bounces receives messages for
+// list bounce addresses.
 func buildOutboundQueue(
 	cfg *sysconfig.Config,
 	st store.Store,
@@ -272,6 +317,7 @@ func buildOutboundQueue(
 	smtpServer *protosmtp.Server,
 	resolver mailauth.Resolver,
 	reporter protosmtp.TLSRPTReporter,
+	bounces protosmtp.MailingListBounceProcessor,
 	logger *slog.Logger,
 	clk clock.Clock,
 ) (*queue.Queue, error) {
@@ -307,6 +353,8 @@ func buildOutboundQueue(
 			dir:   dir,
 			clk:   clk,
 			log:   logger.With("subsystem", "queue-loopback"),
+
+			bounces: bounces,
 		}
 		localChecker = localityChecker{
 			meta: st.Meta(),

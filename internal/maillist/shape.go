@@ -2,6 +2,7 @@ package maillist
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -296,6 +297,23 @@ func ParseVERPBounceLocalPart(localPart string) (base, token string, ok bool) {
 		return "", "", false
 	}
 	return base, token, true
+}
+
+// LookupBounceAddress resolves localPart@domain as a VERP bounce address
+// of a hosted list (REQ-MLIST-51) and returns the list and the unverified
+// token. It returns store.ErrNotFound when the address has another shape
+// or names no list; any other error is a lookup failure. localPart keeps
+// its case, which the token depends on.
+func LookupBounceAddress(ctx context.Context, meta store.Metadata, localPart, domain string) (store.MailingList, string, error) {
+	base, token, shaped := ParseVERPBounceLocalPart(localPart)
+	if !shaped {
+		return store.MailingList{}, "", store.ErrNotFound
+	}
+	ml, err := meta.GetMailingListByPostingAddress(ctx, base+"@"+domain)
+	if err != nil {
+		return store.MailingList{}, "", err
+	}
+	return ml, token, nil
 }
 
 // buildPrependedHeaders renders the REQ-MLIST-20/24 headers a fan-out

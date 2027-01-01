@@ -9,6 +9,7 @@ import (
 
 	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/directory"
+	"github.com/hanshuebner/herold/internal/maillist"
 	"github.com/hanshuebner/herold/internal/srs"
 	"github.com/hanshuebner/herold/internal/store"
 )
@@ -27,6 +28,8 @@ const (
 	recipientPrincipal
 	// recipientUndeliverable is a hosted address that leads nowhere.
 	recipientUndeliverable
+	// recipientListBounce is the VERP bounce address of a hosted list.
+	recipientListBounce
 )
 
 // queuedRecipient is the resolution of one queued forward-path.
@@ -42,10 +45,15 @@ type queuedRecipient struct {
 	viaAlias bool
 	// detail describes a recipientUndeliverable result.
 	detail string
+	// list and token are set for recipientListBounce; the token is
+	// unverified.
+	list  store.MailingList
+	token string
 }
 
 // resolveQueuedRecipient resolves rcpt the way inbound RCPT TO does: a
-// principal or internal alias first, then an SRS return-path (the failure
+// list bounce address first, then a principal or internal alias, then an
+// SRS return-path (the failure
 // notice for a forwarded message is addressed to one), then an
 // external-target alias. A target or decoded sender in a hosted domain is
 // resolved again, up to maxAliasHops. A non-nil error is a transient
@@ -67,6 +75,14 @@ func resolveQueuedRecipient(ctx context.Context, meta store.Metadata, dir addres
 		}
 		if err != nil {
 			return res, fmt.Errorf("domain lookup: %w", err)
+		}
+		ml, token, err := maillist.LookupBounceAddress(ctx, meta, rawLocal, dom)
+		if err == nil {
+			res.kind, res.list, res.token = recipientListBounce, ml, token
+			return res, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return res, fmt.Errorf("mailing-list lookup: %w", err)
 		}
 		pid, err := dir.ResolveAddress(ctx, local, dom)
 		if err == nil {
