@@ -4,7 +4,9 @@ package webpush
 // breakage produces a single notice with no later event to make up for a lost
 // one, so each (subscription, account) pair stays queued until the gateway
 // takes it, the account is no longer refused, or the attempts are used up. The
-// queue lives in memory.
+// change-feed row is consumed first: reading what it has to send is a queued
+// step too, so an unreadable account holds up nothing else. Both queues live
+// in memory.
 
 import (
 	"context"
@@ -23,13 +25,21 @@ type noticeKey struct {
 	entity uint64
 }
 
+type preparationKey struct {
+	pid    store.PrincipalID
+	entity uint64
+}
+
 // pendingNotice is one refusal notice awaiting delivery to one subscription.
 // The payload is built from ev before every attempt, which also establishes
-// that the account is still refused since the time ev records.
+// that the account is still refused since the time ev records. As a
+// preparation it stands for a change-feed row whose subscriptions are still to
+// be read.
 type pendingNotice struct {
-	ev       store.StateChange
-	attempts int
-	nextAt   time.Time
+	ev           store.StateChange
+	attempts     int // failed POSTs
+	readFailures int // consecutive failed store reads
+	nextAt       time.Time
 }
 
 func stateChangeOf(ch store.FTSChange) store.StateChange {
@@ -44,39 +54,61 @@ func stateChangeOf(ch store.FTSChange) store.StateChange {
 	}
 }
 
-// prepareNotices reads what an ExternalAccount change-feed row has to send. An
-// error is a failed store read; the caller leaves the row unconsumed.
-func (d *Dispatcher) prepareNotices(ctx context.Context, ch store.FTSChange) (map[noticeKey]*pendingNotice, error) {
-	ev := stateChangeOf(ch)
-	if ev.Op != store.ChangeOpCreated {
-		return nil, nil
+// queuePreparation records the change-feed row of an account that turned
+// refused; every other ExternalAccount row has nothing to send.
+func (d *Dispatcher) queuePreparation(ev store.StateChange) {
+	if ev.Op == store.ChangeOpCreated {
+		d.preparations[preparationKey{ev.PrincipalID, ev.EntityID}] = &pendingNotice{ev: ev}
 	}
-	subs, err := d.store.Meta().ListPushSubscriptionsByPrincipal(ctx, ev.PrincipalID)
+}
+
+// prepare turns n into one queued notice per subscription of the principal and
+// reports whether n leaves the preparation queue. A newer breakage of an
+// account replaces the notice still queued for an earlier one.
+func (d *Dispatcher) prepare(ctx context.Context, n *pendingNotice) (done bool) {
+	subs, err := d.store.Meta().ListPushSubscriptionsByPrincipal(ctx, n.ev.PrincipalID)
 	if err != nil {
-		return nil, fmt.Errorf("webpush: list subscriptions: %w", err)
+		return d.readFailed(ctx, n, fmt.Errorf("list subscriptions: %w", err))
 	}
-	if _, err := BuildPayload(ctx, d.store, ev); errors.Is(err, errUnsupportedKind) {
-		return nil, nil
+	if len(subs) == 0 {
+		return true
+	}
+	if _, err := BuildPayload(ctx, d.store, n.ev); errors.Is(err, errUnsupportedKind) {
+		return true
 	} else if err != nil {
-		return nil, err
+		return d.readFailed(ctx, n, err)
 	}
-	out := make(map[noticeKey]*pendingNotice, len(subs))
 	for _, sub := range subs {
-		out[noticeKey{sub.ID, ev.EntityID}] = &pendingNotice{ev: ev}
+		d.notices[noticeKey{sub.ID, n.ev.EntityID}] = &pendingNotice{ev: n.ev}
 	}
-	return out, nil
+	return true
 }
 
-// queueNotices adds notices; a newer breakage of an account replaces the
-// notice still queued for an earlier one.
-func (d *Dispatcher) queueNotices(notices map[noticeKey]*pendingNotice) {
-	for k, n := range notices {
-		d.notices[k] = n
+// readFailed schedules the next try of n after a failed store read and reports
+// true once the tries are used up.
+func (d *Dispatcher) readFailed(ctx context.Context, n *pendingNotice, err error) (giveUp bool) {
+	n.readFailures++
+	level, msg := slog.LevelWarn, "webpush: read for external account notice"
+	giveUp = n.readFailures >= d.maxAttempts5xx
+	if giveUp {
+		level, msg = slog.LevelError, "webpush: external account notice dropped, store unreadable"
 	}
+	d.logger.LogAttrs(ctx, level, msg,
+		slog.Uint64("principal", uint64(n.ev.PrincipalID)),
+		slog.Int("tries", n.readFailures),
+		slog.String("err", err.Error()))
+	n.nextAt = d.clock.Now().Add(backoffDelay(n.readFailures))
+	return giveUp
 }
 
-// flushNotices attempts every queued notice that is due.
+// flushNotices runs every queued preparation and attempts every queued notice
+// that is due.
 func (d *Dispatcher) flushNotices(ctx context.Context) {
+	for k, n := range d.preparations {
+		if !d.clock.Now().Before(n.nextAt) && d.prepare(ctx, n) {
+			delete(d.preparations, k)
+		}
+	}
 	for k, n := range d.notices {
 		if d.clock.Now().Before(n.nextAt) {
 			continue
@@ -93,10 +125,7 @@ func (d *Dispatcher) flushNotices(ctx context.Context) {
 func (d *Dispatcher) attemptNotice(ctx context.Context, id store.PushSubscriptionID, n *pendingNotice) (done bool) {
 	subs, err := d.store.Meta().ListPushSubscriptionsByPrincipal(ctx, n.ev.PrincipalID)
 	if err != nil {
-		d.logger.LogAttrs(ctx, slog.LevelWarn, "webpush: list subscriptions",
-			slog.Uint64("principal", uint64(n.ev.PrincipalID)),
-			slog.String("err", err.Error()))
-		return false
+		return d.readFailed(ctx, n, fmt.Errorf("list subscriptions: %w", err))
 	}
 	i := slices.IndexFunc(subs, func(s store.PushSubscription) bool { return s.ID == id })
 	if i < 0 {
@@ -113,11 +142,9 @@ func (d *Dispatcher) attemptNotice(ctx context.Context, id store.PushSubscriptio
 		return true
 	}
 	if err != nil {
-		d.logger.LogAttrs(ctx, slog.LevelWarn, "webpush: build payload",
-			slog.Uint64("principal", uint64(n.ev.PrincipalID)),
-			slog.String("err", err.Error()))
-		return false
+		return d.readFailed(ctx, n, err)
 	}
+	n.readFailures = 0
 	rules, err := ParseRules(sub.NotificationRulesJSON)
 	if err != nil {
 		d.logger.LogAttrs(ctx, slog.LevelWarn, "webpush: notificationRules parse failed; using defaults",

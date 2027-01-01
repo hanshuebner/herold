@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -577,23 +578,30 @@ func (s failingStore) Meta() store.Metadata { return s.meta }
 type failingMeta struct {
 	store.Metadata
 	subscriptions, grants bool
+	only                  store.PrincipalID // zero fails every principal
+	grantReads            int
+}
+
+func (m *failingMeta) fails(on bool, pid store.PrincipalID) bool {
+	return on && (m.only == 0 || m.only == pid)
 }
 
 func (m *failingMeta) ListPushSubscriptionsByPrincipal(ctx context.Context, pid store.PrincipalID) ([]store.PushSubscription, error) {
-	if m.subscriptions {
+	if m.fails(m.subscriptions, pid) {
 		return nil, errors.New("injected")
 	}
 	return m.Metadata.ListPushSubscriptionsByPrincipal(ctx, pid)
 }
 
 func (m *failingMeta) ListCalendarGrants(ctx context.Context, pid store.PrincipalID) ([]store.CalendarGrant, error) {
-	if m.grants {
+	m.grantReads++
+	if m.fails(m.grants, pid) {
 		return nil, errors.New("injected")
 	}
 	return m.Metadata.ListCalendarGrants(ctx, pid)
 }
 
-func TestExternalAccountPush_StoreErrorKeepsTheRow(t *testing.T) {
+func TestExternalAccountPush_TransientReadErrorDeliversOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		fail func(*failingMeta, bool)
@@ -609,21 +617,78 @@ func TestExternalAccountPush_StoreErrorKeepsTheRow(t *testing.T) {
 				meta := &failingMeta{Metadata: e.st.Meta()}
 				tc.fail(meta, true)
 				e.disp.store = failingStore{e.st, meta}
-				for range 3 {
-					if _, err := e.disp.tick(context.Background()); err == nil {
-						break // rows ahead of the refusal are read first
-					}
-				}
-				if _, err := e.disp.tick(context.Background()); err == nil {
-					t.Fatal("tick succeeded, want the store error")
-				}
+				e.poll()
 				e.expect(0)
-				e.restart()
+				tc.fail(meta, false)
+				e.tick()
+				e.expect(1)
 				e.tick()
 				e.expect(1)
 			})
 		})
 	}
+}
+
+// mail delivers a message into a new inbox of e.pid.
+func (e *extEnv) mail() {
+	e.t.Helper()
+	ctx := context.Background()
+	mb, err := e.st.Meta().InsertMailbox(ctx, store.Mailbox{PrincipalID: e.pid, Name: "INBOX"})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	ref, err := e.st.Blobs().Put(ctx, strings.NewReader("body"))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if _, _, err := e.st.Meta().InsertMessage(ctx, store.Message{
+		Blob: ref, Size: ref.Size, Envelope: store.Envelope{From: "x@example.test", Subject: "hello"},
+	}, []store.MessageMailbox{{MailboxID: mb.ID}}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func TestExternalAccountPush_UnreadableAccountHoldsUpNothing(t *testing.T) {
+	forBothBackends(t, func(t *testing.T, e *extEnv) {
+		a := e.pid
+		e.subscribe("")
+		e.connect()
+		e.refuse()
+		e.pid = e.principal("bob")
+		e.subscribe("")
+		e.connect()
+		e.refuse()
+		e.mail()
+
+		meta := &failingMeta{Metadata: e.st.Meta(), grants: true, only: a}
+		e.disp.store = failingStore{e.st, meta}
+		e.poll()
+		e.expect(2) // bob's refusal and mail
+		for range 10 {
+			e.clk.Advance(5 * time.Minute)
+			e.poll()
+		}
+		e.expect(2)
+		if len(e.disp.preparations) != 0 {
+			t.Fatalf("preparations = %d, want the unreadable one given up", len(e.disp.preparations))
+		}
+		e.restart()
+		e.tick()
+		e.expect(2)
+	})
+}
+
+func TestExternalAccountPush_NoSubscriptionReadsNoAccounts(t *testing.T) {
+	forBothBackends(t, func(t *testing.T, e *extEnv) {
+		e.connect()
+		e.refuse()
+		meta := &failingMeta{Metadata: e.st.Meta()}
+		e.disp.store = failingStore{e.st, meta}
+		e.poll()
+		if meta.grantReads != 0 || len(e.disp.preparations) != 0 {
+			t.Fatalf("grant reads = %d, preparations = %d; want 0, 0", meta.grantReads, len(e.disp.preparations))
+		}
+	})
 }
 
 func TestExternalAccountPush_RepairCancelsResend(t *testing.T) {

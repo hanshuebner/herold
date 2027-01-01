@@ -133,6 +133,9 @@ type Dispatcher struct {
 	// notices holds the external-account refusal notices that await
 	// delivery. Only tick touches it.
 	notices map[noticeKey]*pendingNotice
+	// preparations holds the ExternalAccount rows whose notices are still
+	// to be read from the store. Only tick touches it.
+	preparations map[preparationKey]*pendingNotice
 
 	// retryMu guards the in-flight retry map. attemptState tracks the
 	// per-subscription attempt count + next-attempt instant so the
@@ -256,11 +259,13 @@ func New(opts Options) (*Dispatcher, error) {
 		cursorKey:      cursorKey,
 		rl: newRateLimiter(opts.Clock,
 			opts.RateLimitPerMinute, opts.RateLimitPerDay, opts.CooldownDuration),
-		dismiss:  NewDismissTracker(),
-		notices:  make(map[noticeKey]*pendingNotice),
-		attempt:  make(map[store.PushSubscriptionID]*subAttempt),
-		coalesce: make(map[store.PushSubscriptionID]map[string]*coalesceState),
-		kickCh:   make(chan struct{}, 1),
+		dismiss: NewDismissTracker(),
+		notices: make(map[noticeKey]*pendingNotice),
+
+		preparations: make(map[preparationKey]*pendingNotice),
+		attempt:      make(map[store.PushSubscriptionID]*subAttempt),
+		coalesce:     make(map[store.PushSubscriptionID]map[string]*coalesceState),
+		kickCh:       make(chan struct{}, 1),
 	}
 	observe.RegisterWebPushMetrics(
 		func() float64 { return float64(d.subsActive.Load()) },
@@ -363,13 +368,6 @@ func (d *Dispatcher) tick(ctx context.Context) (int, error) {
 	var maxSeq uint64
 	for _, c := range changes {
 		if c.Kind == store.EntityKindExternalAccount {
-			notices, err := d.prepareNotices(ctx, c)
-			if err != nil {
-				// The cursor stays before this row, so the next tick
-				// reads it again.
-				d.persistCursor(ctx, maxSeq)
-				return 0, err
-			}
 			// The cursor is durable past the row before the send, so a
 			// restart does not repeat a notice.
 			if err := d.store.Meta().SetFTSCursor(ctx, d.cursorKey, c.Seq); err != nil {
@@ -378,7 +376,7 @@ func (d *Dispatcher) tick(ctx context.Context) (int, error) {
 			}
 			d.cursor.Store(c.Seq)
 			maxSeq = c.Seq
-			d.queueNotices(notices)
+			d.queuePreparation(stateChangeOf(c))
 			d.flushNotices(ctx)
 			continue
 		}
@@ -626,11 +624,10 @@ func jmapTypeName(k store.EntityKind) string {
 	return string(k)
 }
 
-// sendOne handles the rate-limit + retry + HTTP POST for one
-// (subscription, payload) pair. It is the per-push hot path; a
-// failure here is logged and accounted in metrics but does not
-// propagate up to the Run loop (one bad subscription cannot stall
-// the whole dispatcher).
+// sendOne applies the retry backoff and the rate limit to one (subscription,
+// payload) pair of an arrival push and makes one attempt. A failure is logged
+// and counted in metrics and stays with the subscription, so the Run loop goes
+// on. External-account notices take attemptNotice.
 func (d *Dispatcher) sendOne(
 	ctx context.Context,
 	sub store.PushSubscription,
