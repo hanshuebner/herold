@@ -2001,6 +2001,14 @@ export const en = {
     '"Remove external configuration".',
   'settings.submission.toast.saved': 'External submission saved — connection verified.',
   'settings.submission.toast.removed': 'External submission removed.',
+  'settings.submission.passwordServerChangedHint':
+    'Server, port or security changed: enter the password again.',
+  'settings.submission.error.passwordRequired':
+    'A password is needed: none is stored for this identity. Enter the password.',
+  'settings.submission.error.passwordServerChanged':
+    'Enter the password again. The stored password is only used with the server, port and security it was saved for.',
+  'settings.submission.error.refused':
+    'The server refused the settings: {detail}',
   'settings.submission.hostRequired': 'Host is required.',
   'settings.submission.confirmRemoveTitle': 'Remove external submission config?',
   'settings.submission.confirmRemoveMessage':

@@ -19,6 +19,9 @@ type submissionGetResponse struct {
 	SubmitSecurity string `json:"submit_security,omitempty"`
 	// SubmitAuthMethod is one of "password" or "oauth2".
 	SubmitAuthMethod string `json:"submit_auth_method,omitempty"`
+	// AuthUser is the stored SMTP AUTH username of a password configuration,
+	// empty when the identity's address is used.
+	AuthUser string `json:"auth_user,omitempty"`
 	// State is the current health state per REQ-AUTH-EXT-SUBMIT-07.
 	State string `json:"state,omitempty"`
 	// AvailableOAuthProviders is the sorted list of OAuth provider ids that
@@ -67,7 +70,8 @@ type submissionPutRequest struct {
 	// SubmitAuthMethod selects the SASL method: "password" or "oauth2".
 	SubmitAuthMethod string `json:"submit_auth_method"`
 	// Password is the plaintext password or app-specific password. Present only
-	// when SubmitAuthMethod == "password". Consumed once; never stored.
+	// when SubmitAuthMethod == "password". Consumed once; never stored. Empty
+	// keeps the stored password for an unchanged host, port and security mode.
 	Password string `json:"password,omitempty"`
 	// OAuthAccessToken is the OAuth 2.0 access token. Present only when
 	// SubmitAuthMethod == "oauth2". Consumed once; never stored.

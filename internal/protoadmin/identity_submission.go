@@ -172,6 +172,7 @@ func (s *Server) handleGetSubmission(w http.ResponseWriter, r *http.Request) {
 		SubmitPort:              sub.SubmitPort,
 		SubmitSecurity:          sub.SubmitSecurity,
 		SubmitAuthMethod:        sub.SubmitAuthMethod,
+		AuthUser:                sub.SubmitUsername,
 		State:                   string(sub.State),
 		AvailableOAuthProviders: providers,
 		DomainAuthoritative:     authoritative,
@@ -255,9 +256,12 @@ func (s *Server) isDomainAuthoritative(ctx context.Context, domain string) (bool
 
 // handlePutSubmission implements PUT /api/v1/identities/{id}/submission.
 //
+// A password request with an empty password keeps the stored password, for the
+// server it was saved for (see reusablePassword).
+//
 // Execution order (per architectural decision 2):
 //  1. Decode and validate the request body.
-//  2. Seal the credential material.
+//  2. Seal the credential material, or take over the stored password.
 //  3. Run the probe (ExternalProbe). If it fails, write 422 and discard the
 //     sealed credential — nothing is written to the store.
 //  4. Upsert the row in the store.
@@ -325,6 +329,13 @@ func (s *Server) handlePutSubmission(w http.ResponseWriter, r *http.Request) {
 	}
 	switch req.SubmitAuthMethod {
 	case "password":
+		if req.Password == "" {
+			if !s.reusablePassword(w, r, &sub) {
+				return
+			}
+			sub.SubmitUsername = req.AuthUser
+			break
+		}
 		ct, serr := secrets.Seal(dataKey, []byte(req.Password))
 		if serr != nil {
 			s.loggerFrom(r.Context()).Error("protoadmin.submission.seal_failed",
@@ -455,6 +466,36 @@ func (s *Server) handleDeleteSubmission(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// reusablePassword fills sub with the stored password of the identity, for a
+// PUT that carries none. The password is bound to the server it was saved for:
+// host, port and security mode have to match the stored row, so that it is
+// neither sent to another host or listener nor over a weaker transport. The
+// stored host spelling is the one dialled. The user name is free to change: it
+// reaches the same server as the password. On refusal the problem response is
+// written and false returned.
+func (s *Server) reusablePassword(w http.ResponseWriter, r *http.Request, sub *store.IdentitySubmission) bool {
+	stored, err := s.store.Meta().GetIdentitySubmission(r.Context(), sub.IdentityID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.writeStoreError(w, r, err)
+		return false
+	}
+	if err != nil || stored.SubmitAuthMethod != "password" || len(stored.PasswordCT) == 0 {
+		writeProblem(w, r, http.StatusBadRequest, "password_required",
+			"a password is required: none is stored for this identity", "")
+		return false
+	}
+	if !strings.EqualFold(sub.SubmitHost, stored.SubmitHost) ||
+		sub.SubmitPort != stored.SubmitPort ||
+		sub.SubmitSecurity != stored.SubmitSecurity {
+		writeProblem(w, r, http.StatusBadRequest, "password_required_server_changed",
+			"enter the password again: the stored password is only used with the host, port and security mode it was saved for", "")
+		return false
+	}
+	sub.SubmitHost = stored.SubmitHost
+	sub.PasswordCT = stored.PasswordCT
+	return true
+}
+
 // validatePutRequest checks the required fields of a submissionPutRequest.
 func validatePutRequest(req *submissionPutRequest) error {
 	if req.SubmitHost == "" {
@@ -471,9 +512,7 @@ func validatePutRequest(req *submissionPutRequest) error {
 	}
 	switch req.SubmitAuthMethod {
 	case "password":
-		if req.Password == "" {
-			return errors.New("password is required when submit_auth_method is password")
-		}
+		// An empty password asks for the stored one (reusablePassword).
 	case "oauth2":
 		if req.OAuthAccessToken == "" {
 			return errors.New("oauth_access_token is required when submit_auth_method is oauth2")

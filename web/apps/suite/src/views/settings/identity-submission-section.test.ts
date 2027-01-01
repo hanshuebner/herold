@@ -902,3 +902,58 @@ describe('IdentitySubmissionSection', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 });
+
+describe('IdentitySubmissionSection stored password (re #605)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    _mockHandle.status = 'ready';
+    _mockHandle.data = {
+      configured: true,
+      submit_host: 'smtp.example.com',
+      submit_port: 587,
+      submit_security: 'starttls',
+      submit_auth_method: 'password',
+      auth_user: 'stored@provider.example',
+      available_oauth_providers: [],
+      domain_authoritative: true,
+    } as typeof _mockHandle.data;
+    _mockHandle.error = null;
+  });
+
+  const save = () =>
+    fireEvent.click(screen.getByRole('button', { name: 'Save and test connection' }));
+
+  it('sends the stored user name and an empty password', async () => {
+    render(IdentitySubmissionSection, { props: { identity: IDENTITY } });
+    expect(screen.getByText('(leave blank to keep existing)')).toBeInTheDocument();
+    await save();
+    expect(putSubmission).toHaveBeenCalledWith('ident-1', expect.objectContaining({
+      auth_user: 'stored@provider.example',
+      password: '',
+    }));
+  });
+
+  it('asks for the password again when the host changes', async () => {
+    render(IdentitySubmissionSection, { props: { identity: IDENTITY } });
+    await fireEvent.input(screen.getByLabelText('Host'), { target: { value: 'smtp.other.example' } });
+    expect(screen.queryByText('(leave blank to keep existing)')).not.toBeInTheDocument();
+    expect(screen.getByText(/enter the password again\.$/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['password_required', 'A password is needed: none is stored for this identity. Enter the password.'],
+    ['password_required_server_changed', 'Enter the password again. The stored password is only used with the server, port and security it was saved for.'],
+    ['validation_failed', 'The server refused the settings: submit_port 0 is out of range'],
+  ])('shows a readable message for %s', async (slug, message) => {
+    const { ApiError } = await import('../../lib/api/client');
+    vi.mocked(putSubmission).mockRejectedValueOnce(
+      new ApiError(400, 'HTTP 400', {
+        type: `https://netzhansa.com/problems/${slug}`,
+        detail: 'submit_port 0 is out of range',
+      }),
+    );
+    render(IdentitySubmissionSection, { props: { identity: IDENTITY } });
+    await save();
+    expect((await screen.findByRole('alert')).textContent).toBe(message);
+  });
+});

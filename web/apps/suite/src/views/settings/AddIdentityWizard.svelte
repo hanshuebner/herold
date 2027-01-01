@@ -27,6 +27,7 @@
   import { mail } from '../../lib/mail/store.svelte';
   import { toast } from '../../lib/toast/toast.svelte';
   import { hasExternalSubmission } from '../../lib/auth/capabilities';
+  import { describeSubmissionError } from '../../lib/identities/submission-error';
   import { ApiError } from '../../lib/api/client';
   import {
     postVerifyCode,
@@ -402,7 +403,7 @@
           diagnostic: detail?.diagnostic ?? err.message,
         };
       } else {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = describeSubmissionError(err);
         smtpError = t('settings.identityWizard.smtpSaveError', { message: msg });
       }
     } finally {

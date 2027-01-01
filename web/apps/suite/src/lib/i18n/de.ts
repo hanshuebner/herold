@@ -2022,6 +2022,14 @@ export const de = {
     'Option und klicken Sie auf „Externe Konfiguration entfernen".',
   'settings.submission.toast.saved': 'Externer Versand gespeichert — Verbindung erfolgreich.',
   'settings.submission.toast.removed': 'Externer Versand entfernt.',
+  'settings.submission.passwordServerChangedHint':
+    'Server, Port oder Verschlüsselung geändert: Bitte geben Sie das Passwort erneut ein.',
+  'settings.submission.error.passwordRequired':
+    'Ein Passwort ist erforderlich: Für diese Identität ist keines gespeichert. Bitte geben Sie das Passwort ein.',
+  'settings.submission.error.passwordServerChanged':
+    'Bitte geben Sie das Passwort erneut ein. Das gespeicherte Passwort wird nur mit dem Server, Port und der Verschlüsselung verwendet, für die es gespeichert wurde.',
+  'settings.submission.error.refused':
+    'Der Server hat die Einstellungen abgelehnt: {detail}',
   'settings.submission.hostRequired': 'Host ist erforderlich.',
   'settings.submission.confirmRemoveTitle': 'Externe Sendekonfiguration entfernen?',
   'settings.submission.confirmRemoveMessage':

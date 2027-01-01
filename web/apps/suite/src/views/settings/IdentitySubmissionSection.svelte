@@ -33,6 +33,7 @@
   } from '../../lib/api/identity-submission';
   import { submissionStore } from '../../lib/identities/identity-submission.svelte';
   import { ApiError } from '../../lib/api/client';
+  import { describeSubmissionError } from '../../lib/identities/submission-error';
   import { confirm } from '../../lib/dialog/confirm.svelte';
   import { connectionTest } from '../../lib/dialog/connection-test.svelte';
   import { toast } from '../../lib/toast/toast.svelte';
@@ -96,10 +97,8 @@
   let security = $state<SubmitSecurity>('starttls');
   let authMethod = $state<SubmitAuthMethod>('password');
   /**
-   * The SMTP AUTH username. The server never returns the stored value (no
-   * credential material in GET responses), so we always seed from the
-   * identity email address — the most common value — and let the user edit
-   * it before saving.
+   * The SMTP AUTH username: the stored one when the configuration has it,
+   * else the identity email address.
    */
   let authUser = $state('');
   $effect(() => {
@@ -115,8 +114,24 @@
       port = handle.data.submit_port ?? 587;
       security = handle.data.submit_security ?? 'starttls';
       authMethod = handle.data.submit_auth_method ?? 'password';
+      authUser = handle.data.auth_user || identity.email;
     }
   });
+
+  /**
+   * True when the server holds a password for this identity. An empty field
+   * keeps it for the host, port and security mode it was saved for.
+   */
+  let hasStoredPassword = $derived(
+    handle.data?.configured === true && handle.data.submit_auth_method === 'password',
+  );
+  let serverChanged = $derived(
+    hasStoredPassword &&
+      (host.trim().toLowerCase() !== (handle.data?.submit_host ?? '').toLowerCase() ||
+        port !== handle.data?.submit_port ||
+        security !== handle.data?.submit_security),
+  );
+  let keepsPassword = $derived(hasStoredPassword && !serverChanged);
 
   let saving = $state(false);
   let removing = $state(false);
@@ -217,7 +232,7 @@
           diagnostic: detail?.diagnostic ?? err.message,
         };
       } else {
-        saveError = err instanceof Error ? err.message : String(err);
+        saveError = describeSubmissionError(err);
       }
     } finally {
       saving = false;
@@ -251,7 +266,7 @@
       toast.show({ message: t('settings.submission.toast.removed'), timeoutMs: 4000 });
       onchange?.();
     } catch (err) {
-      saveError = err instanceof Error ? err.message : String(err);
+      saveError = describeSubmissionError(err);
     } finally {
       removing = false;
     }
@@ -581,7 +596,7 @@
             <div class="field">
               <label for="sub-password-{identity.id}" class="field-label">
                 {t('settings.submission.fieldPassword')}
-                {#if isConfigured}
+                {#if keepsPassword}
                   <span class="muted">{t('settings.submission.passwordKeepExisting')}</span>
                 {/if}
               </label>
@@ -592,8 +607,11 @@
                 autocomplete="new-password"
                 bind:value={password}
                 disabled={saving}
-                placeholder={isConfigured ? '••••••••' : ''}
+                placeholder={keepsPassword ? '••••••••' : ''}
               />
+              {#if serverChanged}
+                <p class="hint">{t('settings.submission.passwordServerChangedHint')}</p>
+              {/if}
             </div>
           {:else}
             <p class="hint">{t('settings.submission.oauth2Hint')}</p>
@@ -987,6 +1005,7 @@
   .form-actions {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: var(--spacing-03);
     margin-top: var(--spacing-02);
   }

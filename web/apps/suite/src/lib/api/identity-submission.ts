@@ -40,6 +40,8 @@ export interface SubmissionStatus {
   submit_port?: number;
   submit_security?: SubmitSecurity;
   submit_auth_method?: SubmitAuthMethod;
+  /** Stored SMTP AUTH username of a password configuration, when set. */
+  auth_user?: string;
   state?: SubmissionState;
   /**
    * Sorted list of OAuth provider ids that are fully configured on this
