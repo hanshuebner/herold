@@ -4,7 +4,7 @@
 // AUTHENTICATE PLAIN and AUTHENTICATE XOAUTH2 (any non-empty bearer token).
 //
 // The sign-in behaviour is switched with SetMode, or over HTTP through
-// ControlHandler: POST /mode?set=ok|refused|unavailable.
+// ControlHandler: POST /mode?set=ok|refused|unavailable|app-password.
 package fakeimap
 
 import (
@@ -39,6 +39,10 @@ const (
 	// ModeUnavailable answers every sign-in with NO [UNAVAILABLE], a
 	// temporary server failure.
 	ModeUnavailable Mode = "unavailable"
+	// ModeAppPassword answers every sign-in as Gmail does an account
+	// password it no longer takes: NO [ALERT] with its demand for an
+	// application-specific password.
+	ModeAppPassword Mode = "app-password"
 )
 
 // Server is a running fake IMAP server.
@@ -117,11 +121,11 @@ func (s *Server) ControlHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /mode", func(w http.ResponseWriter, r *http.Request) {
 		switch m := Mode(r.URL.Query().Get("set")); m {
-		case ModeOK, ModeRefused, ModeUnavailable:
+		case ModeOK, ModeRefused, ModeUnavailable, ModeAppPassword:
 			s.SetMode(m)
 			w.WriteHeader(http.StatusNoContent)
 		default:
-			http.Error(w, "set must be ok, refused or unavailable", http.StatusBadRequest)
+			http.Error(w, "set must be ok, refused, unavailable or app-password", http.StatusBadRequest)
 		}
 	})
 	return mux
@@ -136,6 +140,9 @@ func (s *Server) check() error {
 		return &imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeAuthenticationFailed, Text: "Invalid credentials"}
 	case ModeUnavailable:
 		return &imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeUnavailable, Text: "Temporary authentication failure"}
+	case ModeAppPassword:
+		return &imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeAlert,
+			Text: "Application-specific password required: https://support.google.com/accounts/answer/185833 (Failure)"}
 	}
 	return nil
 }
