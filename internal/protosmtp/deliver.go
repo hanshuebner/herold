@@ -146,7 +146,7 @@ func (sess *session) finishMessage(spill *os.File) {
 		headerPfx := buildHeaderPrefix(sess.renderReceived(), authStr)
 		assembled := append(headerPfx, body...) // one alloc; replaces assembleStoredBytes
 		assembledRA := bytes.NewReader(assembled)
-		msg2, perr2 := mailparse.Parse(assembledRA, mailparse.NewParseOptions())
+		msg2, perr2 := extimg.ParseForRewrite(assembledRA, int64(len(assembled)))
 		if perr2 == nil {
 			verdict := dkimVerdictFromAuth(authResults.DKIM)
 			outReader, sum, ierr := extimg.InternalizeReader(

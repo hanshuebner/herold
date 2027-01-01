@@ -3,6 +3,7 @@ package protosmtp_test
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -61,7 +62,9 @@ type fixture struct {
 }
 
 type fixtureOpts struct {
-	mode           protosmtp.ListenerMode
+	mode protosmtp.ListenerMode
+	// maxMessageSize overrides the 64 KiB default when positive.
+	maxMessageSize int64
 	allowPlainAuth bool
 	// store overrides the harness's default in-memory SQLite store (re
 	// #326's "both store backends" delivery test); nil keeps the
@@ -142,7 +145,7 @@ func newFixture(t *testing.T, fo fixtureOpts) *fixture {
 		Options: protosmtp.Options{
 			Hostname:                 "mx.example.test",
 			AuthservID:               "mx.example.test",
-			MaxMessageSize:           65536,
+			MaxMessageSize:           cmp.Or(fo.maxMessageSize, 65536),
 			ReadTimeout:              5 * time.Second,
 			WriteTimeout:             5 * time.Second,
 			DataTimeout:              10 * time.Second,
