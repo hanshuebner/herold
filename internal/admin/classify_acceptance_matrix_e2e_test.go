@@ -52,6 +52,7 @@ func classifyMatrixBackends() []string {
 type classifyMatrixHarness struct {
 	smtpAddr   string
 	publicAddr string
+	adminAddr  string
 	domain     string
 	pid        store.PrincipalID
 	logBuf     *syncBuffer
@@ -245,6 +246,7 @@ metrics_bind = ""
 	addrsMu.Lock()
 	smtpAddr := addrs["smtp"]
 	publicAddr := addrs["public"]
+	adminAddr := addrs["admin"]
 	addrsMu.Unlock()
 	if smtpAddr == "" {
 		t.Fatalf("smtp listener not bound; addrs=%+v", addrs)
@@ -265,6 +267,7 @@ metrics_bind = ""
 	return &classifyMatrixHarness{
 		smtpAddr:   smtpAddr,
 		publicAddr: publicAddr,
+		adminAddr:  adminAddr,
 		domain:     domain,
 		pid:        pid,
 		logBuf:     logBuf,

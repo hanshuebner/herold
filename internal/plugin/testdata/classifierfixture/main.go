@@ -44,6 +44,9 @@
 //     whenever the request carries neither a DMARC pass nor the
 //     local_submission flag -- the behaviour of a model told that the
 //     sender failed authentication.
+//   - HEROLD_TEST_CLASSIFY_BY_SUBJECT=1: a subject containing "[spam]"
+//     answers spam with confidence 0.97, and one containing "[fail]" fails
+//     the call -- one running server then produces every verdict.
 //   - HEROLD_TEST_CLASSIFY_CALL_LOG: when set, names a file this process
 //     appends one line to on every classify call (spam.classify or
 //     mail.classify) -- lets a test count real subprocess invocations by
@@ -53,8 +56,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -141,10 +146,20 @@ func (h *handler) MailClassify(ctx context.Context, in sdk.MailClassifyParams) (
 		in.DMARC != "pass" && !in.LocalSubmission {
 		spamSignals = []string{"dmarc_fail", "unauthenticated_sender"}
 	}
+	verdict, score := scriptedVerdict(), envFloat("HEROLD_TEST_CLASSIFY_SCORE", 0.1)
+	reason := os.Getenv("HEROLD_TEST_CLASSIFY_REASON")
+	if os.Getenv("HEROLD_TEST_CLASSIFY_BY_SUBJECT") == "1" {
+		switch {
+		case strings.Contains(in.Subject, "[fail]"):
+			return sdk.MailClassifyResult{}, errors.New("scripted classifier failure")
+		case strings.Contains(in.Subject, "[spam]"):
+			verdict, score, reason = "spam", 0.97, "scripted spam"
+		}
+	}
 	return sdk.MailClassifyResult{
-		Verdict:     scriptedVerdict(),
-		Confidence:  envFloat("HEROLD_TEST_CLASSIFY_SCORE", 0.1),
-		Reason:      os.Getenv("HEROLD_TEST_CLASSIFY_REASON"),
+		Verdict:     verdict,
+		Confidence:  score,
+		Reason:      reason,
 		Category:    category,
 		SpamSignals: spamSignals,
 	}, nil

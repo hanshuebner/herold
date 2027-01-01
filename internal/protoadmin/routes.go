@@ -189,6 +189,8 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	// messages, SMTP system events, and outbound queue history
 	// (REQ-ADM-306/307, re #143).
 	mux.HandleFunc("GET /api/v1/admin/message-research", authAdmin(s.handleMessageResearch))
+	mux.HandleFunc("GET /api/v1/admin/spam-log", authAdmin(s.handleSpamLog))
+	mux.HandleFunc("GET /api/v1/admin/spam-log/stats", authAdmin(s.handleSpamLogStats))
 
 	// Outbound queue.
 	mux.HandleFunc("GET /api/v1/queue", authAdmin(s.handleListQueue))
