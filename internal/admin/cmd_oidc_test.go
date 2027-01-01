@@ -258,3 +258,33 @@ func TestCLIOIDCProviderAdd_UnresolvableSecretRefRejected(t *testing.T) {
 		t.Fatalf("expected an invalid client secret reference error, got %v", err)
 	}
 }
+
+// TestCLIOIDCProviderSecondFactor switches the "counts as second factor"
+// setting on with its default amr value, changes the values and switches
+// it off again (re #628).
+func TestCLIOIDCProviderSecondFactor(t *testing.T) {
+	env := newCLITestEnv(t, nil)
+	seedOIDCProviderRow(t, env, "passkeys")
+	show := func(args ...string) string {
+		t.Helper()
+		out, _, err := env.run(append([]string{"oidc", "provider"}, append(args, "--json")...)...)
+		if err != nil {
+			t.Fatalf("oidc provider %v: %v", args, err)
+		}
+		return strings.Join(strings.Fields(out), "")
+	}
+	if got := show("show", "passkeys"); !strings.Contains(got, `"second_factor":false`) {
+		t.Fatalf("second factor not off by default: %s", got)
+	}
+	got := show("update", "passkeys", "--second-factor")
+	if !strings.Contains(got, `"second_factor":true`) || !strings.Contains(got, `"second_factor_amr":["phr"]`) {
+		t.Fatalf("after switching on: %s", got)
+	}
+	got = show("update", "passkeys", "--second-factor-amr", "phr,hwk")
+	if !strings.Contains(got, `"second_factor":true`) || !strings.Contains(got, `"second_factor_amr":["phr","hwk"]`) {
+		t.Fatalf("after naming values: %s", got)
+	}
+	if got := show("update", "passkeys", "--second-factor=false"); !strings.Contains(got, `"second_factor":false`) {
+		t.Fatalf("after switching off: %s", got)
+	}
+}

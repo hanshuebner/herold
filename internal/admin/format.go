@@ -469,7 +469,7 @@ func writeOIDCProviderListHuman(w io.Writer, out map[string]any) error {
 		return nil
 	}
 	t := cliout.NewTable(w)
-	t.Header("ID", "NAME", "ISSUER", "CLIENT-ID", "AUTHZ-TRUSTED", "CREATED")
+	t.Header("ID", "NAME", "ISSUER", "CLIENT-ID", "AUTHZ-TRUSTED", "SECOND-FACTOR", "CREATED")
 	for _, it := range items {
 		t.Row(
 			sval(it, "id"),
@@ -477,6 +477,7 @@ func writeOIDCProviderListHuman(w io.Writer, out map[string]any) error {
 			sval(it, "issuer"),
 			sval(it, "client_id"),
 			bval(it, "authz_trusted"),
+			bval(it, "second_factor"),
 			tval(it, "created_at"),
 		)
 	}
@@ -492,6 +493,8 @@ func writeOIDCProviderHuman(w io.Writer, out map[string]any) error {
 		{"client_id", sval(out, "client_id")},
 		{"scopes", ssval(out, "scopes")},
 		{"authz_trusted", bval(out, "authz_trusted")},
+		{"second_factor", bval(out, "second_factor")},
+		{"second_factor_amr", ssval(out, "second_factor_amr")},
 		{"created_at", tval(out, "created_at")},
 	})
 	return nil

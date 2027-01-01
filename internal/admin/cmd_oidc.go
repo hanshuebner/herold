@@ -57,6 +57,12 @@ func newOIDCCmd() *cobra.Command {
 			if len(scopes) > 0 {
 				body["scopes"] = scopes
 			}
+			if v, _ := cmd.Flags().GetBool("second-factor"); v {
+				body["second_factor"] = true
+			}
+			if v, _ := cmd.Flags().GetStringSlice("second-factor-amr"); len(v) > 0 {
+				body["second_factor_amr"] = v
+			}
 			client, err := clientFromGlobals(g)
 			if err != nil {
 				return err
@@ -75,6 +81,8 @@ func newOIDCCmd() *cobra.Command {
 	addCmd.Flags().String("client-secret", "", "OAuth2 client secret (held in server memory only; lost on restart)")
 	addCmd.Flags().String("redirect-url", "", "redirect URI for flows started through the API without one")
 	addCmd.Flags().StringSlice("scopes", nil, "OAuth2 scopes in addition to openid (e.g. email,profile)")
+	addCmd.Flags().Bool("second-factor", false, "sign-ins and step-ups at this provider count as a second factor")
+	addCmd.Flags().StringSlice("second-factor-amr", nil, "accepted amr values (default phr, a passkey)")
 	_ = addCmd.MarkFlagRequired("issuer")
 	_ = addCmd.MarkFlagRequired("client-id")
 	prov.AddCommand(addCmd)
@@ -143,8 +151,13 @@ func newOIDCCmd() *cobra.Command {
 
 	updCmd := &cobra.Command{
 		Use:   "update <id-or-name>",
-		Short: "update mutable provider fields (e.g. rotate the client secret env reference)",
-		Args:  cobra.ExactArgs(1),
+		Short: "update mutable provider fields (the second-factor setting)",
+		Long: "--second-factor makes sign-ins and step-ups at the provider count as a\n" +
+			"second factor (superadmin only): a linked account confirms admin rights\n" +
+			"and sensitive changes there in place of a TOTP code.\n" +
+			"--second-factor=false switches it off. --second-factor-amr names the\n" +
+			"accepted amr values of the ID token; the default is phr (a passkey).",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			g := globals(cmd.Context())
 			body := map[string]any{}
@@ -152,8 +165,16 @@ func newOIDCCmd() *cobra.Command {
 				v, _ := cmd.Flags().GetString("client-secret-env")
 				body["client_secret_env"] = v
 			}
+			if cmd.Flags().Changed("second-factor") {
+				v, _ := cmd.Flags().GetBool("second-factor")
+				body["second_factor"] = v
+			}
+			if cmd.Flags().Changed("second-factor-amr") {
+				v, _ := cmd.Flags().GetStringSlice("second-factor-amr")
+				body["second_factor_amr"] = v
+			}
 			if len(body) == 0 {
-				return errors.New("oidc provider update: --client-secret-env is required")
+				return errors.New("oidc provider update: one of --second-factor, --second-factor-amr, --client-secret-env is required")
 			}
 			client, err := clientFromGlobals(g)
 			if err != nil {
@@ -171,6 +192,8 @@ func newOIDCCmd() *cobra.Command {
 		},
 	}
 	updCmd.Flags().String("client-secret-env", "", "name of the environment variable holding the new client secret")
+	updCmd.Flags().Bool("second-factor", false, "sign-ins and step-ups at this provider count as a second factor")
+	updCmd.Flags().StringSlice("second-factor-amr", nil, "accepted amr values (default phr, a passkey)")
 	prov.AddCommand(updCmd)
 
 	// External-IdP claim-to-grant mapping (epic #188, REQ-AC-60..70): the
