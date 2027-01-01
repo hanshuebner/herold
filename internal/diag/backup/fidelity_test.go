@@ -848,6 +848,21 @@ func seedFidelityRows(t *testing.T, db *sql.DB) {
 	exec(`INSERT INTO data_conversions (name, completed_at_us) VALUES (?, ?)`,
 		"calendar-recurrence-until", int64(6000000))
 
+	// spam_log and spam_log_recipients (issue #626, migration 0132): one
+	// scored record and one without a score.
+	exec(`INSERT INTO spam_log (id, at_us, source, verdict, score, outcome, reason,
+	        delivery_override, sender, sender_domain, subject, message_id_header)
+	      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		1, int64(7000000), "smtp", "spam", 0.97, "refused", "phishing", "",
+		"a@spam.test", "spam.test", "offer", "m1@spam.test")
+	exec(`INSERT INTO spam_log (id, at_us, source, verdict, score, outcome, reason,
+	        delivery_override, sender, sender_domain, subject, message_id_header)
+	      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		2, int64(7000001), "smtp", "unclassified", nil, "not_classified", "timeout", "",
+		"", "", "", "")
+	exec(`INSERT INTO spam_log_recipients (log_id, address, domain, at_us, is_spam)
+	      VALUES (?, ?, ?, ?, ?)`, 1, "sales@example.test", "example.test", int64(7000000), 1)
+
 	// sessions — excluded from backup content by default (backup.go writes
 	// an empty JSONL regardless), but the engine must still round-trip it
 	// correctly since TestFidelity_AllTables drives EnumerateRows/Insert

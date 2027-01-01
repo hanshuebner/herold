@@ -133,6 +133,8 @@ func (s *Store) TruncateAll(ctx context.Context) error {
 		// principals but are listed so a TRUNCATE order never leaks them.
 		"calendar_event_links",
 		"data_conversions",
+		"spam_log_recipients",
+		"spam_log",
 		"calendar_grants",
 		"calendar_oauth_clients",
 		"oidc_links",

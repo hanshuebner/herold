@@ -3864,6 +3864,21 @@ type Metadata interface {
 	DataConversionDone(ctx context.Context, name string) (bool, error)
 	MarkDataConversionDone(ctx context.Context, name string) error
 
+	// InsertSpamLog appends e and its recipients. With a non-zero
+	// mergeSince, a record of the same Source, MessageID, Sender and
+	// Subject no older than mergeSince absorbs e instead: it gains e's
+	// recipients, and takes e's verdict, score, reason and outcome when
+	// e.Outcome ranks higher. A record with an empty MessageID is never
+	// merged.
+	InsertSpamLog(ctx context.Context, e SpamLogEntry, mergeSince time.Time) error
+	// ListSpamLog returns the records matching f, newest first.
+	ListSpamLog(ctx context.Context, f SpamLogFilter) ([]SpamLogEntry, error)
+	// SpamLogStats aggregates the records matching f.
+	SpamLogStats(ctx context.Context, f SpamStatsFilter) (SpamStats, error)
+	// DeleteSpamLogBefore removes up to limit records older than cutoff,
+	// with their recipients, and returns the number removed.
+	DeleteSpamLogBefore(ctx context.Context, cutoff time.Time, limit int) (int, error)
+
 	// UpsertCalendarEventLink inserts or replaces the link keyed by
 	// (l.PrincipalID, l.Provider, l.ICalUID); UpdatedAt is set to now.
 	// Returns ErrNotFound when the principal does not exist.

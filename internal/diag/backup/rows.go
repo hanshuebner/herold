@@ -1600,3 +1600,29 @@ type DataConversionRow struct {
 	Name          string `json:"name"`
 	CompletedAtUs int64  `json:"completed_at_us"`
 }
+
+// SpamLogRow mirrors one row of spam_log (issue #626, migration 0132).
+type SpamLogRow struct {
+	ID               int64    `json:"id"`
+	AtUs             int64    `json:"at_us"`
+	Source           string   `json:"source"`
+	Verdict          string   `json:"verdict"`
+	Score            *float64 `json:"score"`
+	Outcome          string   `json:"outcome"`
+	Reason           string   `json:"reason"`
+	DeliveryOverride string   `json:"delivery_override"`
+	Sender           string   `json:"sender"`
+	SenderDomain     string   `json:"sender_domain"`
+	Subject          string   `json:"subject"`
+	MessageIDHeader  string   `json:"message_id_header"`
+}
+
+// SpamLogRecipientRow mirrors one row of spam_log_recipients (issue
+// #626, migration 0132).
+type SpamLogRecipientRow struct {
+	LogID   int64  `json:"log_id"`
+	Address string `json:"address"`
+	Domain  string `json:"domain"`
+	AtUs    int64  `json:"at_us"`
+	IsSpam  bool   `json:"is_spam"`
+}

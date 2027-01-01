@@ -611,6 +611,9 @@ func Run(t *testing.T, f Factory) {
 		{"ReconcileIdPGrants_FullLifecycle", testReconcileIdPGrants_FullLifecycle},
 		{"SweepStaleIdPGrants", testSweepStaleIdPGrants},
 		// -- System events ring-buffer (REQ-ADM-304, migration 0073, re #142) --
+		{"SpamLog_ListFilterScopePage", testSpamLog_ListFilterScopePage},
+		{"SpamLog_Stats", testSpamLog_Stats},
+		{"SpamLog_MergeAndRetention", testSpamLog_MergeAndRetention},
 		{"SystemEvents_AppendList", testSystemEvents_AppendList},
 		{"SystemEvents_NewestFirst", testSystemEvents_NewestFirst},
 		{"SystemEvents_EvictByCap", testSystemEvents_EvictByCap},

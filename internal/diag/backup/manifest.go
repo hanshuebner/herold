@@ -1039,7 +1039,12 @@ const CurrentBackupVersion = 1
 //	oidc_providers.second_factor and second_factor_amr (the per-provider
 //	"counts as second factor" setting). No new table; OIDCProviderRow
 //	gains the two fields.
-const CurrentSchemaVersion = 131
+
+// 132 — 0132_spam_log.sql (issue #626). Adds spam_log (one record per
+//
+//	classified message) and spam_log_recipients (FK to spam_log, ON
+//	DELETE CASCADE). New tables; SpamLogRow and SpamLogRecipientRow.
+const CurrentSchemaVersion = 132
 
 // Manifest is the metadata block written to <bundle>/manifest.json. It
 // summarises the backup so operators (and the verify subcommand) can
@@ -1303,4 +1308,8 @@ var TableNames = []string{
 	"calendar_event_links",
 	// Completed data conversions (issue #596, migration 0128). No FK.
 	"data_conversions",
+	// Spam log (issue #626, migration 0132); recipients after their log
+	// rows.
+	"spam_log",
+	"spam_log_recipients",
 }

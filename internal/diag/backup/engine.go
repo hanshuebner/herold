@@ -184,6 +184,8 @@ var tableReg = map[string]tableDesc{
 	"calendar_grants":            {&CalendarGrantRow{}, "principal_id, provider"},
 	"calendar_event_links":       {&CalendarEventLinkRow{}, "principal_id, provider, ical_uid"},
 	"data_conversions":           {&DataConversionRow{}, "name"},
+	"spam_log":                   {&SpamLogRow{}, "id"},
+	"spam_log_recipients":        {&SpamLogRecipientRow{}, "log_id, address"},
 }
 
 // colName extracts the SQL column name from a struct field's json tag.
