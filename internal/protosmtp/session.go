@@ -1319,15 +1319,23 @@ func (sess *session) resetEnvelope() {
 	// Clean up any in-flight spill file before zeroing the struct so
 	// the handle and the path are both closed/removed on every path
 	// (RSET, rejection, error, successful delivery).
-	if sess.envelope.spill != nil {
-		name := sess.envelope.spill.Name()
-		_ = sess.envelope.spill.Close()
-		_ = os.Remove(name)
-	}
+	sess.releaseSpill()
 	sess.envelope = envelope{}
 	if sess.st == stateEnvelope || sess.st == stateRecipients {
 		sess.st = stateGreeted
 	}
+}
+
+// releaseSpill closes and removes the spill file of the current
+// transaction, if it has one.
+func (sess *session) releaseSpill() {
+	if sess.envelope.spill == nil {
+		return
+	}
+	name := sess.envelope.spill.Name()
+	_ = sess.envelope.spill.Close()
+	_ = os.Remove(name)
+	sess.envelope.spill = nil
 }
 
 // writeReply writes a single-line reply and flushes later at the

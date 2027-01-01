@@ -468,12 +468,15 @@ func (sess *session) finishMessageWithBlob(
 
 // recordSpamOutcome writes the spam-log record of the classified message
 // of the current transaction (REQ-FILT-150). The reply is flushed first,
-// so the write adds nothing to the time the sender waits for it. Nothing
-// is recorded when no classifier call was made.
+// so the write adds nothing to the time the sender waits for it. The spill
+// file is removed before the flush: once the sender has the reply, nothing
+// of the message is left in the temp directory. Nothing is recorded when
+// no classifier call was made.
 func (sess *session) recordSpamOutcome(ctx context.Context, msg mailparse.Message, classification spam.Classification) {
 	if !sess.spamAttempted {
 		return
 	}
+	sess.releaseSpill()
 	if sess.writer != nil {
 		// A flush failure surfaces on the session's next flush.
 		_ = sess.writer.Flush()
