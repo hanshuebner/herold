@@ -46,7 +46,7 @@ func TestInternalize_FailedFetchRetainsStateForRetry(t *testing.T) {
 		t.Fatalf("FailedImageTemplate should retain the origin URL for retry")
 	}
 	// The delivered body must NOT contain the origin URL anywhere.
-	if strings.Contains(string(out), url) {
+	if strings.Contains(storedText(t, out), url) {
 		t.Fatalf("origin URL leaked into delivered body: %q", url)
 	}
 	roundTripEncode(t, sum)
@@ -112,13 +112,13 @@ func TestRetryFailedImages_Succeeds(t *testing.T) {
 	if len(result.StillFailedURLs) != 0 {
 		t.Fatalf("StillFailedURLs: want none, got %v", result.StillFailedURLs)
 	}
-	if strings.Contains(string(out2), url) {
+	if strings.Contains(storedText(t, out2), url) {
 		t.Fatalf("origin URL leaked into retried body: %q", url)
 	}
-	if strings.Contains(string(out2), PlaceholderDataURI) {
+	if strings.Contains(storedText(t, out2), PlaceholderDataURI) {
 		t.Fatalf("placeholder should have been replaced by the real image after a successful retry")
 	}
-	if !strings.Contains(string(out2), "cid:") {
+	if !strings.Contains(storedText(t, out2), "cid:") {
 		t.Fatalf("expected a cid: reference for the newly-internalized image")
 	}
 	if !bytes.Contains(out2, pngBytes()) {
@@ -169,7 +169,7 @@ func TestRetryFailedImages_StillFailing(t *testing.T) {
 	if !bytes.Equal(out1, out2) {
 		t.Fatalf("expected unchanged body when retry improves nothing")
 	}
-	if strings.Contains(string(out2), url) {
+	if strings.Contains(storedText(t, out2), url) {
 		t.Fatalf("origin URL leaked into unchanged body: %q", url)
 	}
 	// A retry that still fails must aggregate the per-outcome tally

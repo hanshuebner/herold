@@ -248,6 +248,8 @@ func (s *Server) IngestBytes(ctx context.Context, req IngestRequest) error {
 			slog.String("subsystem", "protosmtp"),
 			slog.String("source", source),
 			slog.Bool("modified", sum.Modified),
+			slog.String("not_eligible", sum.NotEligibleReason),
+			slog.String("parse_error", sum.ParseError),
 			slog.Int("candidates", sum.Candidates),
 			slog.Int("internalized", sum.Internalized),
 			slog.Int("failed", sum.Failed))

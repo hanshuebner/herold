@@ -13,8 +13,10 @@ package internalizeworker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -471,7 +473,14 @@ func (w *Worker) processOne(ctx context.Context, id store.MessageID) processOutc
 // (REQ-EXTIMG-93..98) without the Email/get glue. Returns the
 // per-message result so processOne can roll it up into the batch
 // summary (REQ-EXTIMG-BG-INTERNAL-50).
-func (w *Worker) internalize(ctx context.Context, m store.Message) (processResult, error) {
+func (w *Worker) internalize(ctx context.Context, m store.Message) (result processResult, err error) {
+	// A panic is a failure of this message: processOne clears its
+	// pending flag, so a restart does not run into it again.
+	defer func() {
+		if r := recover(); r != nil {
+			result, err = resultFailed, fmt.Errorf("panic: %v", r)
+		}
+	}()
 	rc, err := w.store.Blobs().Get(ctx, m.Blob.Hash)
 	if err != nil {
 		return resultFailed, err
@@ -486,6 +495,11 @@ func (w *Worker) internalize(ctx context.Context, m store.Message) (processResul
 		return resultFailed, ierr
 	}
 	if !sum.Modified {
+		if sum.ParseError != "" || strings.HasPrefix(sum.NotEligibleReason, "not rewritten") {
+			w.logger.LogAttrs(ctx, slog.LevelWarn, "extimg-worker: message left unchanged",
+				slog.Uint64("message_id", uint64(m.ID)),
+				slog.String("reason", sum.NotEligibleReason+sum.ParseError))
+		}
 		// Nothing to do — clear the flag and move on.
 		if err := w.store.Meta().ClearMessageInternalizePending(ctx, m.ID); err != nil {
 			return resultFailed, err

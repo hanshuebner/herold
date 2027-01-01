@@ -326,11 +326,11 @@ func TestInternalize_FailedFetchPlaceholdered(t *testing.T) {
 		t.Fatalf("Modified must be true: body was placeholderified")
 	}
 	// The original URL must NOT appear in the rewritten body.
-	if strings.Contains(string(out), url) {
+	if strings.Contains(storedText(t, out), url) {
 		t.Fatalf("original URL leaked into rewritten body: %q", url)
 	}
 	// The placeholder must appear.
-	if !strings.Contains(string(out), PlaceholderDataURI) {
+	if !strings.Contains(storedText(t, out), PlaceholderDataURI) {
 		t.Fatalf("placeholder data URI not found in rewritten body")
 	}
 }
@@ -390,15 +390,15 @@ func TestInternalize_PartialSuccessPlaceholdersFailures(t *testing.T) {
 		t.Fatalf("Modified must be true")
 	}
 	// The failing URL must be gone.
-	if strings.Contains(string(out), failURL) {
+	if strings.Contains(storedText(t, out), failURL) {
 		t.Fatalf("failing URL %q survived in rewritten body", failURL)
 	}
 	// The placeholder must be present (for the failing URL).
-	if !strings.Contains(string(out), PlaceholderDataURI) {
+	if !strings.Contains(storedText(t, out), PlaceholderDataURI) {
 		t.Fatalf("placeholder data URI not found in rewritten body")
 	}
 	// At least one cid: should be present (for the successful URL).
-	if !strings.Contains(string(out), "cid:") {
+	if !strings.Contains(storedText(t, out), "cid:") {
 		t.Fatalf("expected at least one cid: reference, got body: %q", string(out)[:min(400, len(out))])
 	}
 }
@@ -1002,3 +1002,25 @@ var (
 	_ = url.Parse
 	_ = netip.Addr{}
 )
+
+// storedText returns the message bytes followed by every decoded text
+// part, so that a URL or data URI is found whatever the transfer
+// encoding.
+func storedText(t *testing.T, raw []byte) string {
+	t.Helper()
+	msg, err := mailparse.Parse(bytes.NewReader(raw), mailparse.NewLenientParseOptions())
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	var sb strings.Builder
+	sb.Write(raw)
+	var walk func(p mailparse.Part)
+	walk = func(p mailparse.Part) {
+		sb.WriteString(p.Text)
+		for _, c := range p.Children {
+			walk(c)
+		}
+	}
+	walk(msg.Body)
+	return sb.String()
+}

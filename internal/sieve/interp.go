@@ -86,6 +86,9 @@ type Action struct {
 	// matching tags (RFC 5703 §4.3); the delivery rewrite renders
 	// them as Subject / From overrides on the resulting message.
 	ReplaceBody []byte
+	// ReplaceMIME marks ReplaceBody as a MIME entity (`replace :mime`);
+	// otherwise it is UTF-8 plain text.
+	ReplaceMIME bool
 	// ReplaceSubject overrides the message Subject when set via
 	// `replace :subject "..."`.
 	ReplaceSubject string
@@ -1087,9 +1090,8 @@ func (s *state) replace(c Command) error {
 			case ":mime":
 				// The :mime modifier signals that the replacement
 				// payload is itself a MIME entity (RFC 5703 §4.3).
-				// Either way the delivery rewrite stores the bytes
-				// verbatim; the flag is recorded for completeness but
-				// does not change behaviour.
+				// The delivery rewrite stores its bytes verbatim.
+				a.ReplaceMIME = true
 			}
 		case ArgString:
 			if !bodySeen {

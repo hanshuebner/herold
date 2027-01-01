@@ -1,51 +1,21 @@
 package extimg
 
-// InternalizeReader is the Phase 2c streaming rewrite (REQ-STORE-17/19).
-// It avoids the enmime ReadEnvelope + Builder round-trip that materialises
-// every MIME part (including large attachments) in RAM.
+// InternalizeReader rewrites a message by splicing: the received bytes
+// are kept, and only these ranges change (REQ-STORE-17/19):
 //
-// Design:
-//   - src is an io.ReaderAt over the assembled message bytes passed to
-//     mailparse.Parse.
-//   - Every text/html leaf in the message (not just the first) is scanned
-//     for external image references and rewritten via rewriteHTML /
-//     RewriteForPlaceholder, QP-encoded, using its own Part.Text (already
-//     in RAM, bounded by 1 MiB).
-//   - For every other leaf: raw CTE-encoded bytes are streamed verbatim via
-//     Part.RawBody, never decoded or re-encoded.
-//   - Multipart containers are reconstructed from the parsed Part tree using
-//     original boundary strings from the Content-Type header.
-//   - New fetched images are appended as inline parts exactly once each
-//     (issue #324): at the lowest multipart/related container that
-//     encloses every HTML leaf referencing that image, or -- when no
-//     such container exists -- at a synthetic multipart/related wrapped
-//     around the lowest common ancestor of those leaves. Every
-//     referencing HTML leaf's src is rewritten to the same cid:.
+//   - the top-level DKIM-Signature, Authentication-Results and
+//     X-Herold-Body-Modified fields;
+//   - the body, Content-Type and Content-Transfer-Encoding of each HTML
+//     body part that references an external image;
+//   - the fetched images, each added once (issue #324): inside the
+//     multipart/related that is the lowest common ancestor of the parts
+//     referencing it, else in a multipart/related wrapped around that
+//     ancestor.
 //
-// MIME reconstruction contract:
-//
-//	buildPartContent / buildMultipartBody return (bodyReaders, contentType,
-//	contentTransferEncoding, err). Both callers use this differently:
-//
-//	  buildMsgReaders (top-level): emits all message headers from msg.Headers,
-//	  plus MIME-Version, Content-Type and CTE from partHeaders, then \r\n,
-//	  then bodyReaders. If the message root itself is the placement point
-//	  for an image group, the whole body is wrapped in a synthetic
-//	  multipart/related first.
-//
-//	  buildChildPartBlock (child): returns a self-contained block (its own
-//	  Content-Type/CTE header lines + blank line + body); the caller
-//	  prepends --boundary\r\n. If the child's own path is the placement
-//	  point for an image group not already consumed by an enclosing
-//	  multipart/related, the block is wrapped in a synthetic
-//	  multipart/related before being returned.
-//
-// Placement bookkeeping: `groups` maps a tree path (see pathKey) to the
-// inline image parts to emit there. buildMultipartBody consumes (deletes)
-// its own path's entry directly when the container is multipart/related.
-// Every other node consults `groups` for its own path after building its
-// normal content and wraps if an entry remains -- so each entry is
-// consumed exactly once, guaranteeing each image is emitted exactly once.
+// HTML attachments and signed or encrypted subtrees are left alone. The
+// result is parsed again and compared with the original; whenever the
+// rewrite cannot be shown to keep the message whole, the original is
+// returned unchanged.
 
 import (
 	"bytes"
@@ -56,7 +26,6 @@ import (
 	"fmt"
 	"io"
 	"mime"
-	"mime/quotedprintable"
 	"strings"
 	"time"
 
@@ -71,12 +40,14 @@ type htmlLeafRef struct {
 }
 
 // collectHTMLLeaves walks p depth-first, left-to-right, and returns every
-// text/html leaf (Children == 0) with non-empty decoded Text, in document
-// order. This traversal order must match the rebuild walk in
-// buildMultipartBody/buildPartContent exactly, since InternalizeReader
-// correlates leafHTML[i] to the i-th HTML leaf visited during rebuild via
-// a monotonic cursor rather than by re-matching Part values.
+// text/html body part with non-empty decoded Text, in document order.
+// Attachments and signed or encrypted subtrees are not body parts.
 func collectHTMLLeaves(p mailparse.Part, path []int) []htmlLeafRef {
+	switch ct := strings.ToLower(p.ContentType); {
+	case p.Disposition == mailparse.DispositionAttachment,
+		ct == "multipart/signed", ct == "multipart/encrypted":
+		return nil
+	}
 	if len(p.Children) == 0 {
 		if strings.EqualFold(p.ContentType, "text/html") && p.Text != "" {
 			return []htmlLeafRef{{Path: append([]int(nil), path...), Part: p}}
@@ -138,7 +109,7 @@ func commonPrefix(a, b []int) []int {
 
 // InternalizeReader rewrites the message referenced by src using the
 // pre-parsed mailparse.Message for structure. Returns a streaming io.Reader
-// of the rebuilt message, the audit summary, and any fatal error.
+// of the rewritten message, the audit summary, and any fatal error.
 func InternalizeReader(
 	ctx context.Context,
 	src io.ReaderAt,
@@ -146,7 +117,15 @@ func InternalizeReader(
 	msg mailparse.Message,
 	cfg Config,
 	verdict DKIMVerdict,
-) (io.Reader, AuditSummary, error) {
+) (out io.Reader, sum AuditSummary, err error) {
+	// A panic on a hostile message keeps the original.
+	defer func() {
+		if r := recover(); r != nil {
+			out, err = io.NewSectionReader(src, 0, srcSize), nil
+			sum = AuditSummary{Mode: cfg.Mode, OriginalSize: int(srcSize), RewrittenSize: int(srcSize),
+				ParseError: fmt.Sprintf("not rewritten: panic: %v", r)}
+		}
+	}()
 	cfg.resolveOptional()
 	if err := cfg.validate(); err != nil {
 		return io.NewSectionReader(src, 0, srcSize), AuditSummary{
@@ -155,11 +134,20 @@ func InternalizeReader(
 		}, nil
 	}
 	start := time.Now()
-	sum := AuditSummary{
+	sum = AuditSummary{
 		Mode:          cfg.Mode,
 		OriginalSize:  int(srcSize),
 		RewrittenSize: int(srcSize),
 		FailureCounts: map[FetchOutcome]int{},
+	}
+
+	unchanged := func(reason string) (io.Reader, AuditSummary, error) {
+		sum.NotEligibleReason = reason
+		// Nothing of a declined rewrite is stored or retried.
+		sum.Internalized, sum.Placeholdered = 0, 0
+		sum.FailedURLs, sum.FailedImageTemplate = nil, nil
+		sum.WallClock = time.Since(start)
+		return io.NewSectionReader(src, 0, srcSize), sum, nil
 	}
 
 	if cfg.Mode == ModePassthrough {
@@ -175,6 +163,13 @@ func InternalizeReader(
 		return io.NewSectionReader(src, 0, srcSize), sum, nil
 	}
 	sum.HTMLPartsScanned = len(leaves)
+	total := 0
+	for _, lf := range leaves {
+		total += len(lf.Part.Text)
+		if lf.Part.TextTruncated || total > MaxRewriteHTMLBytes {
+			return unchanged("not rewritten: HTML over the rewrite size limit")
+		}
+	}
 
 	// Extract candidates per leaf (so each leaf's own references are
 	// known for placement below) and fetch the message-wide deduplicated
@@ -184,6 +179,11 @@ func InternalizeReader(
 	var allCands []candidate
 	for i, lf := range leaves {
 		cs, cerr := extractCandidates([]byte(lf.Part.Text))
+		if cerr == nil && len(cs) > 0 {
+			if why := unrewritable(lf.Part); why != "" {
+				return unchanged("not rewritten: " + why)
+			}
+		}
 		if cerr != nil {
 			sum.ParseError = cerr.Error()
 			sum.WallClock = time.Since(start)
@@ -227,20 +227,19 @@ func InternalizeReader(
 		sum.NotEligibleReason = "no_successful_fetches"
 	}
 
-	// Rewrite each leaf's own HTML using the shared cidMap, and collect
-	// failed-URL / placeholder bookkeeping across all leaves (the
-	// single-leaf equivalent of the matching pass in internalize.go's
-	// Internalize).
-	leafHTML := make([][]byte, len(leaves))
+	// Rewrite the HTML of each leaf that references an external image,
+	// and collect failed-URL / placeholder bookkeeping.
+	leafHTML := map[int][]byte{}
 	var failedURLs []string
 	failedSeen := map[string]bool{}
 	var failedTemplate []byte
 	for i, lf := range leaves {
+		if len(leafCands[i]) == 0 {
+			continue
+		}
 		rw, rerr := rewriteHTML([]byte(lf.Part.Text), cidMap)
 		if rerr != nil {
-			sum.ParseError = rerr.Error()
-			sum.WallClock = time.Since(start)
-			return io.NewSectionReader(src, 0, srcSize), sum, nil
+			return unchanged("not rewritten: " + rerr.Error())
 		}
 		if sum.Failed > 0 {
 			if fc, ferr := extractCandidates(rw); ferr == nil {
@@ -256,9 +255,8 @@ func InternalizeReader(
 					// still carry failed URLs, the first one found
 					// stands in for the whole message, matching
 					// RetryFailedImages' existing single-html-template
-					// assumption (internal/extimg/retry.go rebuilds via
-					// enmime.Builder, which itself only ever produces
-					// one HTML body).
+					// assumption (internal/extimg/retry.go splices
+					// the template into one HTML leaf).
 					failedTemplate = append([]byte(nil), rw...)
 				}
 			}
@@ -292,406 +290,32 @@ func InternalizeReader(
 		groups[key] = append(groups[key], in)
 	}
 
-	outReaders, err := buildMsgReaders(src, msg, leafHTML, groups, cfg, verdict)
-	if err != nil {
-		sum.ParseError = err.Error()
-		sum.WallClock = time.Since(start)
-		return io.NewSectionReader(src, 0, srcSize), sum, nil
+	edits := map[string]leafEdit{}
+	for i, html := range leafHTML {
+		edits[pathKey(leaves[i].Path)] = leafEdit{part: leaves[i].Part, html: html}
+	}
+	rewritten, serr := splice(src, srcSize, msg, edits, groups, cfg, verdict)
+	if serr != nil {
+		return unchanged("not rewritten: " + serr.Error())
 	}
 
 	sum.Modified = true
 	sum.RewrittenSize = 0 // caller updates from blob size after Blobs().Put
 	sum.WallClock = time.Since(start)
-	return io.MultiReader(outReaders...), sum, nil
-}
-
-// buildMsgReaders assembles the complete rewritten message as a slice of
-// io.Readers. The message structure is:
-//
-//	[non-structural message headers]
-//	MIME-Version: 1.0\r\n
-//	Content-Type: <topCT>\r\n
-//	[Content-Transfer-Encoding: <topCTE>\r\n — if non-empty]
-//	Authentication-Results: ...\r\n
-//	X-Herold-Body-Modified: ...\r\n
-//	\r\n
-//	[body readers]
-func buildMsgReaders(
-	src io.ReaderAt,
-	msg mailparse.Message,
-	leafHTML [][]byte,
-	groups map[string][]inlinePart,
-	cfg Config,
-	verdict DKIMVerdict,
-) ([]io.Reader, error) {
-	cursor := 0
-	bodyReaders, topCT, topCTE, err := buildPartContent(src, msg.Body, nil, leafHTML, &cursor, groups)
-	if err != nil {
-		return nil, err
-	}
-
-	// The message root is the placement point for an image group only
-	// when every leaf referencing that image sits in a different
-	// top-level subtree (their LCA is the root) and the root is not
-	// itself already multipart/related -- buildMultipartBody consumes
-	// its own group in place when it is. Wrap the whole body once.
-	if imgs := groups[pathKey(nil)]; len(imgs) > 0 {
-		delete(groups, pathKey(nil))
-		inner := assembleSelfContained(topCT, topCTE, bodyReaders)
-		topCT, bodyReaders = wrapInRelated(inner, imgs)
-		topCTE = ""
-	}
-
-	var hdrBuf bytes.Buffer
-
-	// Emit non-structural, non-dropped top-level message headers.
-	for _, key := range msg.Headers.Keys() {
-		if isMsgDroppedHeader(key, cfg) {
-			continue
-		}
-		for _, v := range msg.Headers.GetAll(key) {
-			fmt.Fprintf(&hdrBuf, "%s: %s\r\n", key, v)
-		}
-	}
-
-	hdrBuf.WriteString("MIME-Version: 1.0\r\n")
-	fmt.Fprintf(&hdrBuf, "Content-Type: %s\r\n", topCT)
-	if topCTE != "" {
-		fmt.Fprintf(&hdrBuf, "Content-Transfer-Encoding: %s\r\n", topCTE)
-	}
-
-	host := cfg.HostHeader
-	if host == "" {
-		host = "herold"
-	}
-	fmt.Fprintf(&hdrBuf, "Authentication-Results: %s\r\n", buildAuthResults(host, verdict))
-	hdrBuf.WriteString("X-Herold-Body-Modified: image-internalization\r\n")
-	hdrBuf.WriteString("\r\n") // header/body separator
-
-	var out []io.Reader
-	out = append(out, &hdrBuf)
-	out = append(out, bodyReaders...)
-	return out, nil
+	return bytes.NewReader(rewritten), sum, nil
 }
 
 // isMsgDroppedHeader returns true for top-level message headers that the
-// streaming rebuilder replaces or omits.
+// rewrite replaces or omits.
 func isMsgDroppedHeader(name string, cfg Config) bool {
 	switch strings.ToLower(name) {
-	case "mime-version", "content-type", "content-transfer-encoding":
-		// Re-emitted by buildMsgReaders from topCT/topCTE.
-		return true
-	case "authentication-results":
-		// Re-stamped by buildMsgReaders.
+	case "authentication-results", "x-herold-body-modified":
+		// Re-stamped by the rewrite.
 		return true
 	case "dkim-signature":
 		return cfg.DKIM != DKIMKeep
 	}
 	return false
-}
-
-// buildPartContent returns (bodyReaders, contentType, contentTransferEncoding, error)
-// for a MIME Part. This is the TOP-LEVEL variant: the caller emits Content-Type
-// and CTE as message headers, and bodyReaders contains only the raw body bytes
-// (no headers, no blank line — those come from the caller).
-//
-// For multipart parts, bodyReaders is the multipart body (starting with
-// --boundary). No CTE is needed (multipart parts have no CTE).
-//
-// For text/html parts, bodyReaders is the QP-encoded HTML. CTE = "quoted-printable".
-//
-// For other leaf parts, bodyReaders streams raw body via RawBody. CTE = original.
-func buildPartContent(
-	src io.ReaderAt,
-	p mailparse.Part,
-	path []int,
-	leafHTML [][]byte,
-	cursor *int,
-	groups map[string][]inlinePart,
-) (bodyReaders []io.Reader, contentType string, contentTransferEncoding string, err error) {
-	ct := strings.ToLower(strings.TrimSpace(p.ContentType))
-
-	switch {
-	case ct == "text/html" && len(p.Children) == 0:
-		charset := p.Charset
-		if charset == "" {
-			charset = "utf-8"
-		}
-		contentType = fmt.Sprintf("text/html; charset=%q", charset)
-		contentTransferEncoding = "quoted-printable"
-		bodyReaders, err = encodeHTMLBody(nextLeafHTML(leafHTML, cursor))
-		if err != nil {
-			return nil, "", "", err
-		}
-		return bodyReaders, contentType, contentTransferEncoding, nil
-
-	case strings.HasPrefix(ct, "multipart/"):
-		readers, mct, merr := buildMultipartBody(src, p, path, leafHTML, cursor, groups)
-		if merr != nil {
-			return nil, "", "", merr
-		}
-		return readers, mct, "", nil
-
-	default:
-		// Raw leaf. For top-level this is unusual (message/rfc822 or similar).
-		rawReader, rerr := p.RawBody(src)
-		if rerr != nil {
-			return nil, "", "", fmt.Errorf("extimg: top-level RawBody: %w", rerr)
-		}
-		rawCT := p.Headers.Get("Content-Type")
-		if rawCT == "" {
-			rawCT = p.ContentType
-		}
-		if rawCT == "" {
-			rawCT = "application/octet-stream"
-		}
-		return []io.Reader{rawReader}, rawCT, p.ContentTransferEncoding, nil
-	}
-}
-
-// nextLeafHTML returns leafHTML[*cursor] and advances the cursor. The
-// cursor tracks which HTML leaf is currently being rendered; it advances
-// in the same depth-first order collectHTMLLeaves used to populate
-// leafHTML, so the two stay correlated without re-matching Part values.
-func nextLeafHTML(leafHTML [][]byte, cursor *int) []byte {
-	rw := leafHTML[*cursor]
-	*cursor++
-	return rw
-}
-
-// encodeHTMLBody QP-encodes rewrittenHTML and returns [QP body reader].
-func encodeHTMLBody(rewrittenHTML []byte) ([]io.Reader, error) {
-	var qpBuf bytes.Buffer
-	qpw := quotedprintable.NewWriter(&qpBuf)
-	if _, werr := qpw.Write(rewrittenHTML); werr != nil {
-		return nil, fmt.Errorf("extimg: qp write: %w", werr)
-	}
-	if cerr := qpw.Close(); cerr != nil {
-		return nil, fmt.Errorf("extimg: qp close: %w", cerr)
-	}
-	return []io.Reader{&qpBuf}, nil
-}
-
-// assembleSelfContained builds a self-contained MIME part block (Content-Type
-// header, optional CTE header, blank line, body) from a top-level-style
-// (ct, cte, bodyReaders) triple -- the same shape buildChildPartBlock's
-// callers already produce -- so it can be wrapped by wrapInRelated like
-// any other self-contained block.
-func assembleSelfContained(ct, cte string, bodyReaders []io.Reader) []io.Reader {
-	var hdrBuf bytes.Buffer
-	fmt.Fprintf(&hdrBuf, "Content-Type: %s\r\n", ct)
-	if cte != "" {
-		fmt.Fprintf(&hdrBuf, "Content-Transfer-Encoding: %s\r\n", cte)
-	}
-	hdrBuf.WriteString("\r\n")
-	out := []io.Reader{&hdrBuf}
-	out = append(out, bodyReaders...)
-	return out
-}
-
-// wrapInRelated wraps innerBlock -- a self-contained MIME part block (its
-// own Content-Type/CTE headers + blank line + body, no boundary markers)
-// -- as the sole content child of a new multipart/related container,
-// followed by images as additional children. Returns the new Content-Type
-// value and the body-only readers (starting with --boundary; the caller
-// supplies its own Content-Type header line for this new value).
-func wrapInRelated(innerBlock []io.Reader, images []inlinePart) (string, []io.Reader) {
-	boundary := sMakeBoundary()
-	ct := fmt.Sprintf("multipart/related; boundary=%q", boundary)
-
-	var open bytes.Buffer
-	fmt.Fprintf(&open, "--%s\r\n", boundary)
-
-	var sep bytes.Buffer
-	sep.WriteString("\r\n")
-
-	var imgBuf bytes.Buffer
-	appendInlineParts(&imgBuf, images, boundary)
-
-	var closeBuf bytes.Buffer
-	fmt.Fprintf(&closeBuf, "--%s--\r\n", boundary)
-
-	body := []io.Reader{&open}
-	body = append(body, innerBlock...)
-	body = append(body, &sep, &imgBuf, &closeBuf)
-	return ct, body
-}
-
-// buildMultipartBody builds the body content of a multipart/* part.
-// Returns (bodyReaders, contentType, error). bodyReaders starts with the
-// first boundary line. The caller emits any wrapping headers.
-func buildMultipartBody(
-	src io.ReaderAt,
-	p mailparse.Part,
-	path []int,
-	leafHTML [][]byte,
-	cursor *int,
-	groups map[string][]inlinePart,
-) ([]io.Reader, string, error) {
-	rawCT := p.Headers.Get("Content-Type")
-	boundary := extractMIMEBoundary(rawCT)
-	if boundary == "" {
-		// Degenerate: fall back to treating as leaf (no children emittable).
-		rawReader, rerr := p.RawBody(src)
-		if rerr != nil {
-			return nil, "", fmt.Errorf("extimg: multipart RawBody fallback: %w", rerr)
-		}
-		return []io.Reader{rawReader}, p.ContentType, nil
-	}
-
-	ct := strings.ToLower(strings.TrimSpace(p.ContentType))
-	isRelated := ct == "multipart/related"
-
-	var out []io.Reader
-
-	for i, child := range p.Children {
-		childCT := strings.ToLower(strings.TrimSpace(child.ContentType))
-		isHTMLChild := childCT == "text/html" && len(child.Children) == 0
-		childPath := appendPath(path, i)
-
-		// Build the child part as a self-contained block (all headers + blank
-		// line + body). Then prepend --boundary\r\n.
-		childBlock, berr := buildChildPartBlock(src, child, childPath, leafHTML, cursor, groups, isHTMLChild)
-		if berr != nil {
-			return nil, "", berr
-		}
-
-		var boundaryBuf bytes.Buffer
-		fmt.Fprintf(&boundaryBuf, "--%s\r\n", boundary)
-		out = append(out, &boundaryBuf)
-		out = append(out, childBlock...)
-
-		// Trailing CRLF before the next boundary (RFC 2046 §5.1.1).
-		var sepBuf bytes.Buffer
-		sepBuf.WriteString("\r\n")
-		out = append(out, &sepBuf)
-	}
-
-	// For multipart/related: append any images placed at this exact
-	// container (issue #324: consumed here, in place, so no ancestor or
-	// descendant re-emits the same image).
-	if isRelated {
-		if imgs := groups[pathKey(path)]; len(imgs) > 0 {
-			delete(groups, pathKey(path))
-			var inBuf bytes.Buffer
-			appendInlineParts(&inBuf, imgs, boundary)
-			out = append(out, &inBuf)
-		}
-	}
-
-	var closeBuf bytes.Buffer
-	fmt.Fprintf(&closeBuf, "--%s--\r\n", boundary)
-	out = append(out, &closeBuf)
-
-	outCT := rebuildMultipartCT(p, boundary)
-	return out, outCT, nil
-}
-
-// buildChildPartBlock builds a self-contained MIME part block:
-// [part headers (all headers, including Content-Type)] + [\r\n] + [body readers].
-// This is for children of a multipart/* container; the caller prepends --boundary\r\n.
-//
-// After building the child's normal content, checks whether path is the
-// placement point for an image group nothing upstream has consumed yet
-// (issue #324) -- e.g. the child is the single HTML leaf referencing an
-// image, or a non-related container that is the lowest common ancestor of
-// several referencing leaves -- and wraps the block in a synthetic
-// multipart/related if so.
-func buildChildPartBlock(
-	src io.ReaderAt,
-	p mailparse.Part,
-	path []int,
-	leafHTML [][]byte,
-	cursor *int,
-	groups map[string][]inlinePart,
-	isHTMLChild bool,
-) ([]io.Reader, error) {
-	var block []io.Reader
-	var err error
-	if isHTMLChild {
-		block, err = buildHTMLChildBlock(p, leafHTML, cursor)
-	} else if len(p.Children) > 0 {
-		block, err = buildMultipartChildBlock(src, p, path, leafHTML, cursor, groups)
-	} else {
-		block, err = buildRawChildBlock(src, p)
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	if imgs := groups[pathKey(path)]; len(imgs) > 0 {
-		delete(groups, pathKey(path))
-		newCT, newBody := wrapInRelated(block, imgs)
-		block = assembleSelfContained(newCT, "", newBody)
-	}
-	return block, nil
-}
-
-// buildHTMLChildBlock builds a self-contained MIME part block for a
-// text/html leaf: its own rewritten content, QP-encoded, with no
-// placement decision -- the caller (buildChildPartBlock) wraps in a
-// synthetic multipart/related if this leaf's own path turns out to be an
-// image's placement point.
-func buildHTMLChildBlock(p mailparse.Part, leafHTML [][]byte, cursor *int) ([]io.Reader, error) {
-	charset := p.Charset
-	if charset == "" {
-		charset = "utf-8"
-	}
-	var qpBuf bytes.Buffer
-	qpw := quotedprintable.NewWriter(&qpBuf)
-	if _, werr := qpw.Write(nextLeafHTML(leafHTML, cursor)); werr != nil {
-		return nil, fmt.Errorf("extimg: qp write: %w", werr)
-	}
-	if cerr := qpw.Close(); cerr != nil {
-		return nil, fmt.Errorf("extimg: qp close: %w", cerr)
-	}
-	var hdrBuf bytes.Buffer
-	fmt.Fprintf(&hdrBuf, "Content-Type: text/html; charset=%q\r\n", charset)
-	hdrBuf.WriteString("Content-Transfer-Encoding: quoted-printable\r\n")
-	hdrBuf.WriteString("\r\n")
-	return []io.Reader{&hdrBuf, &qpBuf}, nil
-}
-
-// buildMultipartChildBlock builds a self-contained MIME part block for a
-// multipart/* child. Returns (CT-header + blank-line + body readers).
-func buildMultipartChildBlock(
-	src io.ReaderAt,
-	p mailparse.Part,
-	path []int,
-	leafHTML [][]byte,
-	cursor *int,
-	groups map[string][]inlinePart,
-) ([]io.Reader, error) {
-	bodyReaders, ct, berr := buildMultipartBody(src, p, path, leafHTML, cursor, groups)
-	if berr != nil {
-		return nil, berr
-	}
-	var hdrBuf bytes.Buffer
-	fmt.Fprintf(&hdrBuf, "Content-Type: %s\r\n", ct)
-	hdrBuf.WriteString("\r\n")
-	result := []io.Reader{&hdrBuf}
-	result = append(result, bodyReaders...)
-	return result, nil
-}
-
-// buildRawChildBlock builds a self-contained MIME part block for a non-HTML
-// leaf child. All headers from p.Headers are preserved verbatim (including
-// Content-Type with full parameters). Returns (all-headers + blank-line +
-// raw body via SectionReader).
-func buildRawChildBlock(src io.ReaderAt, p mailparse.Part) ([]io.Reader, error) {
-	var hdrBuf bytes.Buffer
-	for _, key := range p.Headers.Keys() {
-		for _, v := range p.Headers.GetAll(key) {
-			fmt.Fprintf(&hdrBuf, "%s: %s\r\n", key, v)
-		}
-	}
-	hdrBuf.WriteString("\r\n")
-
-	rawReader, rerr := p.RawBody(src)
-	if rerr != nil {
-		return nil, fmt.Errorf("extimg: RawBody: %w", rerr)
-	}
-	return []io.Reader{&hdrBuf, rawReader}, nil
 }
 
 // appendInlineParts writes MIME parts for newly-fetched inline images into w.
@@ -724,19 +348,6 @@ func extractMIMEBoundary(rawCT string) string {
 		return ""
 	}
 	return params["boundary"]
-}
-
-// rebuildMultipartCT builds a Content-Type value for a multipart container,
-// preserving the original type and boundary.
-func rebuildMultipartCT(p mailparse.Part, boundary string) string {
-	base := p.ContentType
-	if base == "" {
-		base = "multipart/mixed"
-	}
-	if sc := strings.IndexByte(base, ';'); sc >= 0 {
-		base = strings.TrimSpace(base[:sc])
-	}
-	return fmt.Sprintf("%s; boundary=%q", base, boundary)
 }
 
 // sMakeBoundary generates a unique MIME boundary for new multipart/related

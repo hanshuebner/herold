@@ -336,6 +336,13 @@ func applyReplace(raw []byte, a Action) []byte {
 	if a.ReplaceFrom != "" {
 		headers = setOrReplaceHeader(headers, "From", a.ReplaceFrom)
 	}
+	if !a.ReplaceMIME {
+		// The new body is the script's text, so the headers describing
+		// the old body are replaced along with it.
+		headers = setOrReplaceHeader(headers, "Content-Transfer-Encoding", "8bit")
+		headers = setOrReplaceHeader(headers, "Content-Type", "text/plain; charset=utf-8")
+		headers = setOrReplaceHeader(headers, "MIME-Version", "1.0")
+	}
 	out := append([]byte{}, headers...)
 	body := a.ReplaceBody
 	if !bytes.HasSuffix(body, []byte("\r\n")) {

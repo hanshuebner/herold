@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/hanshuebner/herold/internal/mailparse"
 )
 
 const baseRawMsg = "From: alice@example.com\r\n" +
@@ -452,5 +454,31 @@ func TestApplyMutations_Enclose_Stream(t *testing.T) {
 		if !strings.Contains(gs, want) {
 			t.Errorf("enclose stream missing %q\n--FULL--\n%s\n--END--", want, gs)
 		}
+	}
+}
+
+// A top-level replace writes the script's UTF-8 text, so the outer
+// headers must declare that text, whatever the original body was (re #622).
+func TestApplyMutations_Replace_DeclaresCharsetOfNewBody(t *testing.T) {
+	raw := "From: alice@example.com\r\n" +
+		"Subject: original\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: text/html;\r\n charset=iso-8859-1\r\n" +
+		"Content-Transfer-Encoding: base64\r\n" +
+		"\r\n" +
+		"PHA+b3JpZ2luYWw8L3A+\r\n"
+	want := "Per\u00e4l\u00e4 ersetzt = 100%\u00a0"
+	got, changed, err := ApplyMutationsBytes([]byte(raw), Outcome{Actions: []Action{
+		{Kind: ActionReplace, ReplaceBody: []byte(want)},
+	}})
+	if err != nil || !changed {
+		t.Fatalf("ApplyMutations: changed=%v err=%v", changed, err)
+	}
+	msg, err := mailparse.Parse(bytes.NewReader(got), mailparse.NewParseOptions())
+	if err != nil {
+		t.Fatalf("parse: %v\n%s", err, got)
+	}
+	if msg.Body.ContentType != "text/plain" || strings.TrimRight(msg.Body.Text, "\r\n") != want {
+		t.Errorf("body = %s %q, want text/plain %q", msg.Body.ContentType, msg.Body.Text, want)
 	}
 }

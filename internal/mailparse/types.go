@@ -234,6 +234,8 @@ type Part struct {
 
 	// rawOffset is the byte offset of this part's raw (CTE-encoded) body
 	// within the bytes passed to Parse. Zero for containers.
+	spanStart, spanBody, spanEnd int64
+
 	rawOffset int64
 	// rawLen is the byte length of this part's raw (CTE-encoded) body.
 	// Zero for containers.
@@ -263,6 +265,14 @@ func (p Part) IsMultipart() bool {
 // format=flowed (RFC 3676), case-insensitively.
 func (p Part) IsFlowed() bool {
 	return strings.EqualFold(p.Format, "flowed")
+}
+
+// Span returns the byte offsets of the part within the bytes passed to
+// Parse: the start of its header block, the start of its body and the
+// end of its body. For a multipart container the body holds the preamble,
+// the delimiters, the children and the epilogue.
+func (p Part) Span() (header, body, end int64) {
+	return p.spanStart, p.spanBody, p.spanEnd
 }
 
 // OpenBody returns a streaming reader that CTE-decodes and (for text parts)

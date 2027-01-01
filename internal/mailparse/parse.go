@@ -177,6 +177,9 @@ type mimeWalker struct {
 	raw       []byte
 	opts      *ParseOptions
 	partCount int // total parts allocated so far
+	// internalized is set while walking a message that carries the
+	// image-internalization marker (see mislabelledRewrite).
+	internalized bool
 }
 
 func (w *mimeWalker) nextPartIdx() (int, error) {
@@ -205,6 +208,8 @@ func (w *mimeWalker) parseMessage() (Message, error) {
 	}
 
 	hdrs := mimeHeaderToHeaders(textproto.MIMEHeader(nmsg.Header))
+
+	w.internalized = hasInternalizedMarker(hdrs)
 
 	// Locate the body start offset within w.raw.
 	bodyStart := findBodyStart(w.raw)
@@ -311,7 +316,11 @@ func (w *mimeWalker) parseEnclosedMessage(rawOff, rawLen int64, depth int) (Mess
 		bodyLen = 0
 	}
 
+	// The marker describes the message whose headers carry it.
+	outer := w.internalized
+	w.internalized = hasInternalizedMarker(hdrs)
 	body, perr := w.walkPart(hdrs, ct, ctParams, bodyStartAbs, bodyLen, depth, rawOff, bodyStartAbs)
+	w.internalized = outer
 	if perr != nil {
 		return Message{}, perr
 	}
@@ -365,6 +374,9 @@ func (w *mimeWalker) walkPart(hdrs Headers, ct string, ctParams map[string]strin
 		rawLen:                  rawBodyLen,
 		rawHeaderOffset:         rawHdrOff,
 		rawHeaderLen:            rawHdrEnd - rawHdrOff,
+		spanStart:               rawHdrOff,
+		spanBody:                rawBodyOff,
+		spanEnd:                 rawBodyOff + rawBodyLen,
 	}
 
 	// Multipart containers: recurse into children.
@@ -429,6 +441,11 @@ func (w *mimeWalker) walkPart(hdrs Headers, ct string, ctParams map[string]strin
 		return p, nil
 	}
 	rawBody := w.raw[rawBodyOff : rawBodyOff+rawBodyLen]
+
+	if w.internalized && ctLower == "text/html" && mislabelledRewrite(rawBody, cteLower, charset) {
+		charset = "utf-8"
+		p.Charset = charset
+	}
 
 	switch {
 	case strings.HasPrefix(ctLower, "text/") || ctLower == "message/delivery-status":
@@ -633,17 +650,25 @@ func scanMultipartBoundaries(bodySlice []byte, boundary string) ([]scannedPart, 
 	return parts, hasClose
 }
 
-// findHdrEnd finds the blank line (CRLFCRLF or LFLF) that separates part
-// headers from the body, starting from startOff. Returns (hdrEnd, bodyStart)
-// where hdrEnd is the index of the first byte of the blank-line separator and
-// bodyStart is the first byte after it. Returns (-1, -1) if not found.
+// findHdrEnd finds the first empty line at or after startOff, which
+// separates part headers from the body. Line ends may be CRLF or LF, in
+// any mixture. It returns the offset just past the last header line's
+// content and the offset of the first body byte, or (-1, -1) when there
+// is no empty line. A part that starts with an empty line has no headers.
 func findHdrEnd(b []byte, startOff int) (hdrEnd, bodyStart int) {
-	sub := b[startOff:]
-	if i := bytes.Index(sub, []byte("\r\n\r\n")); i >= 0 {
-		return startOff + i, startOff + i + 4
-	}
-	if i := bytes.Index(sub, []byte("\n\n")); i >= 0 {
-		return startOff + i, startOff + i + 2
+	prevEnd := startOff
+	for pos := startOff; pos < len(b); {
+		nl := bytes.IndexByte(b[pos:], '\n')
+		if nl < 0 {
+			break
+		}
+		next := pos + nl + 1
+		line := b[pos : next-1]
+		if len(line) == 0 || (len(line) == 1 && line[0] == '\r') {
+			return prevEnd, next
+		}
+		prevEnd = pos + len(bytes.TrimSuffix(line, []byte("\r")))
+		pos = next
 	}
 	return -1, -1
 }
@@ -683,14 +708,12 @@ func parsePartHeaders(hdrBytes []byte) (Headers, error) {
 	return mimeHeaderToHeaders(textproto.MIMEHeader(nmsg.Header)), nil
 }
 
-// findBodyStart returns the byte offset of the first byte after the header/body
-// separator (CRLFCRLF or LFLF) in raw. Returns int64(len(raw)) if no separator found.
+// findBodyStart returns the byte offset of the first byte after the
+// header/body separator, the first empty line of raw. Returns len(raw)
+// when there is none.
 func findBodyStart(raw []byte) int64 {
-	if i := bytes.Index(raw, []byte("\r\n\r\n")); i >= 0 {
-		return int64(i + 4)
-	}
-	if i := bytes.Index(raw, []byte("\n\n")); i >= 0 {
-		return int64(i + 2)
+	if _, bodyStart := findHdrEnd(raw, 0); bodyStart >= 0 {
+		return int64(bodyStart)
 	}
 	return int64(len(raw))
 }

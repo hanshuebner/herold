@@ -3,7 +3,9 @@ package mailparse
 import (
 	"bytes"
 	"mime"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 )
@@ -30,6 +32,32 @@ func isLatinSingleByteCharset(charset string) bool {
 func isUTF8Charset(charset string) bool {
 	norm := strings.ToLower(strings.TrimSpace(charset))
 	return norm == "utf-8" || norm == "utf8"
+}
+
+// hasInternalizedMarker reports whether a message's headers say that
+// image internalization rewrote its body.
+func hasInternalizedMarker(h Headers) bool {
+	return slices.Contains(h.GetAll("X-Herold-Body-Modified"), "image-internalization")
+}
+
+// mislabelledRewrite reports whether an HTML part of an internalized
+// message holds UTF-8 under another charset's name: image
+// internalization at delivery used to write the decoded text under the
+// sender's label (re #622), and such messages are stored that way. It
+// holds when the declared charset calls for conversion and the decoded
+// bytes are valid UTF-8 with at least one non-ASCII character.
+//
+// A sender can set the marker header too. That changes only how the
+// HTML of their own message is decoded.
+func mislabelledRewrite(raw []byte, cteLower, charset string) bool {
+	if _, utf8Compatible := resolveCharset(charset); utf8Compatible {
+		return false
+	}
+	decoded, _, err := decodeCTEBytes(raw, cteLower, false, false, 0)
+	if err != nil || !utf8.Valid(decoded) {
+		return false
+	}
+	return bytes.IndexFunc(decoded, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0
 }
 
 // extractHTMLMetaCharset scans the first 4096 bytes of an HTML document and

@@ -5,14 +5,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
-	"net/mail"
+	"io"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/jhillyerd/enmime"
+	"github.com/hanshuebner/herold/internal/mailparse"
 )
 
 // REQ-EXTIMG-02 / REQ-EXTIMG-50..53: orchestrator. Takes wire bytes of
@@ -106,7 +105,15 @@ func Internalize(
 	raw []byte,
 	cfg Config,
 	verdict DKIMVerdict,
-) ([]byte, AuditSummary, error) {
+) (result []byte, audit AuditSummary, err error) {
+	// A panic on a hostile message keeps the original.
+	defer func() {
+		if r := recover(); r != nil {
+			result, err = raw, nil
+			audit = AuditSummary{Mode: cfg.Mode, OriginalSize: len(raw), RewrittenSize: len(raw),
+				ParseError: fmt.Sprintf("not rewritten: panic: %v", r)}
+		}
+	}()
 	cfg.resolveOptional()
 	if err := cfg.validate(); err != nil {
 		return raw, AuditSummary{Mode: cfg.Mode, OriginalSize: len(raw),
@@ -126,124 +133,53 @@ func Internalize(
 		return raw, sum, nil
 	}
 
-	env, err := enmime.ReadEnvelope(bytes.NewReader(raw))
-	if err != nil {
-		// Parse failure is a soft error: the caller stores the
-		// original message verbatim. We log via the audit summary.
-		// (REQ-EXTIMG-13 / REQ-EXTIMG-61)
-		sum.ParseError = err.Error()
-		sum.WallClock = time.Since(start)
-		return raw, sum, nil
-	}
-	if strings.TrimSpace(env.HTML) == "" {
-		sum.NotEligibleReason = "no_html_body"
-		sum.WallClock = time.Since(start)
-		return raw, sum, nil
-	}
-	sum.HTMLPartsScanned = 1
-
-	cands, cerr := extractCandidates([]byte(env.HTML))
-	if cerr != nil {
-		sum.ParseError = cerr.Error()
-		sum.WallClock = time.Since(start)
-		return raw, sum, nil
-	}
-	sum.Candidates = len(cands)
-	if len(cands) == 0 {
-		sum.NotEligibleReason = "no_external_refs"
-		sum.WallClock = time.Since(start)
-		return raw, sum, nil
-	}
-
-	// Per-message wall-clock budget (REQ-EXTIMG-24).
-	fetchCtx, cancel := context.WithTimeout(ctx, cfg.PerMessageTimeout)
-	defer cancel()
-
-	fetcher := NewFetcher(cfg)
-	results := fetchAllBudgeted(fetchCtx, fetcher, cfg, cands, &sum)
-
-	// Map URL -> cid. Only successful fetches end up here.
-	cidMap := make(map[string]string, len(results))
-	var inlines []inlinePart
-	for _, r := range results {
-		if r.Outcome != FetchOK {
-			sum.Failed++
-			sum.FailureCounts[r.Outcome]++
-			continue
-		}
-		cid := newContentID()
-		cidMap[r.URL] = cid
-		inlines = append(inlines, inlinePart{cid: cid, ct: r.ContentType, body: r.Bytes})
-		sum.Internalized++
-	}
-	// Pre-REQ-EXTIMG-BG-14 the all-fail case (len(inlines) == 0) bailed
-	// out with the original bytes. We now fall through to rebuildMessage
-	// so the placeholder pass below can de-fang the surviving external
-	// URLs in the stored body. NotEligibleReason is set as an audit
-	// breadcrumb but does not change the rebuild path.
-	if len(inlines) == 0 {
-		sum.NotEligibleReason = "no_successful_fetches"
-	}
-
-	rewrittenHTML, err := rewriteHTML([]byte(env.HTML), cidMap)
+	src := bytes.NewReader(raw)
+	msg, err := ParseForRewrite(src, int64(len(raw)))
 	if err != nil {
 		sum.ParseError = err.Error()
 		sum.WallClock = time.Since(start)
 		return raw, sum, nil
 	}
-
-	// Failed-fetch URLs survive rewriteHTML unchanged because cidMap
-	// only carries successful fetches. Replace them now with the
-	// placeholder data URI so the stored body contains no external
-	// fetchable references after a partial-success internalize. Without
-	// this, AdminPanel privacy gating would be the sole protection
-	// against the still-external URLs leaking on render — and any path
-	// that bypasses the SPA gate (Email/get with bodyValues, blob
-	// download of the raw source, IMAP FETCH) would expose them.
-	// (REQ-EXTIMG-BG-14)
-	if sum.Failed > 0 {
-		// Retain the failed URLs and the pre-placeholder HTML
-		// server-side (issue #162) before placeholdering destroys the
-		// only copy of the association between "this placeholder" and
-		// "that origin URL". extractCandidates walks rewrittenHTML the
-		// same way it walked the original body; anything still
-		// external at this point is, by construction, one of the
-		// candidates whose fetch failed above (successes were already
-		// replaced with cid: references).
-		if failedCands, ferr := extractCandidates(rewrittenHTML); ferr == nil {
-			urls := make([]string, len(failedCands))
-			for i, c := range failedCands {
-				urls[i] = c.URL
-			}
-			sum.FailedURLs = urls
-			sum.FailedImageTemplate = append([]byte(nil), rewrittenHTML...)
-		}
-		if placeheld, perr := RewriteForPlaceholder(rewrittenHTML); perr == nil {
-			rewrittenHTML = placeheld
-			sum.Placeholdered = sum.Failed
-		}
+	r, sum, err := InternalizeReader(ctx, src, int64(len(raw)), msg, cfg, verdict)
+	if err != nil || !sum.Modified {
+		return raw, sum, err
 	}
-
-	// Rebuild the message via enmime.Builder. The Builder produces a
-	// canonical tree (mixed → related → alternative → text/plain +
-	// text/html, plus inlines/attachments). We re-populate top-level
-	// fields from the original envelope; arbitrary headers (List-Id,
-	// X-*, etc.) are forwarded through Header() except for the ones
-	// that would mislead recipients (DKIM, AuthRes — REQ-EXTIMG-41/-42).
-	out, err := rebuildMessage(env, rewrittenHTML, inlines, cfg, verdict)
+	out, err := io.ReadAll(r)
 	if err != nil {
+		sum.Modified = false
 		sum.ParseError = err.Error()
-		sum.WallClock = time.Since(start)
 		return raw, sum, nil
 	}
-	sum.Modified = true
 	sum.RewrittenSize = len(out)
 	sum.WallClock = time.Since(start)
 	return out, sum, nil
 }
 
-// inlinePart is the per-image bundle the rebuilder hands to
-// enmime.Builder.AddInline.
+// MaxRewriteHTMLBytes is the most decoded HTML, over all body parts of a
+// message, that is rewritten. The HTML document tree takes many times
+// the size of its source, so this bounds the memory of a rewrite; a
+// larger message is stored as received and keeps its remote image
+// references, which the display rules for external images handle.
+const MaxRewriteHTMLBytes = 2 << 20
+
+// ParseForRewrite parses a message that is about to be re-serialized;
+// size is its length in bytes, which the caller has already limited.
+// Bodies are decoded by mailparse, the decoder that serves JMAP, so the
+// stored text reads back as it did before the rewrite. Malformed
+// transfer encodings are an error, which leaves the message verbatim
+// (REQ-EXTIMG-13 / REQ-EXTIMG-61).
+func ParseForRewrite(src io.Reader, size int64) (mailparse.Message, error) {
+	opts := mailparse.NewParseOptions()
+	opts.StrictCharset = false
+	opts.MaxSize = size
+	// A rewritten part is re-encoded from its decoded text, so the text
+	// must be complete; a longer one is marked truncated.
+	opts.MaxTextPartBytes = MaxRewriteHTMLBytes
+	return mailparse.Parse(src, opts)
+}
+
+// inlinePart is the per-image bundle the rewrite inserts as an inline
+// MIME part.
 type inlinePart struct {
 	cid  string
 	ct   string
@@ -279,7 +215,7 @@ func fetchAllBudgeted(
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			r := fetcher.Fetch(ctx, c.URL)
+			r := fetchRecovered(ctx, fetcher, c.URL)
 			mu.Lock()
 			defer mu.Unlock()
 			// Per-message cumulative cap: if accepting this would
@@ -299,6 +235,17 @@ func fetchAllBudgeted(
 	return out
 }
 
+// fetchRecovered turns a panic inside a fetch into a failed fetch; it
+// runs on its own goroutine, which the caller's recover does not cover.
+func fetchRecovered(ctx context.Context, f *Fetcher, url string) (r FetchResult) {
+	defer func() {
+		if p := recover(); p != nil {
+			r = FetchResult{URL: url, Outcome: FetchTransport, Reason: fmt.Sprintf("panic: %v", p)}
+		}
+	}()
+	return f.Fetch(ctx, url)
+}
+
 // newContentID returns a Message-ID-shaped opaque id without angle
 // brackets. The "@herold" suffix matches the host stamp and helps
 // debuggers spot rewriter-generated parts.
@@ -306,124 +253,6 @@ func newContentID() string {
 	var b [12]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:]) + "@herold"
-}
-
-// rebuildMessage uses enmime.Builder to produce the rewritten bytes.
-// Top-level addresses come from the parsed envelope; the Date header
-// is preserved verbatim (Builder's own default would re-stamp it,
-// which would break threading and conversation linkage). Custom
-// headers (List-Id, X-*, etc.) are forwarded — except DKIM-Signature
-// and Authentication-Results which are dropped per REQ-EXTIMG-41/-42.
-func rebuildMessage(
-	env *enmime.Envelope,
-	htmlBody []byte,
-	inlines []inlinePart,
-	cfg Config,
-	verdict DKIMVerdict,
-) ([]byte, error) {
-	b := enmime.Builder()
-
-	from := mustParseAddr(env.GetHeader("From"))
-	if from == nil {
-		return nil, errors.New("extimg: rebuild: no usable From")
-	}
-	b = b.From(from.Name, from.Address)
-
-	if to := splitAddrs(env.GetHeader("To")); len(to) > 0 {
-		b = b.ToAddrs(to)
-	}
-	if cc := splitAddrs(env.GetHeader("Cc")); len(cc) > 0 {
-		b = b.CCAddrs(cc)
-	}
-	if bcc := splitAddrs(env.GetHeader("Bcc")); len(bcc) > 0 {
-		b = b.BCCAddrs(bcc)
-	}
-	if rt := splitAddrs(env.GetHeader("Reply-To")); len(rt) > 0 {
-		b = b.ReplyToAddrs(rt)
-	}
-	b = b.Subject(env.GetHeader("Subject"))
-	if d, err := env.Date(); err == nil && !d.IsZero() {
-		b = b.Date(d)
-	}
-
-	// Forward arbitrary headers verbatim; drop the ones we explicitly
-	// own or would invalidate.
-	for _, k := range env.GetHeaderKeys() {
-		if isDroppedHeader(k, cfg) {
-			continue
-		}
-		for _, v := range env.GetHeaderValues(k) {
-			b = b.Header(k, v)
-		}
-	}
-
-	// Body parts.
-	if env.Text != "" {
-		b = b.Text([]byte(env.Text))
-	}
-	b = b.HTML(htmlBody)
-
-	// Existing inline parts (cid: references that arrived inline) are
-	// re-attached so the rewritten body still resolves them.
-	for _, p := range env.Inlines {
-		cid := stripAngles(p.ContentID)
-		ct := p.ContentType
-		if ct == "" {
-			ct = "application/octet-stream"
-		}
-		b = b.AddInline(p.Content, ct, p.FileName, cid)
-	}
-	// Newly-fetched external images are attached as additional inlines.
-	for _, in := range inlines {
-		b = b.AddInline(in.body, in.ct, "", in.cid)
-	}
-	// Existing attachments forward unchanged.
-	for _, p := range env.Attachments {
-		ct := p.ContentType
-		if ct == "" {
-			ct = "application/octet-stream"
-		}
-		b = b.AddAttachment(p.Content, ct, p.FileName)
-	}
-
-	// Server-stamped Authentication-Results (REQ-EXTIMG-43).
-	host := cfg.HostHeader
-	if host == "" {
-		host = "herold"
-	}
-	b = b.Header("Authentication-Results", buildAuthResults(host, verdict))
-	// Marker (REQ-EXTIMG-44).
-	b = b.Header("X-Herold-Body-Modified", "image-internalization")
-
-	part, err := b.Build()
-	if err != nil {
-		return nil, fmt.Errorf("extimg: rebuild: %w", err)
-	}
-	var buf bytes.Buffer
-	if err := part.Encode(&buf); err != nil {
-		return nil, fmt.Errorf("extimg: encode: %w", err)
-	}
-	return buf.Bytes(), nil
-}
-
-// isDroppedHeader returns true for headers the rebuild path replaces
-// or strips. The Builder also writes its own From/To/Subject/Date and
-// MIME-Version so we drop those to avoid duplicates.
-func isDroppedHeader(name string, cfg Config) bool {
-	switch strings.ToLower(name) {
-	case "from", "to", "cc", "bcc", "reply-to", "subject", "date",
-		"mime-version", "content-type", "content-transfer-encoding",
-		"content-disposition", "content-id":
-		return true
-	case "authentication-results":
-		// Always drop inbound AuthRes — they reference the original
-		// body and would mislead local re-verifiers (REQ-EXTIMG-42).
-		return true
-	case "dkim-signature":
-		// Drop only when DKIM == strip (REQ-EXTIMG-41).
-		return cfg.DKIM != DKIMKeep
-	}
-	return false
 }
 
 // buildAuthResults renders the server-stamped Authentication-Results
@@ -448,47 +277,4 @@ func buildAuthResults(host string, v DKIMVerdict) string {
 	}
 	b.WriteString(" (verified at delivery; body modified for image-privacy rewrite)")
 	return b.String()
-}
-
-// stripAngles removes a single leading "<" and trailing ">" from a
-// Content-ID value, matching the form enmime's AddInline expects.
-func stripAngles(s string) string {
-	s = strings.TrimSpace(s)
-	if strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">") {
-		return s[1 : len(s)-1]
-	}
-	return s
-}
-
-// mustParseAddr returns the first parsed address from raw, or nil.
-func mustParseAddr(raw string) *mail.Address {
-	if raw == "" {
-		return nil
-	}
-	addrs, err := mail.ParseAddressList(raw)
-	if err != nil || len(addrs) == 0 {
-		// Try the single-address parser as a fallback.
-		if a, e2 := mail.ParseAddress(raw); e2 == nil {
-			return a
-		}
-		return nil
-	}
-	return addrs[0]
-}
-
-// splitAddrs parses a comma-separated address-list header value into
-// []mail.Address. Returns nil when raw is empty or unparseable.
-func splitAddrs(raw string) []mail.Address {
-	if raw == "" {
-		return nil
-	}
-	addrs, err := mail.ParseAddressList(raw)
-	if err != nil {
-		return nil
-	}
-	out := make([]mail.Address, len(addrs))
-	for i, a := range addrs {
-		out[i] = *a
-	}
-	return out
 }

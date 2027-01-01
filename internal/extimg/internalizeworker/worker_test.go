@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hanshuebner/herold/internal/mailparse"
+
 	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/extimg"
 	"github.com/hanshuebner/herold/internal/extimg/internalizeworker"
@@ -661,10 +663,10 @@ func TestWorker_PersistsFailedImageStateForRetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read blob: %v", err)
 	}
-	if strings.Contains(string(body), imgURL) {
+	if strings.Contains(storedText(t, body), imgURL) {
 		t.Fatalf("origin URL leaked into the delivered/stored body: %q", imgURL)
 	}
-	if !strings.Contains(string(body), extimg.PlaceholderDataURI) {
+	if !strings.Contains(storedText(t, body), extimg.PlaceholderDataURI) {
 		t.Fatalf("expected the placeholder data URI in the delivered body")
 	}
 }
@@ -681,4 +683,26 @@ func buildHTMLMessageWithImage(t *testing.T, imgURL string) []byte {
 		"\r\n" +
 		html
 	return []byte(msg)
+}
+
+// storedText returns the message bytes followed by every decoded text
+// part, so that a URL or data URI is found whatever the transfer
+// encoding.
+func storedText(t *testing.T, raw []byte) string {
+	t.Helper()
+	msg, err := mailparse.Parse(bytes.NewReader(raw), mailparse.NewLenientParseOptions())
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	var sb strings.Builder
+	sb.Write(raw)
+	var walk func(p mailparse.Part)
+	walk = func(p mailparse.Part) {
+		sb.WriteString(p.Text)
+		for _, c := range p.Children {
+			walk(c)
+		}
+	}
+	walk(msg.Body)
+	return sb.String()
 }

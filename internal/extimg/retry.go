@@ -23,8 +23,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-
-	"github.com/jhillyerd/enmime"
+	"log/slog"
+	"slices"
+	"strings"
 )
 
 // RetainedState is the server-only retry record for one message.
@@ -132,7 +133,7 @@ type RetryResult struct {
 
 // RetryFailedImages re-fetches urls (the retained failed-fetch list
 // for one message) and, for each success, rewrites its occurrence in
-// template into a cid: reference before rebuilding the full message
+// template into a cid: reference before splicing it into the message
 // from currentRaw (the CURRENT stored blob bytes -- still carrying
 // the all-placeholder body plus every previously-successful inline
 // image as a real MIME part). URLs that fail again are placeholdered
@@ -150,7 +151,14 @@ func RetryFailedImages(
 	urls []string,
 	cfg Config,
 	verdict DKIMVerdict,
-) ([]byte, RetryResult, error) {
+) (out []byte, result RetryResult, err error) {
+	// A panic on a hostile message keeps the stored one.
+	defer func() {
+		if r := recover(); r != nil {
+			out, result, err = currentRaw, RetryResult{StillFailedURLs: urls}, nil
+			slog.Warn("extimg: retry panicked; message unchanged", "panic", fmt.Sprint(r))
+		}
+	}()
 	if len(urls) == 0 {
 		return currentRaw, RetryResult{}, nil
 	}
@@ -159,13 +167,36 @@ func RetryFailedImages(
 		return currentRaw, RetryResult{StillFailedURLs: urls}, nil
 	}
 
-	env, err := enmime.ReadEnvelope(bytes.NewReader(currentRaw))
+	src := bytes.NewReader(currentRaw)
+	msg, err := ParseForRewrite(src, int64(len(currentRaw)))
 	if err != nil {
 		return currentRaw, RetryResult{StillFailedURLs: urls}, nil
 	}
+	// The template is the HTML of one body part: the placeholdered part
+	// with the same character data. Only its URLs are retried.
+	var target *htmlLeafRef
+	for _, lf := range collectHTMLLeaves(msg.Body, nil) {
+		if strings.Contains(lf.Part.Text, PlaceholderDataURI) &&
+			unrewritable(lf.Part) == "" && sameText(lf.Part.Text, string(template)) {
+			target = &lf
+			break
+		}
+	}
+	inTemplate, terr := extractCandidates(template)
+	if target == nil || terr != nil {
+		return currentRaw, RetryResult{StillFailedURLs: urls}, nil
+	}
+	var retry, absent []string
+	for _, u := range urls {
+		if slices.ContainsFunc(inTemplate, func(c candidate) bool { return c.URL == u }) {
+			retry = append(retry, u)
+		} else {
+			absent = append(absent, u)
+		}
+	}
 
-	cands := make([]candidate, len(urls))
-	for i, u := range urls {
+	cands := make([]candidate, len(retry))
+	for i, u := range retry {
 		cands[i] = candidate{URL: u}
 	}
 	fetchCtx, cancel := context.WithTimeout(ctx, cfg.PerMessageTimeout)
@@ -176,7 +207,7 @@ func RetryFailedImages(
 
 	cidMap := make(map[string]string, len(results))
 	var inlines []inlinePart
-	var stillFailed []string
+	stillFailed := absent
 	for _, r := range results {
 		if r.Outcome != FetchOK {
 			stillFailed = append(stillFailed, r.URL)
@@ -206,8 +237,23 @@ func RetryFailedImages(
 		}
 	}
 
-	out, err := rebuildMessage(env, rewrittenHTML, inlines, cfg, verdict)
+	// The images join the multipart/related that holds the part when
+	// there is one.
+	at := target.Path
+	if len(at) > 0 {
+		parent := msg.Body
+		for _, i := range at[:len(at)-1] {
+			parent = parent.Children[i]
+		}
+		if isRelated(parent) {
+			at = at[:len(at)-1]
+		}
+	}
+	out, err = splice(src, int64(len(currentRaw)), msg,
+		map[string]leafEdit{pathKey(target.Path): {part: target.Part, html: rewrittenHTML}},
+		map[string][]inlinePart{pathKey(at): inlines}, cfg, verdict)
 	if err != nil {
+		slog.Warn("extimg: retry left the message unchanged", "err", err.Error())
 		return currentRaw, RetryResult{StillFailedURLs: urls, FailureCounts: sum.FailureCounts}, nil
 	}
 	return out, RetryResult{

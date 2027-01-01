@@ -99,6 +99,13 @@ func charsetDecoder(charset string) *encoding.Decoder {
 	return dec
 }
 
+// KnownCharset reports whether body text declared with charset is read
+// as that charset; an unknown one passes its bytes through unconverted.
+func KnownCharset(charset string) bool {
+	dec, utf8Compatible := resolveCharset(charset)
+	return dec != nil || utf8Compatible
+}
+
 // resolveCharset is the single charset registry shared by the body decoder
 // (openBodyDecoder / convertCharset) and the RFC 2047 header decoder
 // (headerCharsetReader, re #257): both agree on which charset names are
