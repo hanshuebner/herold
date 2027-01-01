@@ -50,9 +50,9 @@
     return computeActualReplyAllCc(target, selfEmails, identities).length > 0;
   });
 
-  // Hide while the inline composer is open. When the user pops out to the
-  // floating window, compose.inlineMode becomes false and this bar reappears.
-  let isInlineOpen = $derived(compose.isOpen && compose.inlineMode);
+  // Hide while the inline composer is open under this thread. When the user
+  // pops out to the floating window, this bar reappears.
+  let isInlineOpen = $derived(compose.inlineThreadId === target.threadId);
 
   // Set inlineMode BEFORE calling openReply so ComposeWindow never renders
   // the floating modal (prevents a one-frame flash on slow identity loads).

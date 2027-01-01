@@ -56,6 +56,7 @@ vi.mock('./compose.svelte', () => {
       references: null,
     },
     toRecipients: [] as Array<{ name?: string; email: string }>,
+    recipientInput: { to: '', cc: '', bcc: '' },
     ccRecipients: [] as Array<{ name?: string; email: string }>,
     bccRecipients: [] as Array<{ name?: string; email: string }>,
     attachments: [],
@@ -201,6 +202,7 @@ const composeMock = compose as unknown as {
   errorMessage: string | null;
   selectedIdentity: Identity | null;
   toRecipients: Array<{ name?: string; email: string }>;
+  recipientInput: { to: string; cc: string; bcc: string };
   to: string;
   send: ReturnType<typeof vi.fn>;
 };
@@ -228,6 +230,7 @@ describe('ComposeWindow commits a pending recipient on Send without blur (issue 
     composeMock.errorMessage = null;
     composeMock.selectedIdentity = DEFAULT_IDENTITY;
     composeMock.toRecipients = [];
+    composeMock.recipientInput = { to: '', cc: '', bcc: '' };
     composeMock.to = '';
   });
 

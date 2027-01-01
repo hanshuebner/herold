@@ -79,6 +79,7 @@ vi.mock('../../lib/compose/compose.svelte', () => ({
     ccBccVisible: false,
     replyContext: { parentId: null, parentKeyword: null, inReplyTo: null, references: null },
     toRecipients: [],
+    recipientInput: { to: '', cc: '', bcc: '' },
     ccRecipients: [],
     bccRecipients: [],
     attachments: [],

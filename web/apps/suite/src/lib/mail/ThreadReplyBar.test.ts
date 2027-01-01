@@ -34,6 +34,7 @@ const { mailMock, composeMock } = vi.hoisted(() => {
   const composeMock = {
     isOpen: false,
     inlineMode: false,
+    inlineThreadId: null as string | null,
     openReply: vi.fn().mockResolvedValue(undefined),
     openReplyAll: vi.fn(),
     openForward: vi.fn(),
@@ -240,5 +241,24 @@ describe('ThreadReplyBar Reply-All visibility (re #163)', () => {
       // Net: cc contains info@example.local (exactly once).
       expect(cc.map((a) => a.email)).toEqual(['info@example.local']);
     });
+  });
+});
+
+describe('ThreadReplyBar and an inline reply (re #618)', () => {
+  beforeEach(() => {
+    composeMock.isOpen = true;
+    composeMock.inlineMode = true;
+  });
+
+  it('is hidden under the thread the draft belongs to', () => {
+    composeMock.inlineThreadId = 'tid-1';
+    render(ThreadReplyBar, { props: { target: makeEmail({}) } });
+    expect(screen.queryByRole('button', { name: 'msg.reply' })).not.toBeInTheDocument();
+  });
+
+  it('is offered under another thread', () => {
+    composeMock.inlineThreadId = 'tid-other';
+    render(ThreadReplyBar, { props: { target: makeEmail({}) } });
+    expect(screen.getByRole('button', { name: 'msg.reply' })).toBeInTheDocument();
   });
 });

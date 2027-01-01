@@ -44,6 +44,8 @@ vi.mock('../compose/compose.svelte', () => {
   const compose = {
     isOpen: true,
     inlineMode: true,
+    inlineThreadId: 'tid-1',
+    recipientInput: { to: '', cc: '', bcc: '' },
     status: 'editing' as 'idle' | 'editing' | 'sending',
     to: '',
     cc: '',

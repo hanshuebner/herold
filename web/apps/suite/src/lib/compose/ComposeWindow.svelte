@@ -831,6 +831,7 @@
         <RecipientField
           label={t('compose.to')}
           field="to"
+          bind:text={compose.recipientInput.to}
           chips={compose.toRecipients}
           onChipsChange={(chips) => {
             compose.toRecipients = chips;
@@ -862,6 +863,7 @@
           <RecipientField
             label={t('compose.cc')}
             field="cc"
+            bind:text={compose.recipientInput.cc}
             chips={compose.ccRecipients}
             onChipsChange={(chips) => {
               compose.ccRecipients = chips;
@@ -880,6 +882,7 @@
           <RecipientField
             label={t('compose.bcc')}
             field="bcc"
+            bind:text={compose.recipientInput.bcc}
             chips={compose.bccRecipients}
             onChipsChange={(chips) => {
               compose.bccRecipients = chips;

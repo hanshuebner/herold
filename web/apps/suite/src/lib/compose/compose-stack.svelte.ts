@@ -18,7 +18,7 @@
  * long as the page lives (no localStorage round-trip yet).
  */
 
-import { compose, type ComposeAttachment } from './compose.svelte';
+import { compose, type ComposeAttachment, type ComposeBaseline } from './compose.svelte';
 import { toast } from '../toast/toast.svelte';
 
 const STACK_CAP = 2; // active compose makes 3.
@@ -34,6 +34,10 @@ export interface ComposeSnapshot {
   ccBccVisible: boolean;
   editingDraftId: string | null;
   replyContext: typeof compose.replyContext;
+  recipientInput: typeof compose.recipientInput;
+  selectedIdentity: typeof compose.selectedIdentity;
+  scopeAccountId: string | null;
+  baseline: ComposeBaseline | null;
   attachments: ComposeAttachment[];
   /** Wall-clock createdAt so tray chips can be sorted oldest-first. */
   createdAt: number;
@@ -65,6 +69,10 @@ class ComposeStack {
       ccBccVisible: compose.ccBccVisible,
       editingDraftId: compose.editingDraftId,
       replyContext: { ...compose.replyContext },
+      recipientInput: { ...compose.recipientInput },
+      selectedIdentity: compose.selectedIdentity,
+      scopeAccountId: compose.scopeAccountId,
+      baseline: compose.baseline,
       attachments: [...compose.attachments],
       createdAt: Date.now(),
     };
@@ -95,10 +103,16 @@ class ComposeStack {
       body: snap.body,
       replyContext: snap.replyContext,
       draftId: snap.editingDraftId,
+      identity: snap.selectedIdentity,
+      scopeAccountId: snap.scopeAccountId,
       skipHook: true,
+      // The stowed body carries its signature already.
+      skipSignature: true,
     });
     // Re-attach the persisted attachment list — openWith resets it.
     compose.attachments = snap.attachments;
+    compose.recipientInput = { ...snap.recipientInput };
+    compose.restoreBaseline(snap.baseline);
     compose.ccBccVisible = snap.ccBccVisible;
   }
 

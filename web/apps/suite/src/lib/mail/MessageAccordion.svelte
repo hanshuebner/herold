@@ -636,9 +636,9 @@
     leaveThread();
   }
 
-  // True when the inline composer is open — suppress the per-message reply
-  // button in that window so it does not compete with the active composer.
-  let isInlineOpen = $derived(compose.isOpen && compose.inlineMode);
+  // True when the inline composer is open under this thread — suppress the
+  // per-message reply button so it does not compete with the active composer.
+  let isInlineOpen = $derived(compose.inlineThreadId === email.threadId);
 
   /**
    * Reply to THIS specific message (not necessarily the latest). Reuses the

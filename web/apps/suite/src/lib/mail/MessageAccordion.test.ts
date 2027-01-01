@@ -133,6 +133,7 @@ const { composeMock, navigateBackMock } = vi.hoisted(() => {
   const composeMock = {
     isOpen: false,
     inlineMode: false,
+    inlineThreadId: null as string | null,
     openReply: vi.fn().mockResolvedValue(undefined),
     openReplyAll: vi.fn(),
     openForward: vi.fn(),
@@ -345,6 +346,7 @@ describe('MessageAccordion: per-message kebab menu (conservative slice)', () => 
     // default message has no To/Cc, so it stays hidden here.
     composeMock.isOpen = false;
     composeMock.inlineMode = false;
+    composeMock.inlineThreadId = null;
     const email = makeEmail({});
     renderAccordion(email, /* expanded */ true);
 
@@ -630,6 +632,7 @@ describe('MessageAccordion: per-message reply button (re #129)', () => {
   beforeEach(() => {
     composeMock.isOpen = false;
     composeMock.inlineMode = false;
+    composeMock.inlineThreadId = null;
     composeMock.openReply.mockClear();
   });
 
@@ -649,8 +652,17 @@ describe('MessageAccordion: per-message reply button (re #129)', () => {
     composeMock.isOpen = true;
     composeMock.inlineMode = true;
     const email = makeEmail({});
+    composeMock.inlineThreadId = email.threadId;
     renderAccordion(email, /* expanded */ true);
     expect(screen.queryByLabelText('msg.reply')).not.toBeInTheDocument();
+  });
+
+  it('is offered while the inline composer holds a reply in another thread (re #618)', () => {
+    composeMock.isOpen = true;
+    composeMock.inlineMode = true;
+    composeMock.inlineThreadId = 'another-thread';
+    renderAccordion(makeEmail({}), /* expanded */ true);
+    expect(screen.getByLabelText('msg.reply')).toBeInTheDocument();
   });
 
   it('calls compose.openReply with the message email when clicked', async () => {
@@ -672,6 +684,7 @@ describe('MessageAccordion: per-message reply-all / forward buttons (re #281)', 
   beforeEach(() => {
     composeMock.isOpen = false;
     composeMock.inlineMode = false;
+    composeMock.inlineThreadId = null;
     composeMock.openReplyAll.mockClear();
     composeMock.openForward.mockClear();
     mailMock.identities = new Map();
@@ -693,6 +706,7 @@ describe('MessageAccordion: per-message reply-all / forward buttons (re #281)', 
   it('forward button is hidden while the inline composer is open', () => {
     composeMock.isOpen = true;
     composeMock.inlineMode = true;
+    composeMock.inlineThreadId = makeEmail({}).threadId;
     renderAccordion(makeEmail({}), /* expanded */ true);
     expect(screen.queryByLabelText('msg.forward')).not.toBeInTheDocument();
   });

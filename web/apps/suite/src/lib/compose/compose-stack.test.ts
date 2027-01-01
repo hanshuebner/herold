@@ -149,8 +149,12 @@ describe('chipLabel', () => {
       body: '',
       ccBccVisible: false,
       editingDraftId: null,
-      replyContext: { parentId: null, parentKeyword: null, inReplyTo: null, references: null, focusRecipient: false },
+      replyContext: { parentId: null, parentKeyword: null, inReplyTo: null, references: null, focusRecipient: false, threadId: null },
       attachments: [],
+      recipientInput: { to: '', cc: '', bcc: '' },
+      selectedIdentity: null,
+      scopeAccountId: null,
+      baseline: null,
       createdAt: 0,
     };
     expect(chip(s)).toBe('Hello');
@@ -165,8 +169,12 @@ describe('chipLabel', () => {
       body: '',
       ccBccVisible: false,
       editingDraftId: null,
-      replyContext: { parentId: null, parentKeyword: null, inReplyTo: null, references: null, focusRecipient: false },
+      replyContext: { parentId: null, parentKeyword: null, inReplyTo: null, references: null, focusRecipient: false, threadId: null },
       attachments: [],
+      recipientInput: { to: '', cc: '', bcc: '' },
+      selectedIdentity: null,
+      scopeAccountId: null,
+      baseline: null,
       createdAt: 0,
     };
     expect(chip(s)).toBe('a@x.test');
@@ -181,8 +189,12 @@ describe('chipLabel', () => {
       body: '',
       ccBccVisible: false,
       editingDraftId: null,
-      replyContext: { parentId: null, parentKeyword: null, inReplyTo: null, references: null, focusRecipient: false },
+      replyContext: { parentId: null, parentKeyword: null, inReplyTo: null, references: null, focusRecipient: false, threadId: null },
       attachments: [],
+      recipientInput: { to: '', cc: '', bcc: '' },
+      selectedIdentity: null,
+      scopeAccountId: null,
+      baseline: null,
       createdAt: 0,
     };
     expect(chip(s)).toBe('(empty)');

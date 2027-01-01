@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   /**
    * Chip-based recipient input field (REQ-MAIL-11a..d).
    *
@@ -68,6 +69,11 @@
      * click that never gave the input a chance to blur (issue #419).
      */
     onRegisterCommit?: (commit: () => void) => void;
+    /**
+     * Text in the input that is not a chip yet. Bind it to keep the text
+     * while the field is unmounted.
+     */
+    text?: string;
   }
 
   let {
@@ -81,6 +87,7 @@
     disabled = false,
     autofocus = false,
     onRegisterCommit,
+    text = $bindable(''),
   }: Props = $props();
 
   /** The other two fields a chip in this field can be moved to. */
@@ -124,7 +131,6 @@
   });
 
   let inputEl = $state<HTMLInputElement | null>(null);
-  let buffer = $state('');
   let isOpen = $state(false);
   let focusIdx = $state(0);
 
@@ -160,7 +166,7 @@
 
   // Kick off a debounced async query whenever the buffer changes.
   $effect(() => {
-    const token = buffer.trim();
+    const token = text.trim();
 
     if (debounceTimer !== null) {
       clearTimeout(debounceTimer);
@@ -193,7 +199,7 @@
   // The empty-state hint is shown when the user has focused, typed >= 2
   // chars, and the (resolved) query returned no results.
   let showEmptyHint = $derived(
-    isOpen && hasQueried && buffer.trim().length >= 2 && suggestions.length === 0,
+    isOpen && hasQueried && text.trim().length >= 2 && suggestions.length === 0,
   );
 
   let emptyHintText = $derived(
@@ -220,7 +226,7 @@
       // the Subject field would see "At least one recipient is
       // required" on Send because the buffer never reaches the chip
       // array (issue addressed in 2026-04-30).
-      if (buffer.trim() && isStructurallyComplete(buffer)) {
+      if (text.trim() && isStructurallyComplete(text)) {
         if (commitBuffer()) {
           return;
         }
@@ -231,7 +237,7 @@
 
   /** Emit a warning when the buffer has non-empty unrecognized text. */
   function checkWarning(): void {
-    const trimmed = buffer.trim();
+    const trimmed = text.trim();
     if (!trimmed) {
       onWarning(null);
       return;
@@ -251,12 +257,12 @@
    * Returns true when at least one chip was committed.
    */
   function commitBuffer(): boolean {
-    const trimmed = buffer.trim();
+    const trimmed = text.trim();
     if (!trimmed) return false;
     const { chips: newChips, rest } = tryCommit(trimmed);
     if (newChips.length === 0) return false;
     onChipsChange([...chips, ...newChips]);
-    buffer = rest;
+    text = rest;
     onWarning(null);
     return true;
   }
@@ -271,7 +277,7 @@
    * closes that window.
    */
   function commitPending(): void {
-    if (buffer.trim() && isStructurallyComplete(buffer)) {
+    if (text.trim() && isStructurallyComplete(text)) {
       commitBuffer();
     }
   }
@@ -283,11 +289,19 @@
     };
   });
 
+  // Text kept from an earlier mount of the field is treated as on blur: a
+  // complete address becomes a chip, anything else is flagged.
+  onMount(() => {
+    if (!text.trim()) return;
+    if (isStructurallyComplete(text) && commitBuffer()) return;
+    checkWarning();
+  });
+
   /** Add a chip from the autocomplete dropdown. */
   function commitSuggestion(s: ContactSuggestion): void {
     const r: Recipient = s.name ? { name: s.name, email: s.email } : { email: s.email };
     onChipsChange([...chips, r]);
-    buffer = '';
+    text = '';
     isOpen = false;
     focusIdx = 0;
     suggestions = [];
@@ -342,7 +356,7 @@
 
   function onInput(e: Event): void {
     const val = (e.currentTarget as HTMLInputElement).value;
-    buffer = val;
+    text = val;
     isOpen = true;
     // Clear warning as the user types.
     onWarning(null);
@@ -377,7 +391,7 @@
 
     // Separator keys commit the buffer when structurally complete.
     if (e.key === ',' || e.key === ';') {
-      if (isStructurallyComplete(buffer)) {
+      if (isStructurallyComplete(text)) {
         e.preventDefault();
         commitBuffer();
       }
@@ -386,7 +400,7 @@
     }
 
     if (e.key === 'Enter') {
-      if (isStructurallyComplete(buffer)) {
+      if (isStructurallyComplete(text)) {
         e.preventDefault();
         commitBuffer();
       }
@@ -396,7 +410,7 @@
     if (e.key === 'Tab') {
       // Tab: commit if buffer is structurally complete and non-empty, then let
       // the browser move focus normally (don't preventDefault unless we consumed it).
-      if (buffer.trim() && isStructurallyComplete(buffer)) {
+      if (text.trim() && isStructurallyComplete(text)) {
         if (commitBuffer()) {
           e.preventDefault();
         }
@@ -407,37 +421,37 @@
     // Space after a complete address commits. Avoid committing mid-name or
     // mid-angle-bracket.
     if (e.key === ' ') {
-      if (isStructurallyComplete(buffer) && buffer.trim()) {
+      if (isStructurallyComplete(text) && text.trim()) {
         e.preventDefault();
         // Only commit if the buffer looks like a complete email (no unfinished
         // tokens). tryCommit will leave the rest in the buffer if needed.
-        const { chips: parsed } = tryCommit(buffer.trim());
+        const { chips: parsed } = tryCommit(text.trim());
         if (parsed.length > 0) {
           commitBuffer();
         } else {
           // Not a complete address yet — insert the space normally.
-          buffer = buffer + ' ';
+          text = text + ' ';
         }
       }
       return;
     }
 
     // Backspace with an empty buffer removes the last chip.
-    if (e.key === 'Backspace' && buffer === '' && chips.length > 0) {
+    if (e.key === 'Backspace' && text === '' && chips.length > 0) {
       removeChip(chips.length - 1);
     }
   }
 
   function onPaste(e: ClipboardEvent): void {
     e.preventDefault();
-    const text = e.clipboardData?.getData('text') ?? '';
-    if (!text) return;
+    const pasted = e.clipboardData?.getData('text') ?? '';
+    if (!pasted) return;
 
-    const { chips: newChips, rest } = parsePaste(text);
+    const { chips: newChips, rest } = parsePaste(pasted);
     if (newChips.length > 0) {
       onChipsChange([...chips, ...newChips]);
     }
-    buffer = rest;
+    text = rest;
     if (rest.trim()) {
       onWarning(t('compose.recipient.invalid', { token: rest.trim() }));
     } else {
@@ -598,7 +612,7 @@
       <input
         bind:this={inputEl}
         type="text"
-        value={buffer}
+        value={text}
         {placeholder}
         {disabled}
         spellcheck="false"

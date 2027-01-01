@@ -109,6 +109,9 @@
       : [],
   );
 
+  // The draft is shown, and takes shortcuts, under its own thread only.
+  let isHere = $derived(compose.inlineThreadId === threadId);
+
   // Scroll the composer into view when it mounts.
   let containerEl = $state<HTMLElement | null>(null);
   $effect(() => {
@@ -120,11 +123,10 @@
   });
 
   // Per-compose keyboard layer while inline: Mod+Enter = Send + Archive,
-  // Escape = discard. Registered only when this panel is mounted (i.e.
-  // compose.isOpen && compose.inlineMode), so it never conflicts with
-  // ComposeWindow's layer which guards on !compose.inlineMode.
+  // Escape = discard. Registered only while the panel is shown, so it never
+  // conflicts with ComposeWindow's layer which guards on !compose.inlineMode.
   $effect(() => {
-    if (!compose.isOpen) return;
+    if (!isHere) return;
     const pop = keyboard.pushLayer([
       {
         key: 'Mod+Enter',
@@ -209,6 +211,15 @@
     !compose.replyContext.parentId || compose.replyContext.focusRecipient,
   );
 
+  // The recipient fields report their warnings again when they mount.
+  $effect(() => {
+    if (!isHere) {
+      toWarning = null;
+      ccWarning = null;
+      bccWarning = null;
+    }
+  });
+
   let canSend = $derived(
     compose.status !== 'sending' &&
       !compose.attachmentsBusy &&
@@ -253,7 +264,7 @@
   // reply target changes.
   let initialHtml = $state('');
   $effect(() => {
-    if (compose.status === 'editing') {
+    if (isHere && compose.status === 'editing') {
       initialHtml = untrack(() => compose.body);
     } else {
       initialHtml = '';
@@ -446,7 +457,7 @@
   }
 </script>
 
-{#if compose.isOpen && compose.inlineMode}
+{#if isHere}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="inline-composer"
@@ -520,6 +531,7 @@
         <RecipientField
           label={t('compose.to')}
           field="to"
+          bind:text={compose.recipientInput.to}
           chips={compose.toRecipients}
           onChipsChange={(chips) => {
             compose.toRecipients = chips;
@@ -549,6 +561,7 @@
           <RecipientField
             label={t('compose.cc')}
             field="cc"
+            bind:text={compose.recipientInput.cc}
             chips={compose.ccRecipients}
             onChipsChange={(chips) => {
               compose.ccRecipients = chips;
@@ -566,6 +579,7 @@
           <RecipientField
             label={t('compose.bcc')}
             field="bcc"
+            bind:text={compose.recipientInput.bcc}
             chips={compose.bccRecipients}
             onChipsChange={(chips) => {
               compose.bccRecipients = chips;

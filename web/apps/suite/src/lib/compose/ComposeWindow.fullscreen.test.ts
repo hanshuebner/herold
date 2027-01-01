@@ -54,6 +54,7 @@ vi.mock('./compose.svelte', () => {
       references: null,
     },
     toRecipients: [],
+    recipientInput: { to: '', cc: '', bcc: '' },
     ccRecipients: [],
     bccRecipients: [],
     attachments: [],

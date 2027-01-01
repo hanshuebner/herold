@@ -195,6 +195,11 @@ interface ReplyContext {
    * `parentId` alone.
    */
   focusRecipient: boolean;
+  /**
+   * Thread of the parent message. The inline composer renders under this
+   * thread only. null for a compose without a parent.
+   */
+  threadId: string | null;
 }
 
 const EMPTY_REPLY: ReplyContext = {
@@ -203,7 +208,16 @@ const EMPTY_REPLY: ReplyContext = {
   inReplyTo: null,
   references: null,
   focusRecipient: false,
+  threadId: null,
 };
+
+export interface ComposeBaseline {
+  to: string;
+  cc: string;
+  bcc: string;
+  subject: string;
+  body: string;
+}
 
 class ComposeStore {
   status = $state<ComposeStatus>('idle');
@@ -214,6 +228,10 @@ class ComposeStore {
    * re #38.
    */
   inlineMode = $state(false);
+  /** Thread whose reader shows the inline composer, or null. */
+  get inlineThreadId(): string | null {
+    return this.isOpen && this.inlineMode ? this.replyContext.threadId : null;
+  }
   /**
    * True when the floating compose window is expanded to fill the
    * content area instead of the centered pop-up modal (re #291).
@@ -236,6 +254,11 @@ class ComposeStore {
   bccRecipients = $state<Recipient[]>([]);
   subject = $state('');
   body = $state('');
+  /**
+   * Text in the To / Cc / Bcc inputs that has not become a chip yet. It is
+   * part of the draft, so it survives the composer being unmounted.
+   */
+  recipientInput = $state<Record<RecipientFieldName, string>>({ to: '', cc: '', bcc: '' });
   errorMessage = $state<string | null>(null);
 
   /**
@@ -351,13 +374,17 @@ class ComposeStore {
    * Captured by `openWith` after every field is set; cleared by
    * `close()` so a stale snapshot can't cross-pollute the next compose.
    */
-  #snapshot: {
-    to: string;
-    cc: string;
-    bcc: string;
-    subject: string;
-    body: string;
-  } | null = null;
+  #snapshot: ComposeBaseline | null = null;
+
+  /** The unmodified form `hasContent` compares against. */
+  get baseline(): ComposeBaseline | null {
+    return this.#snapshot;
+  }
+
+  /** Carry a baseline over a trip through the minimized tray. */
+  restoreBaseline(baseline: ComposeBaseline | null): void {
+    this.#snapshot = baseline;
+  }
 
   /**
    * Optional pre-open guard.  When set, every open* path calls it
@@ -370,7 +397,11 @@ class ComposeStore {
     this.#beforeOpenHook = fn;
   }
   #runBeforeOpen(): boolean {
-    return this.#beforeOpenHook ? this.#beforeOpenHook() : true;
+    const proceed = this.#beforeOpenHook ? this.#beforeOpenHook() : true;
+    // A refused open keeps the current draft; the floating window shows it
+    // wherever the user is.
+    if (!proceed) this.inlineMode = false;
+    return proceed;
   }
 
   /** Open a fresh compose. */
@@ -383,6 +414,7 @@ class ComposeStore {
     this.ccRecipients = [];
     this.bccRecipients = [];
     this.subject = '';
+    this.recipientInput = { to: '', cc: '', bcc: '' };
     this.body = appendSignature('', mail.primaryIdentity);
     this.errorMessage = null;
     this.ccBccVisible = false;
@@ -449,6 +481,7 @@ class ComposeStore {
     this.ccRecipients = parseStringToRecipients(this.cc);
     this.bccRecipients = parseStringToRecipients(this.bcc);
     this.subject = args.subject;
+    this.recipientInput = { to: '', cc: '', bcc: '' };
     this.selectedIdentity = args.identity ?? null;
     this.scopeAccountId = args.scopeAccountId ?? null;
     // The signature comes from the matched identity (when provided)
@@ -538,6 +571,7 @@ class ComposeStore {
         inReplyTo: parent.messageId ?? null,
         references: mergeReferences(parent),
         focusRecipient: false,
+        threadId: parent.threadId,
       },
       identity: this.#matchIdentity(parent),
     });
@@ -553,6 +587,8 @@ class ComposeStore {
    */
   async openReplyToList(parent: Email, listPostAddress: string): Promise<void> {
     await this.openReply(parent);
+    // The open was refused: the draft on screen is another one.
+    if (this.replyContext.parentId !== parent.id) return;
     this.to = listPostAddress;
     this.toRecipients = tryCommit(listPostAddress).chips;
     if (this.#snapshot) this.#snapshot.to = this.to;
@@ -587,6 +623,7 @@ class ComposeStore {
         inReplyTo: parent.messageId ?? null,
         references: mergeReferences(parent),
         focusRecipient: false,
+        threadId: parent.threadId,
       },
       identity: this.#matchIdentity(parent),
     });
@@ -616,6 +653,7 @@ class ComposeStore {
         inReplyTo: draft.inReplyTo ?? null,
         references: draft.references ?? null,
         focusRecipient: false,
+        threadId: null,
       },
       // The saved draft already carries whatever signature the user
       // had when it was last persisted; appending again would
@@ -645,6 +683,7 @@ class ComposeStore {
         // pre-populate it), so initial focus belongs on the To field
         // rather than the body (re #284).
         focusRecipient: true,
+        threadId: parent.threadId,
       },
       identity: this.#matchIdentity(parent),
       attachments: forwardAttachmentsFromParent(parent),
@@ -683,6 +722,7 @@ class ComposeStore {
   get hasContent(): boolean {
     if (this.attachments.length > 0) return true;
     if (this.shares.length > 0) return true;
+    if (Object.values(this.recipientInput).some((text) => text.trim())) return true;
     const snap = this.#snapshot;
     if (!snap) {
       // Pre-open or post-close state -- fall back to the original
@@ -1192,6 +1232,7 @@ class ComposeStore {
     this.toRecipients = [];
     this.ccRecipients = [];
     this.bccRecipients = [];
+    this.recipientInput = { to: '', cc: '', bcc: '' };
     this.subject = '';
     this.body = '';
     this.errorMessage = null;
