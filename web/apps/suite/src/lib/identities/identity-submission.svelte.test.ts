@@ -281,4 +281,12 @@ describe('IdentitySubmissionStore — external account state changes (re #602)',
     push.get('ExternalAccount')?.();
     expect(handle.status).toBe('idle');
   });
+
+  it('leaves identities without a configured submission alone', async () => {
+    vi.mocked(getSubmission).mockResolvedValue({ configured: false } as never);
+    const handle = submissionStore.forIdentity('push-2');
+    await handle.refresh();
+    push.get('ExternalAccount')?.();
+    expect(handle.status).toBe('ready');
+  });
 });

@@ -53,11 +53,26 @@ async function control(page: Page, url: string): Promise<void> {
   expect(res.ok(), url).toBeTruthy();
 }
 
+/**
+ * GET as the signed-in user. The server allows a user 100 requests a minute,
+ * which the page shares; a refused read waits as long as the server asks.
+ */
+async function getJson(page: Page, path: string) {
+  for (let attempt = 0; ; attempt += 1) {
+    const res = await page.request.get(path);
+    if (res.status() === 429 && attempt < 3) {
+      await page.waitForTimeout((Number(res.headers()['retry-after'] ?? 1) + 1) * 1000);
+      continue;
+    }
+    expect(res.status(), path).toBe(200);
+    return res.json();
+  }
+}
+
 async function accounts(
   page: Page,
 ): Promise<Array<{ kind: string; id: string; account: string; state: string }>> {
-  const res = await page.request.get('/api/v1/me/external-accounts');
-  return (await res.json()).items;
+  return (await getJson(page, '/api/v1/me/external-accounts')).items;
 }
 
 /** A refresh token of the fake identity provider, by its consent flow. */
@@ -124,9 +139,12 @@ const DESKTOP = { width: 1280, height: 720 };
 
 async function testSubmission(page: Page, identityId: string): Promise<void> {
   const csrf = (await page.context().cookies()).find((c) => c.name === 'herold_public_csrf');
-  await page.request.post(`/api/v1/identities/${identityId}/submission/test`, {
-    headers: { 'X-CSRF-Token': csrf!.value },
-  });
+  await expect(async () => {
+    const res = await page.request.post(`/api/v1/identities/${identityId}/submission/test`, {
+      headers: { 'X-CSRF-Token': csrf!.value },
+    });
+    expect(res.status()).not.toBe(429);
+  }).toPass({ timeout: 90_000, intervals: [5_000] });
 }
 
 /** The repair route of one account, as the Android app opens it. */
@@ -221,7 +239,7 @@ test('refused sign-ins: notice, repair from it, notice gone', async ({ page }) =
       },
     });
     const status = async () =>
-      JSON.stringify(await (await page.request.get('/api/v1/me/imap-imports/status')).json());
+      JSON.stringify(await getJson(page, '/api/v1/me/imap-imports/status'));
     await control(page, `${env('FAKEIMAP_CONTROL_URL')}/mode?set=unavailable`);
     await reconnectImport(page);
     await expect.poll(status, slow).toContain('UNAVAILABLE');

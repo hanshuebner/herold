@@ -163,6 +163,22 @@ export function readCsrfToken(): string {
 
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
+/** How often a read answered 429 is repeated before the error is reported. */
+const RATE_LIMIT_RETRIES = 2;
+/** Longest wait before one repeat; the server's window is one minute. */
+const RATE_LIMIT_MAX_WAIT_S = 61;
+
+/**
+ * Milliseconds to wait before repeating a read answered 429. The server
+ * rounds Retry-After down to whole seconds, so a second is added; a random
+ * part spreads the reads that were refused together.
+ */
+function rateLimitWait(response: Response): number {
+  const seconds = Number.parseInt(response.headers.get('Retry-After') ?? '', 10);
+  const wait = Number.isFinite(seconds) && seconds >= 0 ? seconds : 1;
+  return (Math.min(wait + 1, RATE_LIMIT_MAX_WAIT_S) + Math.random()) * 1000;
+}
+
 /**
  * Core request function. The _retry flag is set to true on the automatic
  * retry that follows a successful step-up elevation so that a second 403
@@ -188,12 +204,20 @@ async function request<T>(method: string, path: string, body?: unknown, _retry =
 
   let response: Response;
   try {
-    response = await fetch(path, {
-      method,
-      headers,
-      credentials: 'include',
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
+    for (let attempt = 0; ; attempt += 1) {
+      response = await fetch(path, {
+        method,
+        headers,
+        credentials: 'include',
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      // A read over the request limit waits for its turn.
+      if (method !== 'GET' || response.status !== 429 || attempt >= RATE_LIMIT_RETRIES) break;
+      const wait = rateLimitWait(response);
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      // The repeat belongs to who made the request.
+      if ((_stepUpAccount?.() ?? null) !== account) break;
+    }
   } catch (err) {
     const networkMsg = err instanceof Error ? err.message : 'Network error';
     void appendEvent('page', 'error', 'api.error', { method, path, status: 0, title: networkMsg });

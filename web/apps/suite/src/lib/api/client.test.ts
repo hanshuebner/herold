@@ -19,7 +19,14 @@ vi.mock('../debug-ring/debug-ring', () => ({
   appendEvent: vi.fn(async () => undefined),
 }));
 
-import { setOnUnauthenticated, UnauthenticatedError, ApiError, get, put } from './client';
+import {
+  setOnStepUpRequired,
+  setOnUnauthenticated,
+  UnauthenticatedError,
+  ApiError,
+  get,
+  put,
+} from './client';
 const { appendEvent } = await import('../debug-ring/debug-ring');
 
 // Reset fetch mock before each test.
@@ -312,5 +319,65 @@ describe('api client — debug-ring logging (re #124)', () => {
     await get('/api/v1/identities');
 
     expect(vi.mocked(appendEvent)).not.toHaveBeenCalled();
+  });
+});
+
+describe('REST client request limit (re #602)', () => {
+  const limited = () =>
+    new Response(JSON.stringify({ title: 'rate limit exceeded' }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/problem+json', 'Retry-After': '17' },
+    });
+  const ok = () =>
+    new Response(JSON.stringify({ items: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    return () => {
+      vi.useRealTimers();
+      setOnStepUpRequired(async () => undefined);
+    };
+  });
+
+  it('repeats a read after the time the server asks for', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(limited()).mockResolvedValueOnce(ok());
+    vi.stubGlobal('fetch', fetch);
+    const result = get('/api/v1/test');
+    await vi.advanceTimersByTimeAsync(17_900);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await expect(result).resolves.toEqual({ items: [] });
+  });
+
+  it('reports the error after two repeats', async () => {
+    const fetch = vi.fn().mockImplementation(async () => limited());
+    vi.stubGlobal('fetch', fetch);
+    const result = expect(get('/api/v1/test')).rejects.toMatchObject({ status: 429 });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await result;
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not repeat a write', async () => {
+    const fetch = vi.fn().mockImplementation(async () => limited());
+    vi.stubGlobal('fetch', fetch);
+    await expect(put('/api/v1/test', {})).rejects.toMatchObject({ status: 429 });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not repeat a read for another account', async () => {
+    let account = 'alice';
+    setOnStepUpRequired(async () => undefined, () => account);
+    const fetch = vi.fn().mockImplementation(async () => limited());
+    vi.stubGlobal('fetch', fetch);
+    const result = expect(get('/api/v1/test')).rejects.toMatchObject({ status: 429 });
+    account = 'bob';
+    await vi.advanceTimersByTimeAsync(20_000);
+    await result;
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

@@ -65,8 +65,9 @@ class IdentitySubmissionStore {
     sync.on('Identity', (_newState, _accountId) => {
       this.invalidateAll();
     });
-    // A refused or restored sign-in moves the external account state.
-    sync.on('ExternalAccount', () => this.invalidateAll());
+    // A refused or restored sign-in moves the external account state. Only
+    // identities with a submission configured have such a sign-in.
+    sync.on('ExternalAccount', () => this.#invalidate((e) => e.data?.configured === true));
   }
 
   /**
@@ -116,9 +117,14 @@ class IdentitySubmissionStore {
 
   /** Invalidate all cached entries (e.g. on JMAP push). */
   invalidateAll(): void {
+    this.#invalidate(() => true);
+  }
+
+  /** Mark the matching entries stale; their data stays until the refetch. */
+  #invalidate(matches: (entry: SubmissionEntry) => boolean): void {
     const next = new Map<string, SubmissionEntry>();
     for (const [id, entry] of this.#entries) {
-      next.set(id, { ...entry, status: 'idle' });
+      next.set(id, matches(entry) ? { ...entry, status: 'idle' } : entry);
     }
     this.#entries = next;
   }
