@@ -111,6 +111,9 @@ func (r *Refresher) Refresh(ctx context.Context, sub store.IdentitySubmission, c
 		// with StatusCode for HTTP errors.
 		var rerr *oauth2.RetrieveError
 		if errors.As(err, &rerr) {
+			if rerr.ErrorCode == "invalid_grant" {
+				return "", fmt.Errorf("%w: %w: %s", ErrAuthFailed, ErrGrantRefused, rerr.ErrorCode)
+			}
 			if rerr.Response != nil && rerr.Response.StatusCode >= 400 && rerr.Response.StatusCode < 500 {
 				return "", fmt.Errorf("%w: %s", ErrAuthFailed, rerr.ErrorDescription)
 			}

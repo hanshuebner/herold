@@ -105,12 +105,12 @@ func (d *productionDialer) authenticate(client *imapclient.Client, p dialParams)
 		if caps.Has(imap.AuthCap("PLAIN")) {
 			saslClient := gosql.NewPlainClient("", p.Username, p.CredentialPlaintext)
 			if err := client.Authenticate(saslClient); err != nil {
-				return fmt.Errorf("imapimport: AUTHENTICATE PLAIN: %w", err)
+				return signInError("AUTHENTICATE PLAIN", err)
 			}
 			return nil
 		}
 		if err := client.Login(p.Username, p.CredentialPlaintext).Wait(); err != nil {
-			return fmt.Errorf("imapimport: LOGIN: %w", err)
+			return signInError("LOGIN", err)
 		}
 		return nil
 
@@ -121,7 +121,7 @@ func (d *productionDialer) authenticate(client *imapclient.Client, p dialParams)
 		//   base64("user=" + username + "\x01auth=Bearer " + token + "\x01\x01")
 		saslClient := newXOAuth2Client(p.Username, p.CredentialPlaintext)
 		if err := client.Authenticate(saslClient); err != nil {
-			return fmt.Errorf("imapimport: AUTHENTICATE XOAUTH2: %w", err)
+			return signInError("AUTHENTICATE XOAUTH2", err)
 		}
 		return nil
 

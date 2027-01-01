@@ -426,15 +426,11 @@ func testAbandon(t *testing.T, open func(*testing.T) store.Store) {
 	t.Run("callback during the loop", func(t *testing.T) {
 		f := park(t, open(t), nil)
 		before := f.submissionState(t)
-		cfg, err := f.st.Meta().GetIdentitySubmission(ctx, abandonIdentityID)
-		if err != nil {
-			t.Fatalf("GetIdentitySubmission: %v", err)
-		}
 		done := make(chan struct{})
 		f.meta.beforeNotice = func() {
 			go func() {
 				defer close(done)
-				f.retryer.RetryForIdentity(ctx, abandonIdentityID, cfg)
+				f.retryer.RetryForIdentity(ctx, abandonIdentityID)
 			}()
 			// The second caller gets time to run to its end; serialised,
 			// it waits for this one instead.

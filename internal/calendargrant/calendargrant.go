@@ -213,7 +213,13 @@ func (s *Service) postToken(ctx context.Context, tokenURL string, form url.Value
 			Error string `json:"error"`
 		}
 		_ = json.Unmarshal(raw, &e)
-		return TokenResponse{}, true, &tokenRejected{detail: fmt.Sprintf("%d %s", resp.StatusCode, e.Error)}
+		// invalid_grant is the provider's answer to a revoked or expired
+		// authorisation (RFC 6749 section 5.2). Other codes concern the
+		// client registration or the request and leave the grant as it is.
+		if e.Error == "invalid_grant" {
+			return TokenResponse{}, true, &tokenRejected{detail: fmt.Sprintf("%d %s", resp.StatusCode, e.Error)}
+		}
+		return TokenResponse{}, false, fmt.Errorf("calendargrant: token endpoint returned %d %s", resp.StatusCode, e.Error)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return TokenResponse{}, false, fmt.Errorf("calendargrant: token endpoint returned %d", resp.StatusCode)
@@ -300,7 +306,25 @@ func (s *Service) MarkNeedsConsent(ctx context.Context, pid store.PrincipalID, p
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	return nil
+	_, err = s.Store.Meta().SetExternalAccountRefused(ctx, grantRef(pid, provider), true)
+	return err
+}
+
+func grantRef(pid store.PrincipalID, provider string) store.ExternalAccountRef {
+	return store.ExternalAccountRef{Kind: store.ExternalAccountCalendar, PrincipalID: pid, ID: provider}
+}
+
+// SyncRefusal makes the grant's refused condition follow EffectiveStatus. It
+// is called after a consent stored a grant: a usable one recovers, one that
+// still needs consent is refused (re #607).
+func (s *Service) SyncRefusal(ctx context.Context, pid store.PrincipalID, provider string) error {
+	g, err := s.Store.Meta().GetCalendarGrant(ctx, pid, provider)
+	if err != nil {
+		return err
+	}
+	_, err = s.Store.Meta().SetExternalAccountRefused(ctx, grantRef(pid, provider),
+		EffectiveStatus(g) != store.CalendarGrantStatusActive)
+	return err
 }
 
 // Revoke asks the provider to revoke the grant's refresh token. A provider

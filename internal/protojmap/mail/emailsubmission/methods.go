@@ -1206,32 +1206,20 @@ func (h *handlerSet) relayExternal(
 	// The result is stored even when shutdown has cancelled the attempt.
 	ctx = context.WithoutCancel(ctx)
 
-	// Bump identity push state on auth/network failures so JMAP push
-	// clients observe the identity-state transition.
-	if outcome.State == extsubmit.OutcomeAuthFailed || outcome.State == extsubmit.OutcomeUnreachable {
+	// Record what the attempt says about the credentials: refused ones mark
+	// the identity auth-failed (re #131, REQ-AUTH-EXT-SUBMIT-05), a
+	// successful send marks it ok again (re #607).
+	changed, err := extsubmit.RecordOutcome(ctx, h.store.Meta(), cfg, outcome, h.clk.Now())
+	if err != nil {
+		slog.WarnContext(ctx, "emailsubmission: ext relay: record identity state",
+			"submission_id", submissionID,
+			"identity_id", cfg.IdentityID,
+			"err", err)
+	}
+	// Bump identity push state on a transition and on auth/network failures
+	// so JMAP push clients observe it.
+	if changed || outcome.State == extsubmit.OutcomeAuthFailed || outcome.State == extsubmit.OutcomeUnreachable {
 		_ = h.externalRouter.BumpIdentityPushState(ctx, p.ID)
-	}
-
-	// An auth failure marks the row auth-failed, so that the UI badge shows it
-	// and the held-submission retry loop finds the identity (re #131,
-	// REQ-AUTH-EXT-SUBMIT-05); an accepted message marks it ok again. The write
-	// applies to the configuration the message was sent with: one removed or
-	// saved during the send stays as it is (re #611).
-	var state store.IdentitySubmissionState
-	switch outcome.State {
-	case extsubmit.OutcomeAuthFailed:
-		state = store.IdentitySubmissionStateAuthFailed
-	case extsubmit.OutcomeOK:
-		state = store.IdentitySubmissionStateOK
-	}
-	if state != "" && (state != cfg.State || state == store.IdentitySubmissionStateAuthFailed) {
-		err := h.store.Meta().SetIdentitySubmissionState(ctx, cfg, state, h.clk.Now())
-		if err != nil && !errors.Is(err, store.ErrConflict) {
-			slog.WarnContext(ctx, "emailsubmission: ext relay: write submission state",
-				"submission_id", submissionID,
-				"identity_id", cfg.IdentityID,
-				"err", err)
-		}
 	}
 
 	// Map the outcome to the stored state. On auth-failed: park the row
@@ -1269,7 +1257,7 @@ func (h *handlerSet) relayExternal(
 	// The result is recorded ahead of the notice, which the retry loop
 	// delivers when this attempt cannot.
 	propsJSON, _ := json.Marshal(props)
-	err := h.store.Meta().UpdateEmailSubmissionHeld(ctx, submissionID, heldForReauth || props.NoticePending, udoSt, propsJSON)
+	err = h.store.Meta().UpdateEmailSubmissionHeld(ctx, submissionID, heldForReauth || props.NoticePending, udoSt, propsJSON)
 	if err != nil {
 		slog.ErrorContext(ctx, "emailsubmission: ext relay: update row",
 			"submission_id", submissionID, "err", err)

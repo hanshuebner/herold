@@ -312,6 +312,10 @@ func (w *accountWorker) handleAttemptFailure(ctx context.Context, err error) (st
 		}
 	}
 
+	if errors.Is(err, errSignInRefused) {
+		w.setRefused(ctx, true)
+	}
+
 	w.consecutive++
 	redacted := redactError(err)
 	w.status.setConsecutiveFailures(w.consecutive)
@@ -604,6 +608,7 @@ func (w *accountWorker) attempt(ctx context.Context) error {
 // loops) so the settings card shows current sync status without waiting for
 // session end. Best-effort: a failure is logged and does not abort the loop.
 func (w *accountWorker) persistSuccessAt(ctx context.Context, now time.Time) {
+	w.setRefused(ctx, false)
 	if setErr := w.opts.store.Meta().SetIMAPImportAccountState(
 		ctx,
 		w.opts.account.ID,

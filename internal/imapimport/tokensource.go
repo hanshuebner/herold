@@ -83,6 +83,15 @@ func (s *httpTokenSource) Token(ctx context.Context, refreshToken string) (strin
 	if resp.StatusCode != http.StatusOK {
 		// Include the status code but NOT the body (it may contain
 		// sensitive token values). (REQ-IMAP-IMP-71.)
+		var e struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(body, &e)
+		// invalid_grant: the authorisation is revoked or expired (RFC 6749
+		// section 5.2).
+		if resp.StatusCode < 500 && e.Error == "invalid_grant" {
+			return "", fmt.Errorf("imapimport: token endpoint returned HTTP %d invalid_grant: %w", resp.StatusCode, errSignInRefused)
+		}
 		return "", fmt.Errorf("imapimport: token endpoint returned HTTP %d", resp.StatusCode)
 	}
 

@@ -358,6 +358,7 @@ func (s *Submitter) Submit(ctx context.Context, sub store.IdentitySubmission, en
 	// MAIL FROM always uses env.MailFrom regardless of the AUTH username.
 	if err := s.auth(ctx, sess, sub, env.MailFrom); err != nil {
 		if isAuthError(err) {
+			out.CredentialsRefused = credentialsRefused(err)
 			out.State = OutcomeAuthFailed
 			out.Diagnostic = fmt.Sprintf("auth: %s", err.Error())
 		} else {
@@ -507,6 +508,7 @@ func (s *Submitter) Probe(ctx context.Context, sub store.IdentitySubmission, fro
 	// auth() uses fromAddr when non-empty and falls back to sub.OAuthClientID.
 	if err := s.auth(ctx, sess, sub, fromAddr); err != nil {
 		if isAuthError(err) {
+			out.CredentialsRefused = credentialsRefused(err)
 			out.State = OutcomeAuthFailed
 			out.Diagnostic = fmt.Sprintf("auth probe: %s", err.Error())
 		} else {

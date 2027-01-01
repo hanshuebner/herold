@@ -682,18 +682,13 @@ func (s *Server) handleTestSubmission(w http.ResponseWriter, r *http.Request) {
 	outcome := s.opts.ExternalTestSender(r.Context(), sub, env)
 	ok := outcome.State == extsubmit.OutcomeOK
 
-	// A successful test proves the stored credentials, so the row's state
-	// becomes ok and a stale auth-failed badge clears (re #131). The write
-	// applies to the configuration the test was made with: one removed or
-	// saved during the send stays as it is (re #611).
-	if ok {
-		uerr := s.store.Meta().SetIdentitySubmissionState(r.Context(), sub,
-			store.IdentitySubmissionStateOK, s.clk.Now())
-		if uerr != nil && !errors.Is(uerr, store.ErrConflict) {
-			s.loggerFrom(r.Context()).Warn("protoadmin.submission.test.state_update_failed",
-				"activity", observe.ActivityInternal, "err", uerr)
-			// Non-fatal: the test result stands.
-		}
+	// A successful test marks the row ok (re #131); refused credentials mark
+	// it auth-failed (re #607). The write applies to the configuration the
+	// test was made with (re #611).
+	if _, err := extsubmit.RecordOutcome(r.Context(), s.store.Meta(), sub, outcome, s.clk.Now()); err != nil {
+		// Non-fatal: the test result stands.
+		s.loggerFrom(r.Context()).Warn("protoadmin.submission.test.state_update_failed",
+			"activity", observe.ActivityInternal, "err", err)
 	}
 
 	s.appendAudit(r.Context(), "identity.submission.test",

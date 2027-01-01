@@ -589,6 +589,10 @@ func (s *Server) handleCalendarGrantCallback(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	svc.Forget(st.pid, store.CalendarProviderGoogle)
+	if err := svc.SyncRefusal(r.Context(), st.pid, store.CalendarProviderGoogle); err != nil {
+		s.loggerFrom(r.Context()).Warn("protoadmin.calendar_grant.sync_refusal_failed",
+			"activity", observe.ActivityInternal, "principal_id", uint64(st.pid), "err", err)
+	}
 	if previousErr == nil && previous.AccountEmail != email {
 		if err := s.announceImportedCalendars(r.Context(), st.pid, store.CalendarProviderGoogle); err != nil {
 			s.loggerFrom(r.Context()).Warn("protoadmin.calendar_grant.announce_failed",

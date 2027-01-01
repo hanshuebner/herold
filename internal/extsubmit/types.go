@@ -41,6 +41,10 @@ const (
 type Outcome struct {
 	// State is the categorical result.
 	State OutcomeState
+	// CredentialsRefused is set with OutcomeAuthFailed when the remote
+	// server or OAuth provider rejected the credentials, as opposed to a
+	// temporary AUTH failure. RecordOutcome flags the identity only then.
+	CredentialsRefused bool
 	// Diagnostic is a human-readable description of the result, suitable for
 	// surfacing in audit logs and admin UI. It never contains credential
 	// material.

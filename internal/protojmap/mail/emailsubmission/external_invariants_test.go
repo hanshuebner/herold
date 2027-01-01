@@ -270,17 +270,13 @@ func testInvariants(t *testing.T, open func(*testing.T) store.Store) {
 
 	t.Run("callback while the loop is sending", func(t *testing.T) {
 		f := park(t, open(t), nil)
-		cfg, err := f.st.Meta().GetIdentitySubmission(ctx, abandonIdentityID)
-		if err != nil {
-			t.Fatalf("GetIdentitySubmission: %v", err)
-		}
 		sending, release, loop := make(chan struct{}), make(chan struct{}), make(chan struct{})
 		f.sub.outcome = accepted
 		f.sub.after = func() { close(sending); <-release }
 		go func() { defer close(loop); f.tick(5 * time.Minute) }()
 		<-sending
 		callback := make(chan struct{})
-		go func() { defer close(callback); f.retryer.RetryForIdentity(ctx, abandonIdentityID, cfg) }()
+		go func() { defer close(callback); f.retryer.RetryForIdentity(ctx, abandonIdentityID) }()
 		select {
 		case <-callback:
 		case <-time.After(5 * time.Second):

@@ -551,7 +551,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	// logged inside RetryForIdentity and never prevent the 204 response
 	// (re #70, REQ-AUTH-EXT-SUBMIT-05).
 	if s.opts.ExternalRetryer != nil {
-		s.opts.ExternalRetryer.RetryForIdentity(r.Context(), identityID, sub)
+		s.opts.ExternalRetryer.RetryForIdentity(r.Context(), identityID)
 	}
 
 	s.appendAudit(r.Context(), "identity.submission.set",

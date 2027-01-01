@@ -69,7 +69,7 @@ func (m *stubRetryMeta) ListIdentitiesWithHeldSubmissions(context.Context) ([]st
 }
 
 func (m *stubRetryMeta) GetIdentitySubmission(_ context.Context, identityID string) (store.IdentitySubmission, error) {
-	return store.IdentitySubmission{IdentityID: identityID}, m.getSubErr
+	return store.IdentitySubmission{IdentityID: identityID, State: store.IdentitySubmissionStateOK}, m.getSubErr
 }
 
 func (m *stubRetryMeta) GetMessage(_ context.Context, id store.MessageID) (store.Message, error) {
@@ -167,8 +167,7 @@ func TestRetryer_SuccessfulRedelivery(t *testing.T) {
 
 	r := makeRetryer(meta, blobs, sub, now, 72*time.Hour)
 
-	identity := store.IdentitySubmission{IdentityID: "ident-1", State: store.IdentitySubmissionStateOK}
-	r.RetryForIdentity(context.Background(), "ident-1", identity)
+	r.RetryForIdentity(context.Background(), "ident-1")
 
 	if len(meta.updates) != 1 {
 		t.Fatalf("updates len = %d, want 1", len(meta.updates))
@@ -213,8 +212,7 @@ func TestRetryer_HoldWindowExpiry(t *testing.T) {
 
 	r := makeRetryer(meta, blobs, sub, now, 72*time.Hour)
 
-	identity := store.IdentitySubmission{IdentityID: "ident-2", State: store.IdentitySubmissionStateOK}
-	r.RetryForIdentity(context.Background(), "ident-2", identity)
+	r.RetryForIdentity(context.Background(), "ident-2")
 
 	if sub.calls != 0 {
 		t.Fatalf("Submit called %d times; want 0 (hold window expired)", sub.calls)
@@ -251,8 +249,7 @@ func TestRetryer_AuthFailedStaysParked(t *testing.T) {
 
 	r := makeRetryer(meta, blobs, sub, now, 72*time.Hour)
 
-	identity := store.IdentitySubmission{IdentityID: "ident-3", State: store.IdentitySubmissionStateOK}
-	r.RetryForIdentity(context.Background(), "ident-3", identity)
+	r.RetryForIdentity(context.Background(), "ident-3")
 
 	if len(meta.updates) != 0 {
 		t.Fatalf("updates len = %d, want 0 (should stay parked)", len(meta.updates))
@@ -275,8 +272,7 @@ func TestRetryer_PermanentFailureAbandoned(t *testing.T) {
 
 	r := makeRetryer(meta, blobs, sub, now, 72*time.Hour)
 
-	identity := store.IdentitySubmission{IdentityID: "ident-4", State: store.IdentitySubmissionStateOK}
-	r.RetryForIdentity(context.Background(), "ident-4", identity)
+	r.RetryForIdentity(context.Background(), "ident-4")
 
 	if len(meta.updates) != 1 {
 		t.Fatalf("updates len = %d, want 1", len(meta.updates))
@@ -303,8 +299,7 @@ func TestRetryer_TransientStaysParked(t *testing.T) {
 
 	r := makeRetryer(meta, blobs, sub, now, 72*time.Hour)
 
-	identity := store.IdentitySubmission{IdentityID: "ident-5", State: store.IdentitySubmissionStateOK}
-	r.RetryForIdentity(context.Background(), "ident-5", identity)
+	r.RetryForIdentity(context.Background(), "ident-5")
 
 	if len(meta.updates) != 0 {
 		t.Fatalf("updates len = %d, want 0 (transient stays parked)", len(meta.updates))
@@ -319,7 +314,7 @@ func TestRetryer_NoParkedSubmissions(t *testing.T) {
 	sub := &stubSubmitter{}
 
 	r := makeRetryer(meta, blobs, sub, time.Now(), 72*time.Hour)
-	r.RetryForIdentity(context.Background(), "ident-empty", store.IdentitySubmission{IdentityID: "ident-empty"})
+	r.RetryForIdentity(context.Background(), "ident-empty")
 
 	if sub.calls != 0 {
 		t.Fatalf("Submit called %d times; want 0", sub.calls)
@@ -571,4 +566,8 @@ func TestRetryHeld_LostConnectionEndsTheTurn(t *testing.T) {
 	if got := strings.Join(sub.sent, ""); got != "abcabca" {
 		t.Errorf("attempts = %q", got)
 	}
+}
+
+func (m *stubRetryMeta) SetIdentitySubmissionState(context.Context, store.IdentitySubmission, store.IdentitySubmissionState, time.Time) error {
+	return nil
 }

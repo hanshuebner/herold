@@ -59,7 +59,10 @@ func TestEmailSubmission_External_StateWrite(t *testing.T) {
 				if router.cfg, err = st.Meta().GetIdentitySubmission(ctx, id); err != nil {
 					t.Fatal(err)
 				}
-				sub := &hookSubmitter{outcome: extsubmit.Outcome{State: tc.outcome}}
+				sub := &hookSubmitter{outcome: extsubmit.Outcome{
+					State:              tc.outcome,
+					CredentialsRefused: tc.outcome == extsubmit.OutcomeAuthFailed,
+				}}
 				if tc.remove {
 					sub.during = func() {
 						if err := st.Meta().DeleteIdentitySubmission(ctx, id); err != nil {

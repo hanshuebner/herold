@@ -42,6 +42,7 @@ type RetryMetaStore interface {
 	// GetIdentitySubmission returns the identity's external submission
 	// config, or store.ErrNotFound when it has none.
 	GetIdentitySubmission(ctx context.Context, identityID string) (store.IdentitySubmission, error)
+	OutcomeStore
 	// ListEmailSubmissionsHeldForReauth returns submissions parked for the
 	// given identity (re #70, REQ-AUTH-EXT-SUBMIT-05).
 	ListEmailSubmissionsHeldForReauth(ctx context.Context, identityID string) ([]store.EmailSubmissionRow, error)
@@ -285,8 +286,7 @@ func (r *Retryer) settleIdentity(ctx context.Context, identityID string) bool {
 		return false
 	}
 	defer unlock()
-	_, rows := r.deliverable(ctx, identityID)
-	return len(rows) > 0
+	return len(r.deliverable(ctx, identityID)) > 0
 }
 
 // retryHeldIdentity is the turn of one identity in a slot.
@@ -296,18 +296,17 @@ func (r *Retryer) retryHeldIdentity(ctx context.Context, identityID string) {
 		return
 	}
 	defer unlock()
-	sub, rows := r.deliverable(ctx, identityID)
-	r.redeliver(ctx, identityID, sub, rows)
+	r.redeliver(ctx, identityID, r.deliverable(ctx, identityID))
 }
 
-// deliverable settles the identity's rows and returns its config with the ones
-// that are to be delivered through it. Called with the lock held.
-func (r *Retryer) deliverable(ctx context.Context, identityID string) (store.IdentitySubmission, []store.EmailSubmissionRow) {
+// deliverable settles the identity's rows and returns the ones that are to be
+// delivered through its configuration. Called with the lock held.
+func (r *Retryer) deliverable(ctx context.Context, identityID string) []store.EmailSubmissionRow {
 	rows := r.settleHeld(ctx, identityID)
 	if len(rows) == 0 {
-		return store.IdentitySubmission{}, nil
+		return nil
 	}
-	sub, err := r.Meta.GetIdentitySubmission(ctx, identityID)
+	_, err := r.Meta.GetIdentitySubmission(ctx, identityID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		r.abandonUnconfigured(ctx, rows)
@@ -318,9 +317,9 @@ func (r *Retryer) deliverable(ctx context.Context, identityID string) (store.Ide
 			slog.String("activity", observe.ActivityInternal),
 			slog.String("err", err.Error()))
 	default:
-		return sub, rows
+		return rows
 	}
-	return store.IdentitySubmission{}, nil
+	return nil
 }
 
 // endUnmarked ends the submissions that are pending with neither a mark nor a
@@ -368,17 +367,16 @@ func (r *Retryer) endUnmarkedRow(ctx context.Context, identityID, id string) {
 }
 
 // RetryForIdentity attempts redelivery for every submission parked under
-// identityID. sub is the freshly-recovered IdentitySubmission row (state=ok)
-// used to authenticate the re-attempt. The call is best-effort: individual
-// row failures are logged and skipped, and it returns at once when the retry
-// loop is working on the identity.
-func (r *Retryer) RetryForIdentity(ctx context.Context, identityID string, sub store.IdentitySubmission) {
+// identityID. The call is best-effort: individual row failures are logged and
+// skipped, and it returns at once when the retry loop is working on the
+// identity.
+func (r *Retryer) RetryForIdentity(ctx context.Context, identityID string) {
 	unlock, ok := r.tryLockIdentity(identityID)
 	if !ok {
 		return
 	}
 	defer unlock()
-	r.redeliver(ctx, identityID, sub, r.settleHeld(ctx, identityID))
+	r.redeliver(ctx, identityID, r.settleHeld(ctx, identityID))
 }
 
 // settleHeld handles the identity's rows that must not be submitted (result
@@ -440,7 +438,7 @@ func decodeProps(row store.EmailSubmissionRow) retrySubmissionProperties {
 	return props
 }
 
-func (r *Retryer) redeliver(ctx context.Context, identityID string, sub store.IdentitySubmission, rows []store.EmailSubmissionRow) {
+func (r *Retryer) redeliver(ctx context.Context, identityID string, rows []store.EmailSubmissionRow) {
 	if len(rows) == 0 {
 		return
 	}
@@ -455,7 +453,7 @@ func (r *Retryer) redeliver(ctx context.Context, identityID string, sub store.Id
 		rows = after(rows, last.(sendKey))
 	}
 	for _, row := range rows {
-		if r.retryRow(ctx, row, sub) {
+		if r.retryRow(ctx, row) {
 			r.resume.Store(identityID, sendKey{row.SendAtUs, row.ID})
 			return
 		}
@@ -570,7 +568,7 @@ func (r *Retryer) finishNotice(ctx context.Context, row store.EmailSubmissionRow
 // accepted or permanently refused attempt the row is concluded; otherwise it
 // stays parked for the next held-submission retry loop cycle (re #131). It
 // reports whether the attempt lost its connection to the server.
-func (r *Retryer) retryRow(ctx context.Context, row store.EmailSubmissionRow, sub store.IdentitySubmission) (lost bool) {
+func (r *Retryer) retryRow(ctx context.Context, row store.EmailSubmissionRow) (lost bool) {
 	props := decodeProps(row)
 
 	// Read message body for re-submission.
@@ -626,6 +624,18 @@ func (r *Retryer) retryRow(ctx context.Context, row store.EmailSubmissionRow, su
 	}
 	defer done()
 
+	// Each attempt reads the configuration itself: an earlier one may have
+	// refreshed the access token or moved the state. A read that fails leaves
+	// the row parked; the next pass settles it.
+	sub, err := r.Meta.GetIdentitySubmission(ctx, row.IdentityID)
+	if err != nil {
+		r.logger().LogAttrs(ctx, slog.LevelWarn, "extsubmit.retryer: get submission",
+			slog.String("identity_id", row.IdentityID),
+			slog.String("activity", observe.ActivityInternal),
+			slog.String("err", err.Error()))
+		return false
+	}
+
 	// Mark the attempt ahead of it; without the mark nothing is sent.
 	props.Attempting = true
 	if !r.write(ctx, row, rowWrite{held: true, undo: row.UndoStatus, props: props}) {
@@ -636,6 +646,7 @@ func (r *Retryer) retryRow(ctx context.Context, row store.EmailSubmissionRow, su
 	props.Attempting = false
 	// The result is stored even when the caller has gone away meanwhile.
 	ctx = context.WithoutCancel(ctx)
+	r.recordOutcome(ctx, row, sub, outcome)
 
 	switch outcome.State {
 	case OutcomeOK:
@@ -681,6 +692,28 @@ func (r *Retryer) retryRow(ctx context.Context, row store.EmailSubmissionRow, su
 		}
 	}
 	return lost
+}
+
+// recordOutcome writes what the attempt says about the credentials of the
+// configuration it was made with and announces a changed identity state. An
+// accepted delivery marks the identity ok (re #131, REQ-AUTH-EXT-SUBMIT-07).
+func (r *Retryer) recordOutcome(ctx context.Context, row store.EmailSubmissionRow, attempted store.IdentitySubmission, o Outcome) {
+	changed, err := RecordOutcome(ctx, r.Meta, attempted, o, r.now())
+	if err != nil {
+		r.logger().LogAttrs(ctx, slog.LevelWarn, "extsubmit.retryer: record outcome",
+			slog.String("identity_id", row.IdentityID),
+			slog.String("activity", observe.ActivityInternal),
+			slog.String("err", err.Error()))
+	}
+	if !changed {
+		return
+	}
+	if _, err := r.Meta.IncrementJMAPState(ctx, row.PrincipalID, store.JMAPStateKindIdentity); err != nil {
+		r.logger().LogAttrs(ctx, slog.LevelWarn, "extsubmit.retryer: bump identity state",
+			slog.String("identity_id", row.IdentityID),
+			slog.String("activity", observe.ActivityInternal),
+			slog.String("err", err.Error()))
+	}
 }
 
 // write stores w and bumps the JMAP EmailSubmission state so push clients

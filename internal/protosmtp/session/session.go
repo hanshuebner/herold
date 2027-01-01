@@ -199,6 +199,18 @@ func (s *Session) Cmd(line string) (Reply, error) {
 	return s.readReply()
 }
 
+// AuthError is the server's refusal of an AUTH exchange. Code is the SMTP
+// reply code.
+type AuthError struct {
+	Mechanism string
+	Code      int
+	Text      string
+}
+
+func (e *AuthError) Error() string {
+	return fmt.Sprintf("AUTH %s: %d %s", e.Mechanism, e.Code, e.Text)
+}
+
 // AuthPlain performs SASL PLAIN authentication (RFC 4616). authzid is
 // typically empty. The IR is sent inline with the AUTH verb.
 func (s *Session) AuthPlain(user, pass string) error {
@@ -215,7 +227,7 @@ func (s *Session) AuthPlain(user, pass string) error {
 	if r.Code == 235 {
 		return nil
 	}
-	return fmt.Errorf("AUTH PLAIN: %d %s", r.Code, strings.TrimSpace(r.Text))
+	return &AuthError{Mechanism: "PLAIN", Code: r.Code, Text: strings.TrimSpace(r.Text)}
 }
 
 // AuthLogin performs SASL LOGIN authentication. The exchange is three turns:
@@ -231,7 +243,7 @@ func (s *Session) AuthLogin(user, pass string) error {
 		return err
 	}
 	if r.Code != 334 {
-		return fmt.Errorf("AUTH LOGIN: expected 334 for username challenge, got %d %s", r.Code, r.Text)
+		return &AuthError{Mechanism: "LOGIN", Code: r.Code, Text: "instead of the username challenge: " + r.Text}
 	}
 	if err := s.sendLine(base64.StdEncoding.EncodeToString([]byte(user))); err != nil {
 		return err
@@ -242,7 +254,7 @@ func (s *Session) AuthLogin(user, pass string) error {
 		return err
 	}
 	if r.Code != 334 {
-		return fmt.Errorf("AUTH LOGIN: expected 334 for password challenge, got %d %s", r.Code, r.Text)
+		return &AuthError{Mechanism: "LOGIN", Code: r.Code, Text: "instead of the password challenge: " + r.Text}
 	}
 	if err := s.sendLine(base64.StdEncoding.EncodeToString([]byte(pass))); err != nil {
 		return err
@@ -254,7 +266,7 @@ func (s *Session) AuthLogin(user, pass string) error {
 	if r.Code == 235 {
 		return nil
 	}
-	return fmt.Errorf("AUTH LOGIN: %d %s", r.Code, strings.TrimSpace(r.Text))
+	return &AuthError{Mechanism: "LOGIN", Code: r.Code, Text: strings.TrimSpace(r.Text)}
 }
 
 // AuthXOAUTH2 performs SASL XOAUTH2 authentication (Google's non-standard
@@ -296,7 +308,7 @@ func (s *Session) AuthXOAUTH2(user, accessToken string) error {
 			return err
 		}
 	}
-	return fmt.Errorf("AUTH XOAUTH2: %d %s", r.Code, strings.TrimSpace(r.Text))
+	return &AuthError{Mechanism: "XOAUTH2", Code: r.Code, Text: strings.TrimSpace(r.Text)}
 }
 
 // Opt carries optional ESMTP parameters for MAIL FROM / RCPT TO commands.

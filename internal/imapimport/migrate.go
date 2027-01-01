@@ -153,6 +153,7 @@ func (w *accountWorker) attemptMigration(ctx context.Context) error {
 		// next attempt retries rather than silently leaving it migrating.
 		return fmt.Errorf("imapimport: cutover: persist migrated state: %w", setErr)
 	}
+	w.setRefused(ctx, false)
 	w.opts.account.State = store.IMAPImportAccountStateMigrated
 	w.status.setPhase(PhaseMigrated, w.opts.clk.Now())
 	w.opts.log.Info("imapimport: complete migration finished; account migrated, upstream retired",

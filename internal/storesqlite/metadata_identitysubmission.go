@@ -191,7 +191,10 @@ func (m *metadata) UpdateIdentitySubmissionKeepingPassword(ctx context.Context, 
 		if n == 0 {
 			return store.ErrConflict
 		}
-		return nil
+		_, err = setExternalRefusedTx(ctx, tx,
+			store.ExternalAccountRef{Kind: store.ExternalAccountSMTP, ID: read.IdentityID},
+			false, m.s.clock.Now().UTC())
+		return err
 	})
 }
 
@@ -223,7 +226,15 @@ func (m *metadata) SetIdentitySubmissionState(ctx context.Context, read store.Id
 		if n == 0 {
 			return store.ErrConflict
 		}
-		return nil
+		// An unreachable server says nothing about the credentials, so
+		// that state leaves the refusal as it is.
+		if state == store.IdentitySubmissionStateUnreachable {
+			return nil
+		}
+		_, err = setExternalRefusedTx(ctx, tx,
+			store.ExternalAccountRef{Kind: store.ExternalAccountSMTP, ID: read.IdentityID},
+			state == store.IdentitySubmissionStateAuthFailed, m.s.clock.Now().UTC())
+		return err
 	})
 }
 
