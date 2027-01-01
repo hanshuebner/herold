@@ -7,8 +7,8 @@ package imapimport
 //
 //   - Subscribe via store.ReadChangeFeedAll for the account's principal,
 //     filtered to EntityKindEmail.
-//   - A durable per-account cursor ("imapimport-writeback:<accountID>") is
-//     persisted via store.GetFTSCursor / SetFTSCursor so a restart resumes
+//   - A durable cursor per account and principal
+//     ("imapimport-writeback:<accountID>:<principalID>") is persisted via store.GetFTSCursor / SetFTSCursor so a restart resumes
 //     without replaying already-processed changes.
 //   - For each changed herold message, look up the IMAPImportMessageState.
 //     If no state row exists for THIS account (message belongs to a different
@@ -21,7 +21,7 @@ package imapimport
 //     last_synced unchanged so it retries next time.
 //
 // Cursor: we reuse GetFTSCursor / SetFTSCursor with a key of the form
-//   "imapimport-writeback:<accountID>"
+//   "imapimport-writeback:<accountID>:<principalID>"
 // The cursors table is the generic store-wide cursor table used by the FTS
 // worker. The key namespace distinguishes write-back cursors from FTS cursors.
 
@@ -41,9 +41,38 @@ import (
 	"github.com/hanshuebner/herold/internal/store"
 )
 
-// writeBackCursorKey returns the cursor key for this account.
-func writeBackCursorKey(accountID string) string {
+// writeBackCursorKey returns the key of the cursor into the change feed of
+// one principal. Feed sequences count per principal, so each principal the
+// account belongs to has its own cursor.
+func writeBackCursorKey(accountID string, principalID store.PrincipalID) string {
+	return fmt.Sprintf("%s:%d", writeBackUnboundCursorKey(accountID), principalID)
+}
+
+// writeBackUnboundCursorKey returns the key of a cursor stored without a
+// principal. It belongs to the principal the account has when write-back
+// first reads it, which takes it over.
+func writeBackUnboundCursorKey(accountID string) string {
 	return "imapimport-writeback:" + accountID
+}
+
+// loadWriteBackCursor returns the sequence write-back reached in the feed of
+// principalID, 0 for a principal it has not read yet.
+func (w *accountWorker) loadWriteBackCursor(ctx context.Context, principalID store.PrincipalID) (uint64, error) {
+	meta := w.opts.store.Meta()
+	key := writeBackCursorKey(w.opts.account.ID, principalID)
+	seq, err := meta.GetFTSCursor(ctx, key)
+	if err != nil || seq != 0 {
+		return seq, err
+	}
+	unbound := writeBackUnboundCursorKey(w.opts.account.ID)
+	seq, err = meta.GetFTSCursor(ctx, unbound)
+	if err != nil || seq == 0 {
+		return seq, err
+	}
+	if err := meta.SetFTSCursor(ctx, key, seq); err != nil {
+		return seq, err
+	}
+	return seq, meta.SetFTSCursor(ctx, unbound, 0)
 }
 
 // runWriteBack is the write-back goroutine. It runs until ctx is cancelled.
@@ -55,28 +84,21 @@ func writeBackCursorKey(accountID string) string {
 // inactivity timeout cannot silently close a parked connection and break the
 // next write-back round (the same failure mode fixed for the sync path). A
 // durable per-account cursor lets a restart resume without replaying already-
-// processed changes. REQ-IMAP-IMP-40..45/74.
+// processed changes. The feed read is that of the account's current
+// principal; after a change of principal write-back continues with the new
+// one's feed and cursor. REQ-IMAP-IMP-40..45/74.
 func (w *accountWorker) runWriteBack(ctx context.Context) {
-	account := w.opts.account
+	account := w.account()
 	log := w.opts.log
-
-	cursorKey := writeBackCursorKey(account.ID)
-
-	// Load the durable cursor so we resume from where we left off.
-	fromSeq, err := w.opts.store.Meta().GetFTSCursor(ctx, cursorKey)
-	if err != nil && ctx.Err() == nil {
-		log.Warn("imapimport: write-back: GetFTSCursor failed; starting from 0",
-			slog.String("account_id", account.ID),
-			slog.String("error", err.Error()),
-		)
-		fromSeq = 0
-	}
 
 	log.Info("imapimport: write-back loop started",
 		slog.String("account_id", account.ID),
-		slog.Any("principal_id", account.PrincipalID),
-		slog.Uint64("from_seq", fromSeq),
 	)
+
+	// principalID is the owner of the feed being read, fromSeq the position
+	// in it.
+	var principalID store.PrincipalID
+	var fromSeq uint64
 
 	const batchSize = 100
 
@@ -85,9 +107,27 @@ func (w *accountWorker) runWriteBack(ctx context.Context) {
 			return
 		}
 
+		if current := w.account().PrincipalID; current != principalID {
+			// Load the durable cursor so we resume from where we left off.
+			seq, err := w.loadWriteBackCursor(ctx, current)
+			if err != nil && ctx.Err() == nil {
+				log.Warn("imapimport: write-back: loading the cursor failed; starting from 0",
+					slog.String("account_id", account.ID),
+					slog.String("error", err.Error()),
+				)
+				seq = 0
+			}
+			principalID, fromSeq = current, seq
+			log.Info("imapimport: write-back reading change feed",
+				slog.String("account_id", account.ID),
+				slog.Any("principal_id", principalID),
+				slog.Uint64("from_seq", fromSeq),
+			)
+		}
+
 		changes, err := w.opts.store.Meta().ReadChangeFeedAll(
 			ctx,
-			store.PrincipalID(account.PrincipalID),
+			principalID,
 			store.ChangeSeq(fromSeq),
 			batchSize,
 		)
@@ -136,7 +176,7 @@ func (w *accountWorker) runWriteBack(ctx context.Context) {
 			continue
 		}
 
-		fromSeq = w.drainWriteBack(ctx, conn, cursorKey, fromSeq, changes, batchSize)
+		fromSeq = w.drainWriteBack(ctx, conn, principalID, fromSeq, changes, batchSize)
 
 		if logoutErr := conn.Logout(); logoutErr != nil {
 			log.Debug("imapimport: write-back LOGOUT error",
@@ -159,16 +199,24 @@ func (w *accountWorker) runWriteBack(ctx context.Context) {
 // processing further batches on conn until it reaches the head of the change
 // feed (a short batch) or ctx is cancelled. Non-email changes advance the
 // cursor without an upstream round-trip. The cursor is persisted after each
-// batch (REQ-IMAP-IMP-74). conn is owned by the caller (opened on demand,
-// closed after this returns). Returns the sequence reached.
-func (w *accountWorker) drainWriteBack(ctx context.Context, conn Conn, cursorKey string, fromSeq uint64, changes []store.StateChange, batchSize int) uint64 {
-	account := w.opts.account
+// batch (REQ-IMAP-IMP-74). The feed is that of principalID; draining stops
+// before the next change once the account belongs to another principal. conn
+// is owned by the caller (opened on demand, closed after this returns).
+// Returns the sequence reached.
+func (w *accountWorker) drainWriteBack(ctx context.Context, conn Conn, principalID store.PrincipalID, fromSeq uint64, changes []store.StateChange, batchSize int) uint64 {
+	account := w.account()
 	log := w.opts.log
+	cursorKey := writeBackCursorKey(account.ID, principalID)
 
 	for {
+		rebound := false
 		for _, ch := range changes {
 			if ctx.Err() != nil {
 				return fromSeq
+			}
+			if w.account().PrincipalID != principalID {
+				rebound = true
+				break
 			}
 			if ch.Kind == store.EntityKindEmail {
 				w.status.setPhase(PhaseWriteback, w.opts.clk.Now())
@@ -184,13 +232,13 @@ func (w *accountWorker) drainWriteBack(ctx context.Context, conn Conn, cursorKey
 			)
 		}
 
-		if len(changes) < batchSize || ctx.Err() != nil {
+		if rebound || len(changes) < batchSize || ctx.Err() != nil {
 			return fromSeq
 		}
 
 		next, err := w.opts.store.Meta().ReadChangeFeedAll(
 			ctx,
-			store.PrincipalID(account.PrincipalID),
+			principalID,
 			store.ChangeSeq(fromSeq),
 			batchSize,
 		)
@@ -296,7 +344,7 @@ func (w *accountWorker) upstreamEnvelope(ctx context.Context, conn Conn, uid ima
 // processWriteBack handles a single EntityKindEmail change. It looks up the
 // IMAPImportMessageState and dispatches to the appropriate handler.
 func (w *accountWorker) processWriteBack(ctx context.Context, conn Conn, ch store.StateChange, msgID store.MessageID) {
-	account := w.opts.account
+	account := w.account()
 	log := w.opts.log
 
 	// Every state row this account holds for the message, in a fixed order
@@ -398,7 +446,7 @@ func (w *accountWorker) processWriteBack(ctx context.Context, conn Conn, ch stor
 //     least one row's own upstream copy moved; a row that is merely
 //     catching up to herold (the push branch above) never triggers it.
 func (w *accountWorker) reconcileMessageFlags(ctx context.Context, conn Conn, msgID store.MessageID) {
-	account := w.opts.account
+	account := w.account()
 	log := w.opts.log
 
 	heroldMsg, err := w.opts.store.Meta().GetMessage(ctx, msgID)
@@ -534,7 +582,7 @@ func (w *accountWorker) reconcileMessageFlags(ctx context.Context, conn Conn, ms
 // changed and, if so, issues a UID MOVE to the upstream.
 // REQ-IMAP-IMP-43.
 func (w *accountWorker) writeBackMove(ctx context.Context, conn Conn, ms store.IMAPImportMessageState, msgID store.MessageID) {
-	account := w.opts.account
+	account := w.account()
 	log := w.opts.log
 
 	// Fetch herold message to find its current mailbox.
@@ -725,7 +773,7 @@ func (w *accountWorker) moveWithTryCreate(ctx context.Context, conn Conn, uid im
 // writeBackDestroy handles a ChangeOpDestroyed change on the herold side.
 // REQ-IMAP-IMP-44.
 func (w *accountWorker) writeBackDestroy(ctx context.Context, conn Conn, ms store.IMAPImportMessageState, msgID store.MessageID) {
-	account := w.opts.account
+	account := w.account()
 	log := w.opts.log
 
 	if !account.DeletePropagates {
@@ -912,7 +960,7 @@ func (w *accountWorker) pushFlagsToUpstream(ctx context.Context, conn Conn, ms s
 // and clear it right back.
 func (w *accountWorker) applyUpstreamFlagsToHerold(ctx context.Context, ms store.IMAPImportMessageState, upstreamSynced store.IMAPImportSyncedFlags, heroldMsg store.Message) store.IMAPImportSyncedFlags {
 	log := w.opts.log
-	account := w.opts.account
+	account := w.account()
 	principalID := store.PrincipalID(account.PrincipalID)
 
 	// The first round of #316/#376 scoped the $seen exclusion to "the
@@ -1033,7 +1081,7 @@ func (w *accountWorker) recordSyncedFlags(ctx context.Context, ms store.IMAPImpo
 // reverseMapMailbox finds the upstream folder name corresponding to a herold
 // MailboxID, using the inverse of the folder map.
 func (w *accountWorker) reverseMapMailbox(ctx context.Context, heroldMailboxID store.MailboxID) (string, error) {
-	account := w.opts.account
+	account := w.account()
 
 	folderMap, err := w.opts.store.Meta().GetIMAPImportFolderMap(ctx, account.ID)
 	if err != nil {

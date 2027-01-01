@@ -46,7 +46,7 @@ import (
 // canonical body source. All non-Gmail upstreams proceed through the
 // original per-folder loop below. (REQ-IMAP-IMP-50/51.)
 func (w *accountWorker) syncAllFolders(ctx context.Context, conn Conn) error {
-	account := w.opts.account
+	account := w.account()
 	log := w.opts.log
 
 	// Enumerate upstream folders (needed for both Gmail detection and the
@@ -163,7 +163,7 @@ func (w *accountWorker) syncAllFolders(ctx context.Context, conn Conn) error {
 //
 // The cursor is persisted at the end of each folder. REQ-IMAP-IMP-74.
 func (w *accountWorker) syncFolder(ctx context.Context, conn Conn, upstreamFolder, heroldMailbox string) error {
-	account := w.opts.account
+	account := w.account()
 	log := w.opts.log
 	accountID := account.ID
 
@@ -502,7 +502,7 @@ func (w *accountWorker) fetchAndIngest(
 		return 0, 0, 0, err
 	}
 
-	account := w.opts.account
+	account := w.account()
 
 	for _, fm := range msgs {
 		if ctx.Err() != nil {
@@ -685,7 +685,7 @@ func (w *accountWorker) ingestMessage(
 	upstreamFolder, heroldMailbox string,
 	liveArrival bool,
 ) (isNew bool, isNewMember bool, msgID store.MessageID, mbID store.MailboxID, finalMailbox string, retErr error) {
-	account := w.opts.account
+	account := w.account()
 	principalID := store.PrincipalID(account.PrincipalID)
 
 	// Parse the message for the envelope. Lenient boundary/charset handling
@@ -1587,7 +1587,7 @@ func (w *accountWorker) emitMassExpungeGuardEvent(ctx context.Context, upstreamF
 // consecutive passes agree. Best-effort per row; logs and continues past
 // individual failures.
 func (w *accountWorker) reconcileExpungedMessages(ctx context.Context, upstreamFolder string, currentUIDs []imap.UID) error {
-	account := w.opts.account
+	account := w.account()
 	states, err := w.opts.store.Meta().ListIMAPImportMessageStatesByFolder(ctx, account.ID, upstreamFolder)
 	if err != nil {
 		return fmt.Errorf("imapimport: ListIMAPImportMessageStatesByFolder: %w", err)
@@ -1650,7 +1650,7 @@ func (w *accountWorker) reconcileExpungedMessages(ctx context.Context, upstreamF
 // is a cheap no-op. Best-effort: a failure is logged and does not abort the
 // pass.
 func (w *accountWorker) excludeFolderCleanup(ctx context.Context, upstreamFolder string) {
-	account := w.opts.account
+	account := w.account()
 	states, err := w.opts.store.Meta().ListIMAPImportMessageStatesByFolder(ctx, account.ID, upstreamFolder)
 	if err != nil {
 		w.opts.log.Warn("imapimport: excluded-folder cleanup: ListIMAPImportMessageStatesByFolder failed",
@@ -1807,7 +1807,7 @@ func (w *accountWorker) ensureProvenanceMailbox(ctx context.Context) error {
 	if err := w.opts.store.Meta().SetIMAPImportProvenanceMailbox(ctx, w.opts.account.ID, mbID); err != nil {
 		return err
 	}
-	w.opts.account.ProvenanceMailboxID = mbID
+	w.updateAccount(func(a *store.IMAPImportAccount) { a.ProvenanceMailboxID = mbID })
 	return nil
 }
 

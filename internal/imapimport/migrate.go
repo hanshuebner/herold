@@ -47,7 +47,7 @@ import (
 // runtime state change away from migrating returns errStateChanged so run()
 // re-dispatches.
 func (w *accountWorker) attemptMigration(ctx context.Context) error {
-	account := w.opts.account
+	account := w.account()
 
 	// Reject password / app_password when the operator disabled plain auth
 	// (REQ-IMAP-IMP-05), mirroring attempt().
@@ -68,7 +68,7 @@ func (w *accountWorker) attemptMigration(ctx context.Context) error {
 	if w.opts.account.BackfillFloorDate != nil {
 		w.opts.log.Info("imapimport: cutover forcing backfill floor to all",
 			slog.String("account_id", account.ID))
-		w.opts.account.BackfillFloorDate = nil
+		w.updateAccount(func(a *store.IMAPImportAccount) { a.BackfillFloorDate = nil })
 	}
 
 	w.status.setPhase(PhaseMigrating, w.opts.clk.Now())
@@ -154,7 +154,7 @@ func (w *accountWorker) attemptMigration(ctx context.Context) error {
 		return fmt.Errorf("imapimport: cutover: persist migrated state: %w", setErr)
 	}
 	w.setRefused(ctx, false)
-	w.opts.account.State = store.IMAPImportAccountStateMigrated
+	w.updateAccount(func(a *store.IMAPImportAccount) { a.State = store.IMAPImportAccountStateMigrated })
 	w.status.setPhase(PhaseMigrated, w.opts.clk.Now())
 	w.opts.log.Info("imapimport: complete migration finished; account migrated, upstream retired",
 		slog.String("account_id", account.ID),

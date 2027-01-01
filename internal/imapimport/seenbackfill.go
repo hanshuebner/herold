@@ -47,7 +47,7 @@ func (w *accountWorker) runSeenBackfill(ctx context.Context) {
 	}
 	w.seenBackfillDone = true
 
-	account := w.opts.account
+	account := w.account()
 	log := w.opts.log
 
 	states, err := w.opts.store.Meta().ListIMAPImportMessageStatesByAccount(ctx, account.ID)
@@ -90,7 +90,7 @@ func (w *accountWorker) runSeenBackfill(ctx context.Context) {
 // membership if the message ends up $seen via any other membership.
 // Returns true if anything was written.
 func (w *accountWorker) seenBackfillOne(ctx context.Context, ms store.IMAPImportMessageState) bool {
-	account := w.opts.account
+	account := w.account()
 	log := w.opts.log
 
 	msg, err := w.opts.store.Meta().GetMessage(ctx, ms.HeroldMessageID)

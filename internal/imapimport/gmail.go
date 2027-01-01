@@ -367,7 +367,7 @@ type envelopeFetchResult struct {
 // tabs are not replicated — they are not consistent IMAP folders across all
 // accounts.
 func (w *accountWorker) syncAllFoldersGmail(ctx context.Context, conn Conn, folders []folderInfo) error {
-	account := w.opts.account
+	account := w.account()
 	log := w.opts.log
 
 	folderMap, err := w.opts.store.Meta().GetIMAPImportFolderMap(ctx, account.ID)
@@ -479,7 +479,7 @@ func (w *accountWorker) syncAllFoldersGmail(ctx context.Context, conn Conn, fold
 // This avoids re-downloading every body from All Mail while still capturing
 // archived mail that has no label folder.
 func (w *accountWorker) syncFolderGmailAllMailEnvelopeDedup(ctx context.Context, conn Conn) error {
-	account := w.opts.account
+	account := w.account()
 	accountID := account.ID
 	principalID := store.PrincipalID(account.PrincipalID)
 	log := w.opts.log

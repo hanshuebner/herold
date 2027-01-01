@@ -72,7 +72,7 @@ var errNotifyRejected = errors.New("imapimport: NOTIFY SET rejected by server (N
 // Returns non-nil on a fatal error (connection drop, etc.) so the caller
 // (accountWorker.attempt) can record it and trigger reconnect/backoff.
 func (w *accountWorker) runIDLELoop(ctx context.Context, primary Conn) error {
-	account := w.opts.account
+	account := w.account()
 	log := w.opts.log
 
 	caps := primary.Caps()
@@ -127,7 +127,7 @@ func (w *accountWorker) idleLoop(ctx context.Context, primary Conn) error {
 // idleLoopCore. On a server NO/BAD rejection it falls back to idleLoopCore
 // (watch mode "idle") and logs once; the worker does not flip to errored.
 func (w *accountWorker) notifyIdleLoop(ctx context.Context, primary Conn) error {
-	account := w.opts.account
+	account := w.account()
 	log := w.opts.log
 
 	// Issue NOTIFY SET for SELECTED (all events) + PERSONAL (core events).
@@ -169,7 +169,7 @@ func (w *accountWorker) notifyIdleLoop(ctx context.Context, primary Conn) error 
 // IDLE and the next round starts at the latest after stateRecheckInterval, so a
 // server that always reports something new is synced at a bounded rate.
 func (w *accountWorker) idleLoopCore(ctx context.Context, primary Conn) error {
-	account := w.opts.account
+	account := w.account()
 	log := w.opts.log
 
 	// inboxSelected is false while the primary may have another folder (or
@@ -361,7 +361,7 @@ func (w *accountWorker) runWakeRound(ctx context.Context, primary Conn) (onPrima
 // noopPollLoop drives the primary connection via periodic NOOP polling.
 // Used when the upstream does not advertise IDLE.  REQ-IMAP-IMP-23.
 func (w *accountWorker) noopPollLoop(ctx context.Context, primary Conn) error {
-	account := w.opts.account
+	account := w.account()
 	log := w.opts.log
 
 	pollInterval := w.opts.cfg.PollInterval.AsDuration()
@@ -468,7 +468,7 @@ func (w *accountWorker) syncAfterWake(ctx context.Context, primary Conn) (onPrim
 // success, or an error if the second connection is unavailable.
 // REQ-IMAP-IMP-21/73.
 func (w *accountWorker) openSecondaryConn(ctx context.Context) (Conn, error) {
-	account := w.opts.account
+	account := w.account()
 
 	credPlaintext, err := w.openCredential(ctx, account)
 	if err != nil {

@@ -119,11 +119,9 @@ func parseHeaderAddresses(values []string) []string {
 // account has never completed a learning pass (AddressesLearnedAt nil)
 // -- the common case (an account's messages keep arriving at the same
 // handful of addresses) therefore costs no store write after the first
-// sighting of each address. w.opts.account is updated in place so a
+// sighting of each address. The worker's account record is updated so a
 // later call in the same worker session sees the merged result without
-// a store round-trip; safe because accountWorker's ingest path runs on
-// a single supervising goroutine (see the backfillRemaining field's own
-// no-synchronisation note in worker.go).
+// a store round-trip. Runs on the supervising goroutine only.
 func (w *accountWorker) learnOwnAddresses(ctx context.Context, addrs []string) error {
 	have := make(map[string]struct{}, len(w.opts.account.LearnedAddresses))
 	merged := append([]string(nil), w.opts.account.LearnedAddresses...)
@@ -151,9 +149,11 @@ func (w *accountWorker) learnOwnAddresses(ctx context.Context, addrs []string) e
 	if err := w.opts.store.Meta().SetIMAPImportLearnedAddresses(ctx, w.opts.account.ID, merged); err != nil {
 		return err
 	}
-	w.opts.account.LearnedAddresses = merged
 	now := w.opts.clk.Now()
-	w.opts.account.AddressesLearnedAt = &now
+	w.updateAccount(func(a *store.IMAPImportAccount) {
+		a.LearnedAddresses = merged
+		a.AddressesLearnedAt = &now
+	})
 	return nil
 }
 

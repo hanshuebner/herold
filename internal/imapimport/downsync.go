@@ -90,7 +90,7 @@ func (w *accountWorker) downSyncFlags(
 // itself changed since its own last sync) before handing off to
 // reconcileMessageFlags, which re-examines every row for the message.
 func (w *accountWorker) applyUpstreamFlagChange(ctx context.Context, conn Conn, upstreamFolder string, cf uidFlags) {
-	account := w.opts.account
+	account := w.account()
 	log := w.opts.log
 
 	ms, found, err := w.opts.store.Meta().GetIMAPImportMessageState(ctx, account.ID, upstreamFolder, uint32(cf.UID))

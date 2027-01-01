@@ -129,7 +129,7 @@ func gmailLabelSetToMailboxNames(labels []string, userMapping, defaultMapping ma
 // there is no single canonical source to read labels from, so the worker falls
 // back to folder-based placement (syncAllFoldersGmail).
 func (w *accountWorker) syncAllFoldersGmailLabels(ctx context.Context, conn Conn, folders []folderInfo) error {
-	account := w.opts.account
+	account := w.account()
 	log := w.opts.log
 
 	allMailPresent := false
@@ -185,7 +185,7 @@ func (w *accountWorker) syncAllFoldersGmailLabels(ctx context.Context, conn Conn
 // water marks) mirrors syncFolder; the difference is the fetch (body + labels
 // via UIDFetchWithLabels) and the placement (by label set, into K mailboxes).
 func (w *accountWorker) syncGmailAllMailLabels(ctx context.Context, conn Conn, userMapping, defaultMapping map[string]string, excludedFolders map[string]bool) error {
-	account := w.opts.account
+	account := w.account()
 	accountID := account.ID
 	log := w.opts.log
 
@@ -346,7 +346,7 @@ func (w *accountWorker) excludeGmailLabelFolders(ctx context.Context, userMappin
 	if len(excludedFolders) == 0 {
 		return
 	}
-	account := w.opts.account
+	account := w.account()
 	principalID := store.PrincipalID(account.PrincipalID)
 	mbs, err := w.opts.store.Meta().ListMailboxes(ctx, principalID)
 	if err != nil {
@@ -406,7 +406,7 @@ func (w *accountWorker) fetchAndIngestLabels(
 		return 0, 0, err
 	}
 
-	account := w.opts.account
+	account := w.account()
 	for _, lm := range msgs {
 		if ctx.Err() != nil {
 			return countNew, lowestUID, ctx.Err()

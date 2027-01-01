@@ -69,7 +69,7 @@ func rowMatchesUpstream(ms store.IMAPImportMessageState, env envelopeFetchResult
 // column-scoped (SetIMAPImportMessageStateIdentity): it never rewrites or
 // re-inserts a row that write-back changed in the meantime. Best-effort.
 func (w *accountWorker) backfillUpstreamIdentity(ctx context.Context, conn Conn, upstreamFolder string, uidValidity uint32) {
-	account := w.opts.account
+	account := w.account()
 	log := w.opts.log
 	meta := w.opts.store.Meta()
 

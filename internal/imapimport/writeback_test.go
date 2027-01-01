@@ -808,7 +808,7 @@ func TestWriteBackCursorDurability(t *testing.T) {
 	runOneWriteBackPass(t, ha, ts, acc)
 
 	// Read the persisted cursor.
-	cursorKey := writeBackCursorKey(acc.ID)
+	cursorKey := writeBackCursorKey(acc.ID, acc.PrincipalID)
 	savedCursor, err := ha.Store.Meta().GetFTSCursor(ctx, cursorKey)
 	if err != nil {
 		t.Fatalf("GetFTSCursor: %v", err)

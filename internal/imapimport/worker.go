@@ -86,7 +86,15 @@ type accountWorkerOpts struct {
 // and cleanly disconnect. Sub-steps 3b-3e extend the running phase with
 // folder sync, IDLE, and write-back.
 type accountWorker struct {
-	opts        accountWorkerOpts
+	opts accountWorkerOpts
+
+	// accountMu guards opts.account, the worker's copy of the account
+	// record. The supervising goroutine is its only writer and writes
+	// through updateAccount; it may read the fields directly. Code that the
+	// write-back goroutine also runs reads through account(). ID is set at
+	// construction and never written, so any goroutine reads it directly.
+	accountMu sync.RWMutex
+
 	consecutive int // consecutive connection failures
 
 	// status is the live, mutex-guarded status of this worker.
@@ -170,6 +178,23 @@ func newAccountWorker(opts accountWorkerOpts) *accountWorker {
 	w.status.debugLog = opts.account.DebugLog
 	w.status.mu.Unlock()
 	return w
+}
+
+// account returns a copy of the account record as last refreshed. The
+// reference fields are replaced on update, never modified in place, so the
+// copy stays consistent.
+func (w *accountWorker) account() store.IMAPImportAccount {
+	w.accountMu.RLock()
+	defer w.accountMu.RUnlock()
+	return w.opts.account
+}
+
+// updateAccount applies fn to the account record. Only the supervising
+// goroutine calls it.
+func (w *accountWorker) updateAccount(fn func(a *store.IMAPImportAccount)) {
+	w.accountMu.Lock()
+	defer w.accountMu.Unlock()
+	fn(&w.opts.account)
 }
 
 // run is the main loop of the accountWorker. It runs until ctx is
@@ -410,8 +435,7 @@ func connectionSettingsChanged(a, b store.IMAPImportAccount) bool {
 // freshly-read account row onto the worker's in-memory copy, so the next
 // dispatch and the running loops see the current state, backfill floor,
 // provenance label, delete policy, debug-log flag, and owning principal.
-// Called only from the worker's own goroutine between attempts, so no other
-// goroutine reads w.opts.account concurrently. The cached identity fields in
+// Called from the worker's supervising goroutine. The cached identity fields in
 // w.status are left untouched (account_id / host do not change).
 //
 // PrincipalID matters for sub-account separation (issue #227,
@@ -424,21 +448,23 @@ func connectionSettingsChanged(a, b store.IMAPImportAccount) bool {
 // session that has not reconnected) is sufficient -- no separate cache to
 // invalidate.
 func (w *accountWorker) refreshAccount(cur store.IMAPImportAccount) {
-	w.opts.account.State = cur.State
-	w.opts.account.Host = cur.Host
-	w.opts.account.Port = cur.Port
-	w.opts.account.TLSMode = cur.TLSMode
-	w.opts.account.Username = cur.Username
-	w.opts.account.AuthMethod = cur.AuthMethod
-	w.opts.account.CredentialCT = cur.CredentialCT
-	w.opts.account.OAuthProvider = cur.OAuthProvider
-	w.opts.account.PrincipalID = cur.PrincipalID
-	w.opts.account.BackfillFloorDate = cur.BackfillFloorDate
-	w.opts.account.AccountName = cur.AccountName
-	w.opts.account.DeletePropagates = cur.DeletePropagates
-	w.opts.account.ProvenanceMailboxID = cur.ProvenanceMailboxID
-	w.opts.account.DebugLog = cur.DebugLog
-	w.opts.account.ExcludedFolders = cur.ExcludedFolders
+	w.updateAccount(func(a *store.IMAPImportAccount) {
+		a.State = cur.State
+		a.Host = cur.Host
+		a.Port = cur.Port
+		a.TLSMode = cur.TLSMode
+		a.Username = cur.Username
+		a.AuthMethod = cur.AuthMethod
+		a.CredentialCT = cur.CredentialCT
+		a.OAuthProvider = cur.OAuthProvider
+		a.PrincipalID = cur.PrincipalID
+		a.BackfillFloorDate = cur.BackfillFloorDate
+		a.AccountName = cur.AccountName
+		a.DeletePropagates = cur.DeletePropagates
+		a.ProvenanceMailboxID = cur.ProvenanceMailboxID
+		a.DebugLog = cur.DebugLog
+		a.ExcludedFolders = cur.ExcludedFolders
+	})
 	w.status.setDebugLog(cur.DebugLog)
 }
 
@@ -447,7 +473,7 @@ func (w *accountWorker) refreshAccount(cur store.IMAPImportAccount) {
 // overhead) when DebugLog is false. The event is tagged with the account ID
 // as ActorID so the admin Events view can filter by account.
 func (w *accountWorker) emitDebugEvent(ctx context.Context, action, message string, metadata map[string]string) {
-	if !w.opts.account.DebugLog {
+	if !w.account().DebugLog {
 		return
 	}
 	ev := store.SystemEvent{
@@ -495,15 +521,18 @@ func (w *accountWorker) stateChangedFromEnabled(ctx context.Context) bool {
 	}
 	// Refresh the debug-log flag while we have the row — this lets an operator
 	// toggle debugging without waiting for a full reconnect cycle.
-	w.opts.account.DebugLog = cur.DebugLog
+	w.updateAccount(func(a *store.IMAPImportAccount) {
+		a.DebugLog = cur.DebugLog
+		a.PrincipalID = cur.PrincipalID
+	})
 	w.status.setDebugLog(cur.DebugLog)
 	// Refresh the owning principal live too (issue #227, REQ-SUBACCT-09):
 	// this is called after every IDLE-wake sync round and on every
 	// stateRecheckInterval tick, so a sub-account separation mid-session
 	// (which does not change State) still reaches ingestMessage's
 	// w.opts.account.PrincipalID read well before the next live arrival in
-	// the common case, without forcing a reconnect purely for this.
-	w.opts.account.PrincipalID = cur.PrincipalID
+	// the common case, and reaches write-back with its next change, without
+	// forcing a reconnect purely for this.
 	return cur.State != store.IMAPImportAccountStateEnabled
 }
 
@@ -514,7 +543,7 @@ func (w *accountWorker) stateChangedFromEnabled(ctx context.Context) bool {
 // In 3b-3e this will be extended to run the folder-sync + IDLE loop
 // before returning.
 func (w *accountWorker) attempt(ctx context.Context) error {
-	account := w.opts.account
+	account := w.account()
 
 	// Reject password/app_password when the operator disabled plain auth
 	// (REQ-IMAP-IMP-05). xoauth2 is unaffected.
