@@ -646,9 +646,19 @@ func TestDomains_CRUD(t *testing.T) {
 	if !strings.Contains(string(buf), "extra.test") {
 		t.Fatalf("list missing domain: %s", buf)
 	}
+	res, buf = h.doRequest("POST", "/api/v1/aliases", key, map[string]any{
+		"local": "x", "domain": "extra.test", "target_address": "a@ext.example",
+	})
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create alias = %d: %s", res.StatusCode, buf)
+	}
 	res, _ = h.doRequest("DELETE", "/api/v1/domains/extra.test", key, nil)
 	if res.StatusCode != http.StatusNoContent {
 		t.Fatalf("delete = %d", res.StatusCode)
+	}
+	res, buf = h.doRequest("GET", "/api/v1/audit?action=domain.delete&limit=10", key, nil)
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(buf), `"aliases_removed":"1"`) {
+		t.Fatalf("audit = %d: %s, want aliases_removed 1", res.StatusCode, buf)
 	}
 	res, _ = h.doRequest("DELETE", "/api/v1/domains/extra.test", key, nil)
 	if res.StatusCode != http.StatusNotFound {

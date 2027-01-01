@@ -380,18 +380,28 @@ func (m *metadata) ListLocalDomains(ctx context.Context) ([]store.Domain, error)
 	return out, rows.Err()
 }
 
-func (m *metadata) DeleteDomain(ctx context.Context, name string) error {
-	return m.runTx(ctx, func(tx pgx.Tx) error {
-		res, err := tx.Exec(ctx, `DELETE FROM domains WHERE name = $1`,
-			strings.ToLower(name))
+func (m *metadata) DeleteDomain(ctx context.Context, name string) (int, error) {
+	dom := strings.ToLower(name)
+	var removed int64
+	err := m.runTx(ctx, func(tx pgx.Tx) error {
+		res, err := tx.Exec(ctx, `DELETE FROM domains WHERE name = $1`, dom)
 		if err != nil {
 			return mapErr(err)
 		}
 		if res.RowsAffected() == 0 {
 			return store.ErrNotFound
 		}
+		res, err = tx.Exec(ctx, `DELETE FROM aliases WHERE domain = $1`, dom)
+		if err != nil {
+			return mapErr(err)
+		}
+		removed = res.RowsAffected()
 		return nil
 	})
+	if err != nil {
+		return 0, err
+	}
+	return int(removed), nil
 }
 
 // GetCanonicalEmails implements store.Metadata.

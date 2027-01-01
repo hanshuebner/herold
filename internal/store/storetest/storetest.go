@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -157,6 +158,7 @@ func Run(t *testing.T, f Factory) {
 		{"DeleteAlias_NotFoundWhenAbsent", testDeleteAliasNotFound},
 		{"UpdateAlias", testUpdateAlias},
 		{"DeleteDomain_NotFoundWhenAbsent", testDeleteDomainNotFound},
+		{"DeleteDomain_RemovesAliases", testDeleteDomainRemovesAliases},
 		{"ListAPIKeysByPrincipal", testListAPIKeysByPrincipal},
 		{"DeleteAPIKey_NotFoundWhenAbsent", testDeleteAPIKeyNotFound},
 		{"DeleteOneShotAPIKeysByPrincipal", testDeleteOneShotAPIKeysByPrincipal},
@@ -5890,17 +5892,67 @@ func testDeleteAliasNotFound(t *testing.T, s store.Store) {
 
 func testDeleteDomainNotFound(t *testing.T, s store.Store) {
 	ctx := ctxT(t)
-	if err := s.Meta().DeleteDomain(ctx, "absent.example"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := s.Meta().DeleteDomain(ctx, "absent.example"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("DeleteDomain(absent) = %v, want ErrNotFound", err)
 	}
 	if err := s.Meta().InsertDomain(ctx, store.Domain{Name: "del.example", IsLocal: true}); err != nil {
 		t.Fatalf("InsertDomain: %v", err)
 	}
-	if err := s.Meta().DeleteDomain(ctx, "DEL.EXAMPLE"); err != nil {
+	if _, err := s.Meta().DeleteDomain(ctx, "DEL.EXAMPLE"); err != nil {
 		t.Fatalf("DeleteDomain case: %v", err)
 	}
 	if _, err := s.Meta().GetDomain(ctx, "del.example"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("GetDomain after delete = %v", err)
+	}
+}
+
+func testDeleteDomainRemovesAliases(t *testing.T, s store.Store) {
+	ctx := ctxT(t)
+	p := mustInsertPrincipal(t, s, "owner@keep.example")
+	for _, d := range []string{"gone.example", "keep.example"} {
+		if err := s.Meta().InsertDomain(ctx, store.Domain{Name: d, IsLocal: true}); err != nil {
+			t.Fatalf("InsertDomain %s: %v", d, err)
+		}
+	}
+	expired := time.Unix(1000, 0).UTC()
+	for _, a := range []store.Alias{
+		{LocalPart: "x", Domain: "Gone.Example", TargetPrincipal: p.ID},
+		{LocalPart: "fwd", Domain: "gone.example", TargetAddress: "a@ext.example"},
+		{LocalPart: "old", Domain: "gone.example", TargetPrincipal: p.ID, ExpiresAt: &expired},
+		{LocalPart: "x", Domain: "keep.example", TargetPrincipal: p.ID},
+		{LocalPart: "x", Domain: "sub.gone.example", TargetPrincipal: p.ID},
+	} {
+		if _, err := s.Meta().InsertAlias(ctx, a); err != nil {
+			t.Fatalf("InsertAlias %s@%s: %v", a.LocalPart, a.Domain, err)
+		}
+	}
+	removed, err := s.Meta().DeleteDomain(ctx, "GONE.example")
+	if err != nil {
+		t.Fatalf("DeleteDomain: %v", err)
+	}
+	if removed != 3 {
+		t.Fatalf("aliases removed = %d, want 3", removed)
+	}
+	if err := s.Meta().InsertDomain(ctx, store.Domain{Name: "gone.example", IsLocal: true}); err != nil {
+		t.Fatalf("InsertDomain again: %v", err)
+	}
+	left, err := s.Meta().ListAliases(ctx, "gone.example")
+	if err != nil {
+		t.Fatalf("ListAliases gone.example: %v", err)
+	}
+	if len(left) != 0 {
+		t.Fatalf("aliases of a re-created domain = %+v, want none", left)
+	}
+	all, err := s.Meta().ListAliases(ctx, "")
+	if err != nil {
+		t.Fatalf("ListAliases: %v", err)
+	}
+	var got []string
+	for _, a := range all {
+		got = append(got, a.LocalPart+"@"+a.Domain)
+	}
+	if want := []string{"x@keep.example", "x@sub.gone.example"}; !slices.Equal(got, want) {
+		t.Fatalf("remaining aliases = %v, want %v", got, want)
 	}
 }
 

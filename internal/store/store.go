@@ -691,12 +691,11 @@ type Metadata interface {
 	// ListLocalDomains returns every domain with IsLocal == true.
 	ListLocalDomains(ctx context.Context) ([]Domain, error)
 
-	// DeleteDomain removes a domain row. Returns ErrNotFound if no such
-	// row exists. Callers are responsible for refusing the delete when
-	// aliases still reference the domain; the store does not enforce
-	// that constraint so bootstrap tooling can tear down a half-built
-	// deployment.
-	DeleteDomain(ctx context.Context, name string) error
+	// DeleteDomain removes a domain row and, in the same transaction,
+	// every alias whose Domain is that name. aliasesRemoved is the number
+	// of alias rows deleted. Returns ErrNotFound, and removes nothing, if
+	// no such domain row exists.
+	DeleteDomain(ctx context.Context, name string) (aliasesRemoved int, err error)
 
 	// -- Delegated-operator domains (REQ-ADM-307, re #145, re #237) ------
 	//

@@ -3,6 +3,7 @@ package protoadmin
 import (
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/hanshuebner/herold/internal/store"
@@ -79,12 +80,14 @@ func (s *Server) handleDeleteDomain(w http.ResponseWriter, r *http.Request) {
 			"name is required", "")
 		return
 	}
-	if err := s.store.Meta().DeleteDomain(r.Context(), name); err != nil {
+	aliasesRemoved, err := s.store.Meta().DeleteDomain(r.Context(), name)
+	if err != nil {
 		s.writeStoreError(w, r, err)
 		return
 	}
 	s.appendAuditDomain(r.Context(), "domain.delete",
 		fmt.Sprintf("domain:%s", name),
-		store.OutcomeSuccess, "", nil, name)
+		store.OutcomeSuccess, "",
+		map[string]string{"aliases_removed": strconv.Itoa(aliasesRemoved)}, name)
 	w.WriteHeader(http.StatusNoContent)
 }

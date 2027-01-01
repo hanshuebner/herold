@@ -93,8 +93,20 @@ herold domain list
 herold domain remove example.com
 ```
 
-Removal is destructive: it cascades to accounts on that domain.
+Removing a domain deletes the domain and all its aliases; the audit
+record `domain.delete` states how many (`aliases_removed`). Accounts,
+mailing lists, DKIM keys and operator grants that name the domain stay.
 Take a backup first.
+
+A database can hold aliases of domains removed by an earlier release,
+which kept them. They take effect again when the domain is re-added. To
+find them, compare the domains in `herold alias list` with
+`herold domain list`, then list and delete them:
+
+```bash
+herold alias list --domain old.example.com
+herold alias delete 42
+```
 
 ### DKIM key generation and rotation
 

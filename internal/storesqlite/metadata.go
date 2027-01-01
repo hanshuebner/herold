@@ -433,10 +433,12 @@ func (m *metadata) ListLocalDomains(ctx context.Context) ([]store.Domain, error)
 	return out, rows.Err()
 }
 
-func (m *metadata) DeleteDomain(ctx context.Context, name string) error {
-	return m.runTx(ctx, func(tx *sql.Tx) error {
+func (m *metadata) DeleteDomain(ctx context.Context, name string) (int, error) {
+	dom := strings.ToLower(name)
+	var removed int64
+	err := m.runTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx,
-			`DELETE FROM domains WHERE name = ?`, strings.ToLower(name))
+			`DELETE FROM domains WHERE name = ?`, dom)
 		if err != nil {
 			return mapErr(err)
 		}
@@ -447,8 +449,19 @@ func (m *metadata) DeleteDomain(ctx context.Context, name string) error {
 		if n == 0 {
 			return store.ErrNotFound
 		}
+		res, err = tx.ExecContext(ctx, `DELETE FROM aliases WHERE domain = ?`, dom)
+		if err != nil {
+			return mapErr(err)
+		}
+		if removed, err = res.RowsAffected(); err != nil {
+			return fmt.Errorf("storesqlite: rows affected: %w", err)
+		}
 		return nil
 	})
+	if err != nil {
+		return 0, err
+	}
+	return int(removed), nil
 }
 
 // GetCanonicalEmails implements store.Metadata.
