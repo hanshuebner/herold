@@ -381,6 +381,11 @@ test.describe('keys typed behind a composer (issue #638)', () => {
   });
 
   test('the floating composer keeps the thread behind it untouched', async ({ page, request }) => {
+    // The longest undo window, so the send below is still held when Undo is
+    // clicked and no message leaves the instance.
+    await page.addInitScript((user) => {
+      localStorage.setItem(`herold.suite.settings.${user}.undoWindowSec`, '30');
+    }, ALICE);
     const { older, newer } = await seed(page, request);
     await openThread(page, newer);
     await startReply(page, 'first draft');
@@ -425,5 +430,10 @@ test.describe('keys typed behind a composer (issue #638)', () => {
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await page.keyboard.press('Control+Enter');
     await expect(composers).toHaveCount(0);
+
+    // Cancel the held send; its bounce would reach later specs' mailbox.
+    const toast = page.locator('.toast', { hasText: 'Message sent' });
+    await toast.getByRole('button', { name: 'Undo' }).click();
+    await expect(floating).toContainText('reply to older');
   });
 });

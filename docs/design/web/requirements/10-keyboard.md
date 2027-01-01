@@ -50,7 +50,7 @@ Priorities (P0 / P1 / P2) are calibrated from gmail-logger capture data. They ar
 | ID | Requirement |
 |----|-------------|
 | REQ-KEY-01 | Bindings are discoverable: `?` opens an overlay listing every active binding grouped by area. |
-| REQ-KEY-02 | Bindings respect input focus: typing inside an `<input>`, `<textarea>`, or `contenteditable` does NOT trigger single-key actions. The shortcut engine ignores keydowns when those elements are focused, except for `Escape` (always a dismiss) and `Ctrl+Enter` in compose (always a send). |
+| REQ-KEY-02 | Bindings respect input focus: typing inside an `<input>`, `<textarea>`, or `contenteditable` does NOT trigger single-key actions. The shortcut engine ignores keydowns when those elements are focused, except for `Escape` (always a dismiss) and `Ctrl+Enter` in compose (always a send). Single-key actions are likewise ignored while focus is inside an element marked `data-keyboard-local` (the inline composer). While the floating composer is open its keyboard layer is modal: only its own bindings (`Escape`, `Ctrl+Enter`, `Ctrl+M`) act, wherever the focus is. |
 | REQ-KEY-03 | The two-key `g` prefix waits up to 1000 ms for the second key. After timeout the buffer clears. |
 | REQ-KEY-04 | All P0 bindings are remappable in a settings panel (post-v1 if behind capacity). The default set is Gmail-compatible. |
 | REQ-KEY-05 | The shortcut engine has a single dispatcher; pickers (label, snooze, search) register their own keymap that supersedes the global one while open. |

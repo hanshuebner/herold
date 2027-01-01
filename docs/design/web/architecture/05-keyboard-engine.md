@@ -9,6 +9,8 @@ One `keydown` listener at the document level. It:
 1. Reads the active element. If it's an `<input>`, `<textarea>`, or `contenteditable` element, it skips dispatch except for two carve-outs:
    - `Escape` always dispatches (so users can blur fields and close pickers).
    - `Ctrl+Enter` always dispatches (so compose can fire Send from within the body editor).
+
+   An element inside a container marked `data-keyboard-local` (the inline composer) is treated like a field, so its buttons leave the thread's single-key shortcuts off.
 2. Builds the binding key:
    - Single letter, lowercase: `e`, `j`, `r`, …
    - Shifted character: `Shift+R`, `#`, `?` (note `?` is `Shift+/` on US layouts; we map both forms to `?`).
@@ -36,6 +38,8 @@ The dispatcher consults a stack of keymaps, top-down:
 1. **Picker keymap** (if a picker is open). Label picker, snooze picker, search field. The picker registers its own bindings: `Enter`, `Escape`, `↑`/`↓`, character keys for filtering. While the picker is open, only its keymap fires; the global keymap is dormant.
 2. **View keymap** (if a view-specific binding overrides global). Empty in v1; hook for things like a thread-view-only `Tab` to next message.
 3. **Global keymap** — the bindings in `../requirements/10-keyboard.md`.
+
+A layer pushed as **modal** (the floating composer) is the only one consulted while it is on the stack, so the views behind it receive no shortcuts wherever the focus is.
 
 ## Picker pattern
 
