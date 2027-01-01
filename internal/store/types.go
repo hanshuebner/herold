@@ -1225,6 +1225,11 @@ type APIKey struct {
 	// Bootstrap and recovery keys carry this flag so they cannot be
 	// reused after TOTP enrollment is complete (REQ-AUTH-44).
 	OneShot bool
+	// CreatedBy is the domain operator who made the key for another
+	// account; zero for a key of the account itself or of a super-admin
+	// (migration 0137). apikey.Authenticate refuses the key once that
+	// operator no longer reaches the account.
+	CreatedBy PrincipalID
 	// ExpiresAt is the instant this key stops authenticating (migration
 	// 0081, issue #199 OAuth2 native-client grant). Zero value means no
 	// expiry -- the existing operator-issued and device-token rows never

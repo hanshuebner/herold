@@ -152,7 +152,12 @@ func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 			"failed to generate key", "")
 		return
 	}
+	var maker store.PrincipalID
+	if caller.ID != pid && !isSuperAdmin(caller) {
+		maker = caller.ID
+	}
 	inserted, err := s.store.Meta().InsertAPIKey(r.Context(), store.APIKey{
+		CreatedBy:   maker,
 		PrincipalID: pid,
 		Hash:        hash,
 		Name:        req.Label,

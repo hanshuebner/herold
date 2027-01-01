@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/hanshuebner/herold/internal/auth/apikey"
 	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/store"
 	"github.com/hanshuebner/herold/internal/sysconfig"
@@ -133,6 +134,10 @@ Audit entries are written to the store for every action performed.
 				p.Flags &^= store.PrincipalFlagDisabled
 				if err := st.Meta().UpdatePrincipal(ctx, p); err != nil {
 					return fmt.Errorf("recover: grant super-admin: %w", err)
+				}
+				// Before the key below is minted, which stays.
+				if err := apikey.EndSignIns(ctx, st.Meta(), clk.Now(), p.ID); err != nil {
+					return fmt.Errorf("recover: end sign-ins: %w", err)
 				}
 				_ = st.Meta().AppendAuditLog(ctx, store.AuditLogEntry{
 					At:        clk.Now(),

@@ -745,9 +745,9 @@ func (m *metadata) InsertAPIKey(ctx context.Context, k store.APIKey) (store.APIK
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO api_keys (principal_id, hash, name, created_at_us, last_used_at_us,
 			                      scope_json, allowed_from_addresses_json, allowed_from_domains_json,
-			                      one_shot, expires_at_us)
-			VALUES ($1, $2, $3, $4, 0, $5, $6, $7, $8, $9) RETURNING id`,
-			int64(k.PrincipalID), k.Hash, k.Name, usMicros(now), scope, addrJSON, domJSON, k.OneShot, expiresUs).Scan(&id); err != nil {
+			                      one_shot, expires_at_us, created_by)
+			VALUES ($1, $2, $3, $4, 0, $5, $6, $7, $8, $9, $10) RETURNING id`,
+			int64(k.PrincipalID), k.Hash, k.Name, usMicros(now), scope, addrJSON, domJSON, k.OneShot, expiresUs, int64(k.CreatedBy)).Scan(&id); err != nil {
 			return fmt.Errorf("API key %q: %w", k.Name, mapErr(err))
 		}
 		return nil
@@ -774,7 +774,7 @@ func (m *metadata) getAPIKey(ctx context.Context, column string, value any) (sto
 	row := m.s.pool.QueryRow(ctx, `
 		SELECT id, principal_id, hash, name, created_at_us, last_used_at_us,
 		       scope_json, allowed_from_addresses_json, allowed_from_domains_json,
-		       one_shot, expires_at_us
+		       one_shot, expires_at_us, created_by
 		  FROM api_keys WHERE `+column+` = $1`, value)
 	var k store.APIKey
 	var id, pid int64
@@ -782,7 +782,7 @@ func (m *metadata) getAPIKey(ctx context.Context, column string, value any) (sto
 	var addrJSON, domJSON string
 	var expiresUs *int64
 	err := row.Scan(&id, &pid, &k.Hash, &k.Name, &createdUs, &lastUs,
-		&k.ScopeJSON, &addrJSON, &domJSON, &k.OneShot, &expiresUs)
+		&k.ScopeJSON, &addrJSON, &domJSON, &k.OneShot, &expiresUs, &k.CreatedBy)
 	if err != nil {
 		return store.APIKey{}, mapErr(err)
 	}
@@ -817,7 +817,7 @@ func (m *metadata) ListAPIKeysByPrincipal(ctx context.Context, pid store.Princip
 	rows, err := m.s.pool.Query(ctx, `
 		SELECT id, principal_id, hash, name, created_at_us, last_used_at_us,
 		       scope_json, allowed_from_addresses_json, allowed_from_domains_json,
-		       one_shot, expires_at_us
+		       one_shot, expires_at_us, created_by
 		  FROM api_keys WHERE principal_id = $1 ORDER BY id`, int64(pid))
 	if err != nil {
 		return nil, mapErr(err)
@@ -831,7 +831,7 @@ func (m *metadata) ListAPIKeysByPrincipal(ctx context.Context, pid store.Princip
 		var addrJSON, domJSON string
 		var expiresUs *int64
 		if err := rows.Scan(&id, &ownerID, &k.Hash, &k.Name, &createdUs, &lastUs,
-			&k.ScopeJSON, &addrJSON, &domJSON, &k.OneShot, &expiresUs); err != nil {
+			&k.ScopeJSON, &addrJSON, &domJSON, &k.OneShot, &expiresUs, &k.CreatedBy); err != nil {
 			return nil, mapErr(err)
 		}
 		k.ID = store.APIKeyID(id)

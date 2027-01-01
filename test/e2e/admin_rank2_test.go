@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hanshuebner/herold/internal/store"
 )
@@ -222,6 +223,92 @@ func TestLastSuperAdminStays(t *testing.T) {
 		}
 		if status, body = boss(http.MethodPatch, self, map[string]any{"super_admin": false}); status != http.StatusOK {
 			t.Errorf("stepping down with another super-admin: %d %s", status, body)
+		}
+	})
+}
+
+// A key an operator made for an account signs in while that operator
+// reaches the account; it ends when the account gains a right the operator
+// lacks, or the operator loses theirs. A key the account made itself is not
+// affected.
+func TestOperatorMadeKeyEndsWhenTheAccountOutranksItsMaker(t *testing.T) {
+	runStepUpCase(t, func(t *testing.T, e *reachEnv) {
+		client := e.browser(t)
+		op := e.as(e.operator)
+		made := func(pid store.PrincipalID) string {
+			status, body := op(http.MethodPost, principalPath(pid)+"/api-keys",
+				map[string]any{"label": "for-you", "scope": []string{"end-user"}})
+			if status != http.StatusCreated {
+				t.Fatalf("create: %d %s", status, body)
+			}
+			return jsonString(t, []byte(body), "key")
+		}
+		signsIn := func(pid store.PrincipalID, key map[string]string) int {
+			res, _ := client.raw(http.MethodGet, principalPath(pid), nil, key)
+			return res.StatusCode
+		}
+		bearer := func(plain string) map[string]string {
+			return map[string]string{"Authorization": "Bearer " + plain}
+		}
+		user := e.ownTarget()
+		theirs := bearer(made(user))
+		own := e.adminKey(t, user, "own", `["end-user"]`, false)
+		if got := signsIn(user, theirs); got != http.StatusOK {
+			t.Fatalf("operator-made key: %d", got)
+		}
+		e.domainGrant(user, reachForeignDomain)
+		if got := signsIn(user, theirs); got != http.StatusUnauthorized {
+			t.Errorf("after the account gained a right elsewhere: %d, want 401", got)
+		}
+		if got := signsIn(user, own); got != http.StatusOK {
+			t.Errorf("the account's own key: %d", got)
+		}
+
+		other := e.ownTarget()
+		key := bearer(made(other))
+		p, err := e.st.Meta().GetPrincipalByID(context.Background(), e.operator)
+		e.must(err)
+		p.Flags &^= store.PrincipalFlagAdmin
+		e.must(e.st.Meta().UpdatePrincipal(context.Background(), p))
+		if got := signsIn(other, key); got != http.StatusUnauthorized {
+			t.Errorf("after the maker lost the role: %d, want 401", got)
+		}
+	})
+}
+
+// An account that gains the admin role starts without the sign-ins made for
+// it before: its keys, tokens and sessions end.
+func TestGainingTheAdminRoleEndsSignIns(t *testing.T) {
+	runStepUpCase(t, func(t *testing.T, e *reachEnv) {
+		ctx := context.Background()
+		user := e.ownTarget()
+		e.link(t, user, "gains-subject")
+		own := e.adminKey(t, user, "own", `["end-user"]`, false)
+		e.must(e.st.Meta().UpsertSession(ctx, store.SessionRow{
+			SessionID: "session-of-user", PrincipalID: user, CreatedAt: e.clk.Now(),
+			ExpiresAt: e.clk.Now().Add(time.Hour),
+		}))
+		_, err := e.st.Meta().InsertOAuthRefreshToken(ctx, store.OAuthRefreshToken{
+			Hash: "refresh-hash", ClientID: "c", PrincipalID: user, FamilyID: "fam",
+			ScopeJSON: `["end-user"]`, ExpiresAt: e.clk.Now().Add(time.Hour),
+		})
+		e.must(err)
+		status, body := e.as(e.pid)(http.MethodPatch, principalPath(user), map[string]any{"flags": []string{"admin"}})
+		if status != http.StatusOK {
+			t.Fatalf("grant: %d %s", status, body)
+		}
+		if res, _ := e.browser(t).raw(http.MethodGet, principalPath(user), nil, own); res.StatusCode != http.StatusUnauthorized {
+			t.Errorf("key from before the grant: %d", res.StatusCode)
+		}
+		sessions, err := e.st.Meta().ListSessionsByPrincipal(ctx, user, e.clk.Now().UnixMicro())
+		e.must(err)
+		if len(sessions) != 0 {
+			t.Errorf("sessions left: %d", len(sessions))
+		}
+		tokens, err := e.st.Meta().ListOAuthRefreshTokensByPrincipal(ctx, user)
+		e.must(err)
+		if len(tokens) != 0 {
+			t.Errorf("refresh tokens left: %d", len(tokens))
 		}
 	})
 }

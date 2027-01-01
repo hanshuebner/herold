@@ -1064,7 +1064,12 @@ const CurrentBackupVersion = 1
 //
 //	webhooks, filled from the audit log for the webhooks a domain
 //	operator set up.
-const CurrentSchemaVersion = 136
+
+// 137 — 0137_api_key_created_by.sql (issue #634). Adds created_by to
+//
+//	api_keys, filled from the audit log for the keys a domain operator
+//	made for another account.
+const CurrentSchemaVersion = 137
 
 // Manifest is the metadata block written to <bundle>/manifest.json. It
 // summarises the backup so operators (and the verify subcommand) can

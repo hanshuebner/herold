@@ -474,6 +474,12 @@ last_super_admin`, for the account itself too. On the server host,
 `herold recover --email user@example.com --grant-super-admin` grants it
 without a running server.
 
+An account that gains the admin role, or the super-admin right, signs in
+anew: its web sessions, app sign-ins and API keys end at the grant.
+A key a domain operator creates for another account works while that
+operator reaches the account. It ends when the account gains a right or
+an address outside the operator's domains, or the operator loses theirs.
+
 ### Mandatory TOTP for the admin role (REQ-AUTH-44)
 
 The admin REST surface refuses to mint an admin-scoped session for an

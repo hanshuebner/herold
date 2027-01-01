@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/hanshuebner/herold/internal/adminreach"
+	"github.com/hanshuebner/herold/internal/auth/apikey"
 	"github.com/hanshuebner/herold/internal/directory"
 	"github.com/hanshuebner/herold/internal/observe"
 	"github.com/hanshuebner/herold/internal/store"
@@ -360,7 +361,7 @@ func (s *Server) writePrincipalPatch(ctx context.Context, caller store.Principal
 	if err != nil {
 		return p, false, nil, err
 	}
-	wasAdmin := p.Flags.Has(store.PrincipalFlagAdmin)
+	before := p.Flags
 	if req.DisplayName != nil {
 		p.DisplayName = *req.DisplayName
 	}
@@ -432,7 +433,7 @@ func (s *Server) writePrincipalPatch(ctx context.Context, caller store.Principal
 		}
 	}
 	// Removing the admin role removes the super-admin right with it.
-	if wasAdmin && !p.Flags.Has(store.PrincipalFlagAdmin) {
+	if before.Has(store.PrincipalFlagAdmin) && !p.Flags.Has(store.PrincipalFlagAdmin) {
 		p.Flags &^= store.PrincipalFlagSuperAdmin
 	}
 	// seen_addresses_enabled (REQ-SET-15): any authenticated principal
@@ -450,6 +451,11 @@ func (s *Server) writePrincipalPatch(ctx context.Context, caller store.Principal
 	}
 	if err := s.store.Meta().UpdatePrincipal(ctx, p); err != nil {
 		return p, false, nil, err
+	}
+	if p.ID != caller.ID && p.Flags&^before&store.SuperAdminFlags != 0 {
+		if err := apikey.EndSignIns(ctx, s.store.Meta(), s.clk.Now(), p.ID); err != nil {
+			return p, false, nil, err
+		}
 	}
 	return p, purgeSeenAddresses, nil, nil
 }

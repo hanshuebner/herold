@@ -146,6 +146,7 @@ type APIKeyRow struct {
 	// default tag: a backup taken before migration 0016 carries no scope_json;
 	// restore inserts the admin sentinel so the legacy capability is preserved.
 	ScopeJSON string `json:"scope_json,omitempty" default:"[\"admin\"]"`
+	CreatedBy int64  `json:"created_by,omitempty"`
 	// AllowedFromAddressesJSON and AllowedFromDomainsJSON are the
 	// migration-0021 per-key sender allowlists (REQ-SEND-12 /
 	// REQ-SEND-30). Stored as JSON text arrays. Empty string is

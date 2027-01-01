@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hanshuebner/herold/internal/adminreach"
 	"github.com/hanshuebner/herold/internal/store"
 )
 
@@ -66,8 +67,33 @@ func Authenticate(ctx context.Context, meta store.Metadata, now time.Time, token
 	if !p.IsAuthenticatable() {
 		return refuse(nil)
 	}
+	// A key a domain operator made for the account lasts while that
+	// operator reaches it; one that no longer does ends here (re #634).
+	if key.CreatedBy != 0 {
+		ok, err := makerReaches(ctx, meta, now, key.CreatedBy, p.ID)
+		if err != nil {
+			return refuse(err)
+		}
+		if !ok {
+			if err := meta.DeleteAPIKey(ctx, key.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return refuse(err)
+			}
+			return refuse(nil)
+		}
+	}
 	if err := meta.TouchAPIKey(ctx, key.ID, now); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return store.Principal{}, store.APIKey{}, fmt.Errorf("apikey: record use: %w", err)
 	}
 	return p, key, nil
+}
+
+func makerReaches(ctx context.Context, meta store.Metadata, now time.Time, maker, pid store.PrincipalID) (bool, error) {
+	m, err := meta.GetPrincipalByID(ctx, maker)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return adminreach.New(ctx, meta, now, m).Account(ctx, pid)
 }
