@@ -14,18 +14,20 @@ const USER_INPUT = ['pointerdown', 'wheel', 'touchstart', 'keydown'] as const;
 export function bringToView(element: HTMLElement): void {
   // 'nearest' scrolls the settings column alone; centring would also shift
   // the clipped shell around it and hide the top bar.
+  const view = element.ownerDocument.defaultView;
+  if (!view) return;
   const scroll = (): void => element.scrollIntoView({ block: 'nearest' });
   let left = SETTLE_MS;
   const stop = (): void => {
     clearInterval(timer);
-    for (const type of USER_INPUT) window.removeEventListener(type, stop, true);
+    for (const type of USER_INPUT) view.removeEventListener(type, stop, true);
   };
   const timer = setInterval(() => {
     left -= STEP_MS;
     if (left <= 0 || !element.isConnected) stop();
     else scroll();
   }, STEP_MS);
-  for (const type of USER_INPUT) window.addEventListener(type, stop, true);
+  for (const type of USER_INPUT) view.addEventListener(type, stop, true);
   scroll();
 }
 
