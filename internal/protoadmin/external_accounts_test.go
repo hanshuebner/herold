@@ -397,7 +397,7 @@ func TestExternalAccounts_SMTPOAuth(t *testing.T) {
 func testExternalSMTPOAuth(t *testing.T, open externalStore) {
 	idp := fakeidp.New(t, fakeidp.Options{AccessTTL: time.Second})
 	token := newFlakyEndpoint(t, idp.TokenURL())
-	e, smtp, _, id := smtpEnv(t, open, idp, token)
+	e, smtp, sender, id := smtpEnv(t, open, idp, token)
 	connect := func() { e.connectSMTP(id, smtp) }
 	connect()
 	if got := e.entry(id); got.Auth != "oauth" || got.Provider != "gmail" {
@@ -417,6 +417,13 @@ func testExternalSMTPOAuth(t *testing.T, open externalStore) {
 	first := e.expect("revoked", id, "refused", 1)
 	e.sendTest(id)
 	sameSince(t, "repeated", first, e.expect("repeated", id, "refused", 0))
+	// The retry worker of a restarted server, with a submitter of its own.
+	e.park(id, 1)
+	e.retryPass(&extsubmit.Submitter{
+		DataKey: sender.DataKey, Now: sender.Now, OAuthCredsByTokenURL: sender.OAuthCredsByTokenURL,
+		Refresher: &extsubmit.Refresher{Meta: e.fs.Meta(), DataKey: testDataKey, Now: e.clk.Now},
+	})
+	sameSince(t, "after restart", first, e.expect("after restart", id, "refused", 0))
 	connect()
 	e.expect("reconnected", id, "ok", 1)
 }
@@ -784,6 +791,12 @@ func testExternalOwnOnly(t *testing.T, open externalStore) {
 	if err := e.fs.Meta().UpsertCalendarGrant(context.Background(),
 		store.CalendarGrant{PrincipalID: e.pid, Provider: "google"}); err != nil {
 		t.Fatal(err)
+	}
+	id := e.insertIdentity(uint64(e.pid), "owner@example.test")
+	e.passwordSMTP(id, fakesmtp.New(t, fakesmtp.Options{}))
+	imp := e.createImport(newFakeIMAP(t), store.IMAPImportAuthMethodPassword, "fakeimap-password")
+	for _, own := range []string{"google", id, imp.ID} {
+		e.entry(own)
 	}
 	other := e.createUser(e.key, "other@example.test")
 	res, buf := e.doRequest("GET", "/api/v1/me/external-accounts", other, nil)
