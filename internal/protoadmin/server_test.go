@@ -554,7 +554,7 @@ func TestPasswords_AdminSet_SelfChange_BothWork(t *testing.T) {
 	// Self-change: bob needs an API key to call the endpoint. Mint one
 	// as admin (create API key for bob).
 	res, buf = h.doRequest("POST", fmt.Sprintf("/api/v1/principals/%d/api-keys", bobID), adminKey, map[string]any{
-		"label": "bobs-cli",
+		"label": "bobs-cli", "scope": []string{"end-user"},
 	})
 	if res.StatusCode != http.StatusCreated {
 		t.Fatalf("create bob key = %d: %s", res.StatusCode, buf)
@@ -1943,7 +1943,7 @@ func TestAuthorization_SelfVsAdmin_Scope(t *testing.T) {
 	carolID := h.createPrincipal(adminKey, "carol@example.com")
 	// Mint a key for bob.
 	res, buf := h.doRequest("POST", fmt.Sprintf("/api/v1/principals/%d/api-keys", bobID), adminKey, map[string]any{
-		"label": "bob",
+		"label": "bob", "scope": []string{"end-user"},
 	})
 	if res.StatusCode != http.StatusCreated {
 		t.Fatalf("bob key create = %d: %s", res.StatusCode, buf)

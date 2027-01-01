@@ -59,7 +59,7 @@ func (h *clientlogHarness) createUserAndKey(adminKey, email string) (uint64, str
 	}
 
 	// Mint an API key for this principal.
-	keyBody, _ := json.Marshal(map[string]any{"label": "test"})
+	keyBody, _ := json.Marshal(map[string]any{"label": "test", "scope": []string{"end-user"}})
 	req2, _ := http.NewRequest("POST",
 		h.baseURL+fmt.Sprintf("/api/v1/principals/%d/api-keys", p.ID),
 		bytes.NewReader(keyBody))

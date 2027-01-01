@@ -143,7 +143,7 @@ func createWorkerPrincipal(t *testing.T, ih *imapHarness, email string) (uint64,
 	// Create an API key for the worker.
 	res2, buf2 := ih.do("POST", fmt.Sprintf("/api/v1/principals/%d/api-keys", p.ID), ih.adminKey, map[string]any{
 		"label": "worker-key",
-		"scope": []string{"mail.send"},
+		"scope": []string{"end-user"},
 	})
 	if res2.StatusCode != http.StatusCreated {
 		t.Fatalf("create worker api key: %d: %s", res2.StatusCode, buf2)

@@ -454,12 +454,12 @@ func testGuardLinkPrompt(t *testing.T, e *stepUpEnv) {
 // testGuardRecoveryKey: the one-shot key of "herold recover" enrols TOTP
 // for an admin whose provider cannot be reached; an ordinary key does not.
 func testGuardRecoveryKey(t *testing.T, e *stepUpEnv) {
-	ordinary := e.adminKey(t, e.pid, "ordinary", `["mail.send"]`, false)
+	ordinary := e.adminKey(t, e.pid, "ordinary", `["end-user"]`, false)
 	res, raw := e.browser(t).raw(http.MethodPost, principalPath(e.pid)+"/totp/enroll", nil, ordinary)
 	if res.StatusCode != http.StatusForbidden {
 		t.Fatalf("enroll with an ordinary key: %d %s", res.StatusCode, raw)
 	}
-	recovery := e.adminKey(t, e.pid, "recovery", `["mail.send"]`, true)
+	recovery := e.adminKey(t, e.pid, "recovery", `["admin"]`, true)
 	e.enrollTOTP(t, e.browser(t), e.pid, recovery)
 	// With TOTP in place the provider may go.
 	cli := e.adminKey(t, e.pid, "cli", `["admin"]`, false)

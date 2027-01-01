@@ -99,6 +99,17 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			Listener:    listenerTag,
 		})
 		r = r.WithContext(ctx)
+		if hasAPIKeyID && !keyMayCall(scope, r.Pattern) {
+			s.loggerFrom(ctx).WarnContext(ctx, "protoadmin.permission_denied",
+				"activity", observe.ActivityAudit,
+				"actor_id", principal.ID,
+				"method", r.Method,
+				"path", r.URL.Path,
+				"reason", "outside the scope of the key")
+			writeProblem(w, r, http.StatusForbidden, "insufficient_scope",
+				"the scope of this key does not include this operation", "")
+			return
+		}
 		if !s.gateOtherAccount(w, r, principal) {
 			return
 		}
@@ -633,6 +644,26 @@ func (s *Server) requireElevation(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
+}
+
+// narrowKeyRoutes are the routes a key with neither the end-user nor the
+// admin scope may call, each with the scope it is for.
+var narrowKeyRoutes = map[string]auth.Scope{
+	"GET /api/v1/bug-reports":         auth.ScopeBugReports,
+	"GET /api/v1/bug-reports/{id}":    auth.ScopeBugReports,
+	"DELETE /api/v1/bug-reports/{id}": auth.ScopeBugReports,
+}
+
+// keyMayCall reports whether a key with scopes may call the route pattern
+// (re #641). A key narrower than end-user serves its own purpose: sending
+// (the send API), reading mail (JMAP) or bug reports. It does not manage
+// the account.
+func keyMayCall(scopes auth.ScopeSet, pattern string) bool {
+	if scopes.Has(auth.ScopeEndUser) || scopes.Has(auth.ScopeAdmin) {
+		return true
+	}
+	needed, ok := narrowKeyRoutes[pattern]
+	return ok && scopes.Has(needed)
 }
 
 // gateOtherAccount applies to an admin's request on another account the
