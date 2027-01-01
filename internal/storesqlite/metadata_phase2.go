@@ -2217,6 +2217,34 @@ func (m *metadata) CancelExternalRelay(ctx context.Context, id string) (bool, er
 	return ok, err
 }
 
+func (m *metadata) ConcludeExternalRelay(ctx context.Context, id string, heldForReauth bool, undoStatus string, properties []byte) (bool, error) {
+	heldVal := int64(0)
+	if heldForReauth {
+		heldVal = 1
+	}
+	if properties == nil {
+		properties = []byte{}
+	}
+	var ok bool
+	err := m.runTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE jmap_email_submissions
+			   SET relay_held = 0, held_for_reauth = ?, undo_status = ?, properties = ?
+			 WHERE id = ? AND relay_held = 1`,
+			heldVal, undoStatus, properties, id)
+		if err != nil {
+			return mapErr(err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("storesqlite: rows affected: %w", err)
+		}
+		ok = n > 0
+		return nil
+	})
+	return ok, err
+}
+
 // -- JMAP Identity overlay -------------------------------------------
 
 func scanJMAPIdentity(row rowLike) (store.JMAPIdentity, error) {

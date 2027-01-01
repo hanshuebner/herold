@@ -2089,6 +2089,26 @@ func (m *metadata) CancelExternalRelay(ctx context.Context, id string) (bool, er
 	return ok, err
 }
 
+func (m *metadata) ConcludeExternalRelay(ctx context.Context, id string, heldForReauth bool, undoStatus string, properties []byte) (bool, error) {
+	if properties == nil {
+		properties = []byte{}
+	}
+	var ok bool
+	err := m.runTx(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			UPDATE jmap_email_submissions
+			   SET relay_held = FALSE, held_for_reauth = $1, undo_status = $2, properties = $3
+			 WHERE id = $4 AND relay_held`,
+			heldForReauth, undoStatus, properties, id)
+		if err != nil {
+			return mapErr(err)
+		}
+		ok = tag.RowsAffected() > 0
+		return nil
+	})
+	return ok, err
+}
+
 // -- JMAP Identity overlay -------------------------------------------
 
 func scanJMAPIdentityPG(row pgx.Row) (store.JMAPIdentity, error) {

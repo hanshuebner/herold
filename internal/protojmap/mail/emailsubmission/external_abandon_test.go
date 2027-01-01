@@ -37,6 +37,8 @@ type faultMeta struct {
 	identityErr error
 	// failUpdates, failInserts and failClaims fail that many calls.
 	failUpdates, failInserts, failClaims int
+	// failConcludes and failReads fail that many calls.
+	failConcludes, failReads int
 	// beforeNotice runs once, when a notification looks for the Inbox;
 	// afterInsert runs once, after a message insert.
 	beforeNotice, afterInsert func()
@@ -62,6 +64,24 @@ func (m *faultMeta) ClaimExternalRelay(ctx context.Context, id string) (bool, er
 		return false, errLocked
 	}
 	return m.Metadata.ClaimExternalRelay(ctx, id)
+}
+
+func (m *faultMeta) ConcludeExternalRelay(ctx context.Context, id string, held bool, undo string, props []byte) (bool, error) {
+	if m.failConcludes > 0 {
+		m.failConcludes--
+		return false, errLocked
+	}
+	return m.Metadata.(interface {
+		ConcludeExternalRelay(context.Context, string, bool, string, []byte) (bool, error)
+	}).ConcludeExternalRelay(ctx, id, held, undo, props)
+}
+
+func (m *faultMeta) GetMessage(ctx context.Context, id store.MessageID) (store.Message, error) {
+	if m.failReads > 0 {
+		m.failReads--
+		return store.Message{}, errLocked
+	}
+	return m.Metadata.GetMessage(ctx, id)
 }
 
 func (m *faultMeta) UpdateEmailSubmissionHeld(ctx context.Context, id string, held bool, undo string, props []byte) error {
@@ -106,11 +126,17 @@ type refusingSubmitter struct {
 	// outcome replaces the refused sign-in once set.
 	outcome *extsubmit.Outcome
 	calls   int
+	// after runs once, when a Submit call with an outcome set returns.
+	after func()
 }
 
 func (s *refusingSubmitter) Submit(_ context.Context, _ store.IdentitySubmission, env extsubmit.Envelope) extsubmit.Outcome {
 	_, _ = io.ReadAll(env.Body)
 	s.calls++
+	if f := s.after; f != nil && s.outcome != nil {
+		s.after = nil
+		f()
+	}
 	if s.outcome != nil {
 		return *s.outcome
 	}
@@ -419,7 +445,7 @@ func testAbandon(t *testing.T, open func(*testing.T) store.Store) {
 		f := park(t, open(t), nil)
 		f.meta.cfgErr = errLocked
 		before := f.submissionState(t)
-		f.tick(73 * time.Hour)
+		f.tick(71 * time.Hour)
 		if got := f.parked(t); got != 1 {
 			t.Fatalf("parked rows = %d, want 1", got)
 		}

@@ -100,6 +100,14 @@ func (f *abandonFixture) dispatch(ctx context.Context, t *testing.T) {
 	f.h.Wait()
 }
 
+// later lets a minute pass and runs the scheduler and the retry loop.
+func (f *abandonFixture) later(ctx context.Context, t *testing.T) {
+	t.Helper()
+	f.clk.Advance(time.Minute)
+	f.dispatch(ctx, t)
+	f.retryer.RetryHeld(ctx)
+}
+
 func testSendWindow(t *testing.T, open func(*testing.T) store.Store) {
 	ctx := context.Background()
 
@@ -114,8 +122,8 @@ func testSendWindow(t *testing.T, open func(*testing.T) store.Store) {
 	// assertAbandoned dispatches until the row is done and checks the result.
 	assertAbandoned := func(t *testing.T, f *abandonFixture, before int64) {
 		t.Helper()
-		f.dispatch(ctx, t)
-		f.dispatch(ctx, t)
+		f.later(ctx, t)
+		f.later(ctx, t)
 		f.assertFailed(t, before, removedDiag)
 		if f.sub.calls != 0 {
 			t.Errorf("submit calls = %d, want 0", f.sub.calls)
@@ -130,7 +138,7 @@ func testSendWindow(t *testing.T, open func(*testing.T) store.Store) {
 		"config removed":             func(*faultMeta) {},
 		"notification insert fails":  func(m *faultMeta) { m.failInserts = 1 },
 		"row update fails twice":     func(m *faultMeta) { m.failUpdates = 2 },
-		"releasing the window fails": func(m *faultMeta) { m.failClaims = 1 },
+		"releasing the window fails": func(m *faultMeta) { m.failConcludes = 1 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := removed(t)
@@ -171,6 +179,7 @@ func testSendWindow(t *testing.T, open func(*testing.T) store.Store) {
 				t.Fatalf("calls = %d, inbox = %d, want none", f.sub.calls, f.inboxCount(t))
 			}
 			inject(f.meta, nil)
+			f.clk.Advance(time.Minute)
 			f.dispatch(ctx, t)
 			if f.sub.calls != 1 {
 				t.Errorf("submit calls = %d, want the message relayed once", f.sub.calls)

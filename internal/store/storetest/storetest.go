@@ -7957,6 +7957,29 @@ func testEmailSubmission_RelayHoldClaimAndCancel(t *testing.T, s store.Store) {
 		t.Fatalf("CancelExternalRelay(rh-notheld) = %v, %v; want false, nil", ok, err)
 	}
 
+	// ConcludeExternalRelay claims and records in one write, once; on a row
+	// that is no longer held it writes nothing.
+	insert("rh-conclude", now.Add(-time.Second), true, true)
+	for i, want := range []bool{true, false} {
+		undo := []string{"final", "pending"}[i]
+		ok, err = s.Meta().ConcludeExternalRelay(ctx, "rh-conclude", want, undo, []byte(`{"extState":"permanent"}`))
+		if err != nil || ok != want {
+			t.Fatalf("ConcludeExternalRelay call %d = %v, %v; want %v, nil", i+1, ok, err, want)
+		}
+	}
+	concluded, err := s.Meta().GetEmailSubmission(ctx, "rh-conclude")
+	if err != nil {
+		t.Fatalf("GetEmailSubmission (rh-conclude): %v", err)
+	}
+	if concluded.RelayHeld || !concluded.HeldForReauth || concluded.UndoStatus != "final" ||
+		string(concluded.Properties) != `{"extState":"permanent"}` {
+		t.Fatalf("concluded row = %+v", concluded)
+	}
+	ok, err = s.Meta().ConcludeExternalRelay(ctx, "rh-future", false, "final", nil)
+	if err != nil || ok {
+		t.Fatalf("ConcludeExternalRelay(canceled) = %v, %v; want false, nil", ok, err)
+	}
+
 	// An unknown id is a no-op, not an error.
 	ok, err = s.Meta().ClaimExternalRelay(ctx, "rh-nonexistent")
 	if err != nil || ok {

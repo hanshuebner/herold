@@ -1785,6 +1785,13 @@ type Metadata interface {
 	// ok (re #70, REQ-AUTH-EXT-SUBMIT-05).
 	ListEmailSubmissionsHeldForReauth(ctx context.Context, identityID string) ([]EmailSubmissionRow, error)
 
+	// ConcludeExternalRelay claims a submission whose relay is held for the
+	// send window and records its result in the same write: relay_held is
+	// cleared and held_for_reauth, undo_status and properties are replaced.
+	// It reports false, without writing, when the relay is no longer held
+	// (canceled or already claimed).
+	ConcludeExternalRelay(ctx context.Context, id string, heldForReauth bool, undoStatus string, properties []byte) (bool, error)
+
 	// UpdateEmailSubmissionHeld atomically clears (or re-sets) the
 	// held_for_reauth flag, updates undo_status, and replaces the
 	// properties blob. Used by the extsubmit.Retryer after each retry

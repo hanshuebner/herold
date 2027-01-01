@@ -1,12 +1,14 @@
 package emailsubmission
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/mail"
 	"sort"
@@ -36,6 +38,10 @@ type IdentityResolver interface {
 
 // handlerSet binds the EmailSubmission handlers to their dependencies.
 type handlerSet struct {
+	// dueDeferrals holds, per submission id, the dueDeferral of a due relay
+	// whose last dispatch attempt failed.
+	dueDeferrals sync.Map
+
 	store          store.Store
 	queue          Submitter
 	clk            clock.Clock
@@ -1124,32 +1130,57 @@ func (h *handlerSet) execExternalRelay(
 
 	// Re-open the message blob; the caller's blob reader was scoped to
 	// the HTTP request context and must not be reused across goroutines.
-	msg, err := h.store.Meta().GetMessage(ctx, emailMsgID)
+	body, err := h.loadRelayBody(ctx, emailMsgID)
 	if err != nil {
-		slog.ErrorContext(ctx, "emailsubmission: ext relay: get message",
+		slog.ErrorContext(ctx, "emailsubmission: ext relay: read message",
 			"submission_id", submissionID, "err", err)
-		failRow(fmt.Sprintf("internal error: message not readable: %s", err))
+		failRow(fmt.Sprintf("internal error: %s", err))
 		return
 	}
+	h.relayExternal(ctx, p, body, cfg, mailFrom, recipients, submissionID)
+}
+
+// errRelayBodyGone marks a message that no later attempt can read.
+var errRelayBodyGone = errors.New("message body not available")
+
+// loadRelayBody reads the message to be relayed.
+func (h *handlerSet) loadRelayBody(ctx context.Context, emailMsgID store.MessageID) ([]byte, error) {
+	msg, err := h.store.Meta().GetMessage(ctx, emailMsgID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, fmt.Errorf("%w: %w", errRelayBodyGone, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("message not readable: %w", err)
+	}
 	if msg.Blob.Hash == "" {
-		slog.ErrorContext(ctx, "emailsubmission: ext relay: empty blob hash",
-			"submission_id", submissionID)
-		failRow("internal error: message body not available")
-		return
+		return nil, errRelayBodyGone
 	}
 	rc, err := h.store.Blobs().Get(ctx, msg.Blob.Hash)
 	if err != nil {
-		slog.ErrorContext(ctx, "emailsubmission: ext relay: open blob",
-			"submission_id", submissionID, "err", err)
-		failRow(fmt.Sprintf("internal error: message body not readable: %s", err))
-		return
+		return nil, fmt.Errorf("message body not readable: %w", err)
 	}
 	defer rc.Close()
+	body, err := io.ReadAll(rc)
+	if err != nil {
+		return nil, fmt.Errorf("message body not readable: %w", err)
+	}
+	return body, nil
+}
 
+// relayExternal submits body once and records the outcome.
+func (h *handlerSet) relayExternal(
+	ctx context.Context,
+	p store.Principal,
+	body []byte,
+	cfg store.IdentitySubmission,
+	mailFrom string,
+	recipients []string,
+	submissionID string,
+) {
 	env := extsubmit.Envelope{
 		MailFrom:      mailFrom,
 		RcptTo:        recipients,
-		Body:          rc,
+		Body:          bytes.NewReader(body),
 		CorrelationID: submissionID,
 	}
 	outcome := h.externalSubmit.Submit(ctx, cfg, env)
@@ -1205,31 +1236,22 @@ func (h *handlerSet) execExternalRelay(
 				})
 			}
 		}
-		if len(recipientOutcomes) > 0 {
-			props.RecipientOutcomes = make(map[string]externalRecipientOutcome, len(recipientOutcomes))
-			var failed []extsubmit.RecipientOutcome
-			for _, ro := range recipientOutcomes {
-				props.RecipientOutcomes[ro.Rcpt] = externalRecipientOutcome{Accepted: ro.Accepted, Reply: ro.Reply}
-				if !ro.Accepted {
-					failed = append(failed, ro)
-				}
-			}
-			if len(failed) > 0 {
-				props.DSNBlobIDs = h.injectExternalRelayDSNs(ctx, p, mailFrom, submissionID, failed)
-			}
-		}
+		props.setRecipientOutcomes(recipientOutcomes)
 	}
+	// The result is recorded ahead of the notice, which the retry loop
+	// delivers when this attempt cannot.
 	propsJSON, _ := json.Marshal(props)
-
-	if err := h.store.Meta().UpdateEmailSubmissionHeld(ctx, submissionID, heldForReauth, udoSt, propsJSON); err != nil {
+	err := h.store.Meta().UpdateEmailSubmissionHeld(ctx, submissionID, heldForReauth || props.NoticePending, udoSt, propsJSON)
+	if err != nil {
 		slog.ErrorContext(ctx, "emailsubmission: ext relay: update row",
 			"submission_id", submissionID, "err", err)
-		return
-	}
-	// Notify push clients of the state transition.
-	if _, err := h.store.Meta().IncrementJMAPState(ctx, p.ID, store.JMAPStateKindEmailSubmission); err != nil {
+	} else if _, serr := h.store.Meta().IncrementJMAPState(ctx, p.ID, store.JMAPStateKindEmailSubmission); serr != nil {
+		// Notify push clients of the state transition.
 		slog.WarnContext(ctx, "emailsubmission: ext relay: bump jmap state",
-			"submission_id", submissionID, "err", err)
+			"submission_id", submissionID, "err", serr)
+	}
+	if props.NoticePending {
+		h.finishRelayNotice(ctx, p.ID, submissionID, props)
 	}
 }
 
@@ -1286,50 +1308,11 @@ func (h *handlerSet) DispatchDueExternalRelays(ctx context.Context, now time.Tim
 		return 0, err
 	}
 	for _, row := range rows {
-		if h.dispatchDueExternalRelay(ctx, row) {
+		if h.dispatchDueExternalRelay(ctx, row, now) {
 			dispatched++
 		}
 	}
 	return dispatched, nil
-}
-
-// dispatchDueExternalRelay claims one due row and, on success, launches its
-// relay. Returns true iff this call won the claim. A row whose submission
-// config is gone is failed; on any other lookup error it stays due and the
-// next poll tries it again.
-func (h *handlerSet) dispatchDueExternalRelay(ctx context.Context, row store.EmailSubmissionRow) bool {
-	var props externalSubmissionProperties
-	if len(row.Properties) > 0 {
-		_ = json.Unmarshal(row.Properties, &props)
-	}
-
-	cfg, cfgErr := h.externalRouter.SubmissionConfig(ctx, row.PrincipalID, row.IdentityID)
-	if errors.Is(cfgErr, store.ErrNotFound) {
-		return h.abandonDueExternalRelay(ctx, row, props)
-	}
-	if cfgErr != nil {
-		slog.WarnContext(ctx, "emailsubmission: scheduled ext relay: get submission config",
-			"submission_id", row.ID, "err", cfgErr)
-		return false
-	}
-
-	claimed, err := h.store.Meta().ClaimExternalRelay(ctx, row.ID)
-	if err != nil {
-		slog.ErrorContext(ctx, "emailsubmission: claim scheduled ext relay",
-			"submission_id", row.ID, "err", err)
-		return false
-	}
-	if !claimed {
-		// Lost the race to a concurrent destroy (or another scheduler
-		// tick); the row is either canceled or already being relayed.
-		return false
-	}
-
-	p := store.Principal{ID: row.PrincipalID}
-	h.goBackground(func() {
-		h.execExternalRelay(context.Background(), p, row.EmailID, cfg, props.MailFrom, props.RcptTo, row.ID)
-	})
-	return true
 }
 
 // RelayScheduler dispatches External submissions once their undo-send /

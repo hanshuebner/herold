@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/hanshuebner/herold/internal/extsubmit"
 	"github.com/hanshuebner/herold/internal/store"
 )
 
@@ -133,8 +134,9 @@ func rowToJMAP(rows []store.QueueItem, identityID jmapID, emailID jmapID, thread
 // externalRecipientOutcome is the JSON shape of one entry in
 // externalSubmissionProperties.RecipientOutcomes (re #511).
 type externalRecipientOutcome struct {
-	Accepted bool   `json:"accepted"`
-	Reply    string `json:"reply,omitempty"`
+	Accepted bool                   `json:"accepted"`
+	Reply    string                 `json:"reply,omitempty"`
+	Category extsubmit.OutcomeState `json:"category,omitempty"`
 }
 
 // externalSubmissionProperties is the JSON shape stored in
@@ -158,6 +160,11 @@ type externalSubmissionProperties struct {
 	// notification message injected into the Inbox for a rejected
 	// recipient (re #511, RFC 8621 7.1 dsnBlobIds).
 	DSNBlobIDs []string `json:"dsnBlobIds,omitempty"`
+	// NoticePending marks a recorded result whose delivery status
+	// notification is not stored yet; the row stays held_for_reauth so the
+	// retry loop delivers it. Attempting marks a redelivery in progress.
+	NoticePending bool `json:"noticePending,omitempty"`
+	Attempting    bool `json:"attempting,omitempty"`
 }
 
 // externalRowToJMAP converts an External=true EmailSubmissionRow into the
@@ -199,7 +206,7 @@ func externalRowToJMAP(r store.EmailSubmissionRow) jmapEmailSubmission {
 			var ds jmapDeliveryStatus
 			ds.Displayed = "unknown"
 			switch {
-			case r.HeldForReauth:
+			case r.HeldForReauth && !props.NoticePending:
 				// Submission is parked waiting for the identity to recover.
 				// Expose queued/pending so clients know delivery is in progress
 				// rather than silently failed (re #70).

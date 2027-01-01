@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"sync"
+	"time"
 
 	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/extsubmit"
@@ -27,62 +29,164 @@ func AbandonNotifier(st store.Store, clk clock.Clock) func(context.Context, stor
 	}
 }
 
-// injectExternalRelayDSNs is deliverFailureNotices for the first relay
-// attempt, which records its outcome once: a notice that cannot be delivered
-// is logged, and the submission's deliveryStatus carries the failure
-// (re #511).
-func (h *handlerSet) injectExternalRelayDSNs(
-	ctx context.Context,
-	p store.Principal,
-	mailFrom string,
-	submissionID string,
-	failed []extsubmit.RecipientOutcome,
-) []string {
-	blobIDs, err := h.deliverFailureNotices(ctx, p, mailFrom, submissionID, failed)
-	if err != nil {
-		slog.ErrorContext(ctx, "emailsubmission: ext relay: deliver dsn",
-			"submission_id", submissionID, "principal_id", p.ID, "err", err)
+// setRecipientOutcomes records each recipient's result and marks the notice
+// as pending when one of them is refused.
+func (p *externalSubmissionProperties) setRecipientOutcomes(outcomes []extsubmit.RecipientOutcome) {
+	if len(outcomes) == 0 {
+		return
 	}
-	return blobIDs
+	p.RecipientOutcomes = make(map[string]externalRecipientOutcome, len(outcomes))
+	for _, ro := range outcomes {
+		p.RecipientOutcomes[ro.Rcpt] = externalRecipientOutcome{Accepted: ro.Accepted, Reply: ro.Reply, Category: ro.Category}
+		if !ro.Accepted {
+			p.NoticePending = true
+		}
+	}
 }
 
-// abandonDueExternalRelay fails a due row that has no server left to go to,
-// and tells the sender. The row stays due until the notices and the final state
-// are stored; claiming it comes last, so an interrupted attempt is repeated by
-// the next poll. Returns true iff this call completed it.
-func (h *handlerSet) abandonDueExternalRelay(ctx context.Context, row store.EmailSubmissionRow, props externalSubmissionProperties) bool {
-	const diag = "delivery abandoned: " + extsubmit.ConfigRemovedReason
+// finishRelayNotice delivers the notice of a recorded result and releases the
+// row. On failure the row stays pending for the retry loop.
+func (h *handlerSet) finishRelayNotice(ctx context.Context, pid store.PrincipalID, submissionID string, props externalSubmissionProperties) {
+	var failed []extsubmit.RecipientOutcome
+	for _, rcpt := range props.RcptTo {
+		if ro, ok := props.RecipientOutcomes[rcpt]; ok && !ro.Accepted {
+			failed = append(failed, extsubmit.RecipientOutcome{Rcpt: rcpt, Category: ro.Category, Reply: ro.Reply})
+		}
+	}
+	blobIDs, err := h.deliverFailureNotices(ctx, store.Principal{ID: pid}, props.MailFrom, submissionID, failed)
+	if err != nil {
+		slog.WarnContext(ctx, "emailsubmission: ext relay: notify sender",
+			"submission_id", submissionID, "principal_id", pid, "err", err)
+		return
+	}
+	props.NoticePending = false
+	props.DSNBlobIDs = blobIDs
+	propsJSON, _ := json.Marshal(props)
+	if err := h.store.Meta().UpdateEmailSubmissionHeld(ctx, submissionID, false, string(undoStatusFinal), propsJSON); err != nil {
+		slog.ErrorContext(ctx, "emailsubmission: ext relay: record notice",
+			"submission_id", submissionID, "err", err)
+		return
+	}
+	if _, err := h.store.Meta().IncrementJMAPState(ctx, pid, store.JMAPStateKindEmailSubmission); err != nil {
+		slog.WarnContext(ctx, "emailsubmission: ext relay: bump jmap state",
+			"submission_id", submissionID, "err", err)
+	}
+}
+
+// dueDeferral delays the next dispatch attempt of a due relay.
+type dueDeferral struct {
+	next  time.Time
+	delay time.Duration
+}
+
+// maxDueDelay caps the doubling delay between dispatch attempts.
+const maxDueDelay = 5 * time.Minute
+
+// dispatchDueExternalRelay claims one due row and launches its relay. Returns
+// true iff this call took the row off the due list. A row whose submission
+// config or message is gone is failed. On any other error it stays due and is
+// retried with a growing delay, until the hold window after sendAt has passed.
+func (h *handlerSet) dispatchDueExternalRelay(ctx context.Context, row store.EmailSubmissionRow, now time.Time) bool {
+	if v, ok := h.dueDeferrals.Load(row.ID); ok && now.Before(v.(dueDeferral).next) {
+		return false
+	}
+	var props externalSubmissionProperties
+	if len(row.Properties) > 0 {
+		_ = json.Unmarshal(row.Properties, &props)
+	}
+
+	cfg, err := h.externalRouter.SubmissionConfig(ctx, row.PrincipalID, row.IdentityID)
+	if errors.Is(err, store.ErrNotFound) {
+		return h.failDueExternalRelay(ctx, row, props, "delivery abandoned: "+extsubmit.ConfigRemovedReason, now)
+	}
+	if err != nil {
+		return h.deferDueExternalRelay(ctx, row, props, now, fmt.Errorf("get submission config: %w", err))
+	}
+	body, err := h.loadRelayBody(ctx, row.EmailID)
+	if errors.Is(err, errRelayBodyGone) {
+		return h.failDueExternalRelay(ctx, row, props, "delivery abandoned: the message is no longer available", now)
+	}
+	if err != nil {
+		return h.deferDueExternalRelay(ctx, row, props, now, err)
+	}
+
+	claimed, err := h.store.Meta().ClaimExternalRelay(ctx, row.ID)
+	if err != nil {
+		return h.deferDueExternalRelay(ctx, row, props, now, fmt.Errorf("claim: %w", err))
+	}
+	h.dueDeferrals.Delete(row.ID)
+	if !claimed {
+		// Lost the race to a concurrent destroy (or another scheduler
+		// tick); the row is either canceled or already being relayed.
+		return false
+	}
+
+	p := store.Principal{ID: row.PrincipalID}
+	h.goBackground(func() {
+		h.relayExternal(context.Background(), p, body, cfg, props.MailFrom, props.RcptTo, row.ID)
+	})
+	return true
+}
+
+// deferDueExternalRelay schedules the next attempt for a row that could not be
+// dispatched, and fails it once the hold window after sendAt has passed.
+func (h *handlerSet) deferDueExternalRelay(ctx context.Context, row store.EmailSubmissionRow, props externalSubmissionProperties, now time.Time, cause error) bool {
+	if !now.Before(extsubmit.Deadline(row, holdWindowDefault)) {
+		return h.failDueExternalRelay(ctx, row, props,
+			fmt.Sprintf("delivery abandoned: the message could not be sent within %s", holdWindowDefault), now)
+	}
+	h.backOffDueRelay(row.ID, now)
+	slog.WarnContext(ctx, "emailsubmission: scheduled ext relay: deferred",
+		"submission_id", row.ID, "err", cause)
+	return false
+}
+
+func (h *handlerSet) backOffDueRelay(id string, now time.Time) {
+	delay := time.Second
+	if v, ok := h.dueDeferrals.Load(id); ok {
+		delay = min(2*v.(dueDeferral).delay, maxDueDelay)
+	}
+	h.dueDeferrals.Store(id, dueDeferral{next: now.Add(delay), delay: delay})
+}
+
+// failDueExternalRelay ends a due row as failed and tells the sender. Claiming
+// the row and recording the failure are one write, so a concurrent cancel
+// either wins or is refused.
+func (h *handlerSet) failDueExternalRelay(ctx context.Context, row store.EmailSubmissionRow, props externalSubmissionProperties, diag string, now time.Time) bool {
+	props.ExtState = string(extsubmit.OutcomePermanent)
+	props.ExtDiag = diag
 	failed := make([]extsubmit.RecipientOutcome, 0, len(props.RcptTo))
 	for _, rcpt := range props.RcptTo {
 		failed = append(failed, extsubmit.RecipientOutcome{Rcpt: rcpt, Category: extsubmit.OutcomePermanent, Reply: diag})
 	}
-	blobIDs, err := h.deliverFailureNotices(ctx, store.Principal{ID: row.PrincipalID}, props.MailFrom, row.ID, failed)
-	if err != nil {
-		slog.ErrorContext(ctx, "emailsubmission: scheduled ext relay: notify sender",
-			"submission_id", row.ID, "err", err)
-		return false
-	}
-	props.ExtState = string(extsubmit.OutcomePermanent)
-	props.ExtDiag = diag
-	props.DSNBlobIDs = blobIDs
+	props.setRecipientOutcomes(failed)
 	propsJSON, _ := json.Marshal(props)
-	if err := h.store.Meta().UpdateEmailSubmissionHeld(ctx, row.ID, false, string(undoStatusFinal), propsJSON); err != nil {
+	claimed, err := h.store.Meta().ConcludeExternalRelay(ctx, row.ID, props.NoticePending, string(undoStatusFinal), propsJSON)
+	if err != nil {
+		h.backOffDueRelay(row.ID, now)
 		slog.ErrorContext(ctx, "emailsubmission: scheduled ext relay: fail row",
 			"submission_id", row.ID, "err", err)
 		return false
 	}
-	claimed, err := h.store.Meta().ClaimExternalRelay(ctx, row.ID)
-	if err != nil {
-		slog.ErrorContext(ctx, "emailsubmission: claim scheduled ext relay",
-			"submission_id", row.ID, "err", err)
+	h.dueDeferrals.Delete(row.ID)
+	if !claimed {
 		return false
 	}
+	slog.InfoContext(ctx, "emailsubmission: scheduled ext relay: abandoned",
+		"submission_id", row.ID, "reason", diag)
 	if _, err := h.store.Meta().IncrementJMAPState(ctx, row.PrincipalID, store.JMAPStateKindEmailSubmission); err != nil {
 		slog.WarnContext(ctx, "emailsubmission: ext relay: bump jmap state after fail",
 			"submission_id", row.ID, "err", err)
 	}
-	return claimed
+	if props.NoticePending {
+		h.finishRelayNotice(ctx, row.PrincipalID, row.ID, props)
+	}
+	return true
 }
+
+// noticeMu makes the look-up-then-insert of a notice one step for the relay
+// paths and the retry loop.
+var noticeMu sync.Mutex
 
 // failureNoticeMessageID is the Message-ID (without angle brackets) of the
 // notice about rcpt for submissionID. It is a function of the two, so a notice
@@ -107,6 +211,8 @@ func (h *handlerSet) deliverFailureNotices(
 	submissionID string,
 	failed []extsubmit.RecipientOutcome,
 ) ([]string, error) {
+	noticeMu.Lock()
+	defer noticeMu.Unlock()
 	mailboxes, err := h.store.Meta().ListMailboxes(ctx, p.ID)
 	if err != nil {
 		return nil, fmt.Errorf("list mailboxes: %w", err)

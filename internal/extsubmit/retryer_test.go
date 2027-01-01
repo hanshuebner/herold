@@ -64,7 +64,11 @@ func (m *stubRetryMeta) GetMessage(_ context.Context, id store.MessageID) (store
 }
 
 func (m *stubRetryMeta) UpdateEmailSubmissionHeld(_ context.Context, id string, held bool, undo string, props []byte) error {
-	m.updates = append(m.updates, stubUpdate{id: id, heldForReauth: held, undoStatus: undo, properties: props})
+	// updates records the writes that release a row; a write that keeps it
+	// parked only changes the row.
+	if !held {
+		m.updates = append(m.updates, stubUpdate{id: id, heldForReauth: held, undoStatus: undo, properties: props})
+	}
 	// Update in-memory rows so ListEmailSubmissionsHeldForReauth reflects the change.
 	for i := range m.rows {
 		if m.rows[i].ID == id {
