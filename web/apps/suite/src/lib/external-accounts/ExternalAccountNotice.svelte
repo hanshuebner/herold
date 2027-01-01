@@ -16,8 +16,9 @@
 
   onMount(() => {
     untrack(() => {
+      if (!sessionStorage.getItem(CALENDAR_REPAIR_KEY)) return;
       const outcome = router.getParam('calendar_grant');
-      if (!outcome || !sessionStorage.getItem(CALENDAR_REPAIR_KEY)) return;
+      if (!outcome) return;
       sessionStorage.removeItem(CALENDAR_REPAIR_KEY);
       // The calendar settings report the outcome themselves.
       if (router.matches('settings', 'calendar')) return;
