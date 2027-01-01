@@ -31,6 +31,12 @@ func FuzzVerify(f *testing.F) {
 		singleHopSeed,
 		twoHopSeed,
 		cvFailMessage,
+		// Reaches the simple canonicalisations and the newest-AMS path.
+		"ARC-Seal: i=1; a=rsa-sha256; cv=none; d=example.com; s=s1; b=AAAA\r\n" +
+			"ARC-Message-Signature: i=1; a=rsa-sha256; c=simple/simple; d=example.com; s=s1; h=from; bh=AAAA;\r\n b = BB\r\n BB ; darn=x\r\n" +
+			"ARC-Authentication-Results: i=1; mx; spf=pass\r\n" +
+			"From: \xe9@b\r\n\r\nb\xfc \r\n\r\n",
+		"ARC-Seal: i=1; cv=none\r\nARC-Message-Signature: i=1; c=nowsp/x\r\nARC-Authentication-Results: i=1;\r\n\r\n",
 		"ARC-Seal: i=0; cv=none\r\n\r\nbody\r\n",
 		"ARC-Seal: not-a-tag-list\r\n\r\nbody\r\n",
 		"ARC-Seal: i=1;\r\nARC-Message-Signature: i=1;\r\n\r\nbody\r\n",

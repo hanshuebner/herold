@@ -47,12 +47,7 @@ type Verifier struct {
 	resolver mailauth.Resolver
 }
 
-// New returns a Verifier. The resolver will be used by a future Phase to
-// validate ARC-Seal signatures (which requires DKIM-style TXT lookups
-// against the seal's d= / s= tags). Phase 1 performs structural chain
-// validation without cryptographic verification of each seal; that lands
-// alongside the sealing implementation in Phase 2 so signing and
-// verification share one code path.
+// New returns a Verifier that looks up signing keys through resolver.
 func New(resolver mailauth.Resolver) *Verifier {
 	if resolver == nil {
 		panic("mailarc: nil resolver")
@@ -167,18 +162,25 @@ func (v *Verifier) Verify(ctx context.Context, r io.Reader) (mailauth.ARCResult,
 		}, nil
 	}
 
-	// Compute the relaxed-body SHA-256 hash once by streaming the body;
-	// all AMS instances check the same body hash so we do it here before
-	// the per-set loop and pass the result in.
-	bodyHash, herr := streamBodyHash(bodyReader)
+	// Hash the body by streaming it, in the canonicalisation the newest
+	// AMS declares; that is the only set whose body hash is checked.
+	_, bodyRelaxed, ok := parseCanonicalization(last.msgSigParams["c"])
+	if !ok {
+		_, _ = io.Copy(io.Discard, bodyReader)
+		return mailauth.ARCResult{
+			Status: mailauth.AuthPermError,
+			Chain:  len(sets),
+			Reason: fmt.Sprintf("AMS i=%d: unsupported c=%q", last.instance, last.msgSigParams["c"]),
+		}, nil
+	}
+	bodyHash, herr := streamBodyHash(bodyReader, bodyRelaxed)
 	if herr != nil {
 		return mailauth.ARCResult{}, fmt.Errorf("mailarc: body hash: %w", herr)
 	}
 
-	// Per-set cryptographic verification. We require every prior AS to
-	// be cryptographically valid AND every prior AMS to be valid; the
-	// final cv= tag's claim ("pass"/"none") is only honoured if the
-	// crypto agrees.
+	// Cryptographic verification: the newest AMS and every AS. The final
+	// cv= tag's claim ("pass"/"none") is only honoured if the crypto
+	// agrees.
 	if cryptoStatus, reason, err := v.verifyChainCrypto(ctx, sets, headerBuf, bodyHash); err != nil {
 		// Internal error (context cancel) propagates.
 		return mailauth.ARCResult{}, err
@@ -222,93 +224,29 @@ func readARCHeaderBlock(r io.Reader) (header []byte, bodyReader io.Reader, err e
 	return buf.Bytes(), remaining, nil
 }
 
-// streamBodyHash streams body through the relaxed body canonicaliser and
-// returns the SHA-256 digest. It does not buffer body; it exists so the ARC
-// verifier computes the body hash without holding the entire body in RAM.
-func streamBodyHash(body io.Reader) ([]byte, error) {
+// streamBodyHash streams body through the body canonicaliser and returns
+// the SHA-256 digest without holding the body in RAM.
+func streamBodyHash(body io.Reader, relaxed bool) ([]byte, error) {
 	h := sha256.New()
-	if err := canonicaliseBodyRelaxedStream(body, h); err != nil {
+	if err := canonicaliseBody(body, h, relaxed); err != nil {
 		return nil, err
 	}
 	return h.Sum(nil), nil
 }
 
-// canonicaliseBodyRelaxedStream applies RFC 6376 §3.4.4 relaxed body
-// canonicalisation by reading from body and writing the canonical form into
-// w. It:
-//   - collapses runs of whitespace inside each line to a single SP,
-//   - strips trailing whitespace at end of each line,
-//   - strips trailing empty lines,
-//   - ensures the final output ends with exactly one CRLF.
+// verifyChainCrypto verifies the newest set's ARC-Message-Signature and
+// then every ARC-Seal in instance order, using public keys retrieved from
+// DNS (RFC 8617 section 5.2). An older AMS describes the message as an
+// earlier hop saw it; a later intermediary may have rewritten it, and the
+// seals keep those sets intact.
 //
-// This is the streaming equivalent of canonicaliseBodyRelaxed([]byte) in
-// sealer.go; the sealer keeps its []byte path for signing (where it assembles
-// the full canonical body into a buffer anyway).
-func canonicaliseBodyRelaxedStream(r io.Reader, w io.Writer) error {
-	br := bufio.NewReaderSize(r, 4096)
-	// We maintain a queue of "pending empty lines" to implement the
-	// strip-trailing-blank-lines rule: we only emit them when a non-empty
-	// line follows. At EOF we discard the pending empties.
-	var pendingCRLFs int
-	writeCRLF := func() error {
-		_, err := w.Write([]byte("\r\n"))
-		return err
-	}
-	writePending := func() error {
-		for pendingCRLFs > 0 {
-			if err := writeCRLF(); err != nil {
-				return err
-			}
-			pendingCRLFs--
-		}
-		return nil
-	}
-	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 {
-			// Strip trailing CRLF / LF before processing.
-			raw := string(bytes.TrimRight(line, "\r\n"))
-			// Collapse runs of whitespace (SP/TAB) per RFC 6376 §3.4.4.
-			canonical := collapseWSP(strings.TrimRight(raw, " \t"))
-			if canonical == "" {
-				// Empty line after stripping: defer until we see a
-				// non-empty line (or EOF to discard).
-				pendingCRLFs++
-			} else {
-				// Non-empty line: flush any deferred empty lines first.
-				if err2 := writePending(); err2 != nil {
-					return err2
-				}
-				if _, werr := fmt.Fprintf(w, "%s\r\n", canonical); werr != nil {
-					return werr
-				}
-			}
-		}
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return err
-		}
-	}
-	// discard pendingCRLFs — they are trailing empty lines per RFC 6376.
-	// If we wrote zero non-empty lines the body is effectively empty; the
-	// RFC says an empty body produces the hash of an empty string (no CRLF).
-	return nil
-}
-
-// verifyChainCrypto walks the ARC chain in instance order and verifies
-// each set's AMS and AS signatures using public keys retrieved from DNS.
-// Per RFC 8617 §5.1.2 the chain is valid iff every AMS verifies AND
-// every AS verifies; a failure at any instance taints the chain.
+// headerBuf is the pre-buffered header block (including the separator
+// line). bodyHash is the SHA-256 of the body canonicalised as the newest
+// AMS declares.
 //
-// headerBuf is the pre-buffered header block (including the separator line).
-// bodyHash is the pre-computed SHA-256 of the relaxed-canonicalised body,
-// computed once from the streaming body reader before this call.
-//
-// Returns AuthPass when every set verifies. Returns AuthFail with a
-// machine-readable reason when a signature does not verify, the key is
-// revoked, or the body has been tampered with. Returns AuthTempError
+// Returns AuthPass when every checked signature verifies. Returns AuthFail
+// with a machine-readable reason when a signature does not verify, the key
+// is revoked, or the body has been tampered with. Returns AuthTempError
 // for transient DNS conditions (no records yet) so callers can retry
 // without poisoning the verdict.
 func (v *Verifier) verifyChainCrypto(ctx context.Context, sets []arcSet, headerBuf, bodyHash []byte) (mailauth.AuthStatus, string, error) {
@@ -320,17 +258,17 @@ func (v *Verifier) verifyChainCrypto(ctx context.Context, sets []arcSet, headerB
 		// No separator found — treat the full buffer as the header.
 		header = headerBuf
 	}
+	// AMS first: it covers headers + body, so any tampering of the payload
+	// surfaces here regardless of how the chain looks.
+	last := sets[len(sets)-1]
+	if status, reason, err := v.verifyAMS(ctx, last, header, bodyHash); err != nil {
+		return 0, "", err
+	} else if status != mailauth.AuthPass {
+		return status, fmt.Sprintf("AMS i=%d: %s", last.instance, reason), nil
+	}
+	// AS covers all prior ARC sets plus its own AAR and AMS (with its own
+	// b= empty). A fail at any instance taints the chain.
 	for _, s := range sets {
-		// AMS first: it covers headers + body, so any tampering of the
-		// payload surfaces here regardless of how the chain looks.
-		if status, reason, err := v.verifyAMS(ctx, s, header, bodyHash); err != nil {
-			return 0, "", err
-		} else if status != mailauth.AuthPass {
-			return status, fmt.Sprintf("AMS i=%d: %s", s.instance, reason), nil
-		}
-		// AS covers all prior ARC sets plus the current AAR+AMS+cv
-		// (with its own b= empty). Per RFC 8617 §5.1.2 step 4 a fail
-		// at any instance taints the chain.
 		if status, reason, err := v.verifyAS(ctx, s, sets, header); err != nil {
 			return 0, "", err
 		} else if status != mailauth.AuthPass {
@@ -340,15 +278,14 @@ func (v *Verifier) verifyChainCrypto(ctx context.Context, sets []arcSet, headerB
 	return mailauth.AuthPass, "", nil
 }
 
-// verifyAMS reconstructs the ARC-Message-Signature signing input for
-// instance s.instance and confirms the b= tag's signature using the
-// public key advertised at <selector>._domainkey.<domain>. The
-// reconstructed input mirrors buildAMS in sealer.go: sealed-header hash
-// followed by the canonicalised AMS skeleton with b= emptied.
+// verifyAMS reconstructs the ARC-Message-Signature signing input for set s
+// and confirms the b= tag's signature using the public key advertised at
+// <selector>._domainkey.<domain>. The input is the DKIM one (RFC 6376
+// section 3.7): the canonical signed header fields followed by the
+// canonical AMS field with b= empty, hashed once.
 //
-// bodyHash is the pre-computed SHA-256 of the relaxed-canonicalised message
-// body, supplied by the caller (verifyChainCrypto) to avoid re-reading the
-// body for each ARC instance in a multi-hop chain.
+// bodyHash is the SHA-256 of the body in the canonicalisation this AMS
+// declares.
 func (v *Verifier) verifyAMS(ctx context.Context, s arcSet, header, bodyHash []byte) (mailauth.AuthStatus, string, error) {
 	domain := s.msgSigParams["d"]
 	selector := s.msgSigParams["s"]
@@ -364,11 +301,14 @@ func (v *Verifier) verifyAMS(ctx context.Context, s arcSet, header, bodyHash []b
 		return mailauth.AuthPermError, err.Error(), nil
 	}
 
+	headerRelaxed, _, ok := parseCanonicalization(s.msgSigParams["c"])
+	if !ok {
+		return mailauth.AuthPermError, "unsupported c= tag", nil
+	}
+
 	// Body hash MUST match bh=. Done before the signature check so a
 	// modified body produces a clear "body hash mismatch" reason rather
-	// than a generic signature error. bodyHash is the pre-computed
-	// SHA-256 of the relaxed-canonical body (same digest for every set
-	// in the chain — ARC signs the original body at every hop).
+	// than a generic signature error.
 	wantBH, err := base64.StdEncoding.DecodeString(stripWhitespaceB64(bhTag))
 	if err != nil {
 		return mailauth.AuthPermError, "bad bh= base64", nil
@@ -377,19 +317,9 @@ func (v *Verifier) verifyAMS(ctx context.Context, s arcSet, header, bodyHash []b
 		return mailauth.AuthFail, "body hash mismatch", nil
 	}
 
-	// Hash the sealed headers per the h= list.
-	headerKeys := splitHeaderList(hTag)
-	headerHash, err := hashHeadersRelaxed(header, headerKeys)
-	if err != nil {
-		return mailauth.AuthFail, err.Error(), nil
-	}
-
-	// Canonicalise the AMS itself with b= empty (RFC 8617 §5.1.1's
-	// "AMS skeleton" — the verifier mirrors what buildAMS produced).
-	canonAMS := canonicaliseSignatureHeader(s.msgSigLine)
 	hasher := sha256.New()
-	hasher.Write(headerHash)
-	hasher.Write([]byte(canonAMS))
+	writeSignedHeaders(hasher, header, splitHeaderList(hTag), headerRelaxed)
+	hasher.Write([]byte(signatureSkeleton(s.msgSigLine, headerRelaxed)))
 	digest := hasher.Sum(nil)
 
 	sigBytes, err := base64.StdEncoding.DecodeString(bSig)
@@ -442,7 +372,7 @@ func (v *Verifier) verifyAS(ctx context.Context, s arcSet, allSets []arcSet, hea
 			hasher.Write([]byte(relaxHeader(k.sealLine)))
 		}
 	}
-	hasher.Write([]byte(canonicaliseSignatureHeader(s.sealLine)))
+	hasher.Write([]byte(signatureSkeleton(s.sealLine, true)))
 	digest := hasher.Sum(nil)
 
 	sigBytes, err := base64.StdEncoding.DecodeString(bSig)
@@ -590,46 +520,6 @@ func algoFromTag(tag string) (store.DKIMAlgorithm, error) {
 	}
 }
 
-// canonicaliseSignatureHeader returns the relaxed-canonical form of an
-// ARC-Seal or ARC-Message-Signature header line with the b= tag value
-// stripped to empty (b=). The result has no trailing CRLF. This mirrors
-// the "skeleton" path in buildAMS / buildAS so verification feeds the
-// same bytes into SHA-256 that signing did.
-func canonicaliseSignatureHeader(line string) string {
-	stripped := stripBValue(line)
-	canon := relaxHeader(stripped)
-	canon = strings.TrimRight(canon, "\r\n")
-	return canon
-}
-
-// stripBValue replaces the b=<value> tag in a folded ARC-Seal /
-// ARC-Message-Signature header line with an empty b= so the line can be
-// canonicalised as the signing-input "skeleton". The line is taken in
-// its un-folded form; tag separators are ';'. The function treats b= as
-// always being the last semicolon-delimited tag value when matched but
-// is robust to b= appearing earlier (the matched value extends to the
-// next semicolon, end of line, or whitespace+next tag).
-func stripBValue(line string) string {
-	name, value, ok := strings.Cut(line, ":")
-	if !ok {
-		return line
-	}
-	parts := strings.Split(value, ";")
-	for i, part := range parts {
-		k, _, sep := strings.Cut(part, "=")
-		if !sep {
-			continue
-		}
-		if strings.EqualFold(strings.TrimSpace(k), "b") {
-			// Preserve any leading whitespace before the key so the
-			// relaxed canonicaliser collapses it consistently.
-			leading := part[:len(part)-len(strings.TrimLeft(part, " \t"))]
-			parts[i] = leading + "b="
-		}
-	}
-	return name + ":" + strings.Join(parts, ";")
-}
-
 // stripWhitespaceB64 strips spaces, tabs, CR, and LF from a base64-encoded
 // tag value so the b= and bh= tags decode correctly even when the header
 // has been line-folded.
@@ -671,7 +561,7 @@ func splitHeaderList(s string) []string {
 
 // arcSet is one logical ARC set: the ARC-Seal, ARC-Message-Signature,
 // and ARC-Authentication-Results sharing an i= instance. The verifier
-// keeps the raw folded header lines so the crypto-verify pass can
+// keeps the header fields with their folding so the crypto-verify pass can
 // canonicalise them without re-walking the message.
 type arcSet struct {
 	instance  int
@@ -693,7 +583,7 @@ type arcSet struct {
 // missing i= tag does too.
 func extractARCSets(raw []byte) ([]arcSet, error) {
 	header, _ := splitHeaderBody(raw)
-	lines := foldedHeaderLines(header)
+	lines := headerFields(header)
 	sets := map[int]*arcSet{}
 	for _, line := range lines {
 		name, value, ok := strings.Cut(line, ":")
@@ -818,32 +708,4 @@ func splitHeaderBody(raw []byte) (header, body []byte) {
 		}
 	}
 	return raw, nil
-}
-
-// foldedHeaderLines un-folds RFC 5322 continuation lines into single
-// logical lines.
-func foldedHeaderLines(header []byte) []string {
-	lines := strings.Split(strings.ReplaceAll(string(header), "\r\n", "\n"), "\n")
-	var out []string
-	var cur strings.Builder
-	flush := func() {
-		if cur.Len() > 0 {
-			out = append(out, cur.String())
-			cur.Reset()
-		}
-	}
-	for _, ln := range lines {
-		if ln == "" {
-			continue
-		}
-		if ln[0] == ' ' || ln[0] == '\t' {
-			cur.WriteByte(' ')
-			cur.WriteString(strings.TrimLeft(ln, " \t"))
-			continue
-		}
-		flush()
-		cur.WriteString(ln)
-	}
-	flush()
-	return out
 }

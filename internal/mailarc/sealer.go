@@ -216,14 +216,13 @@ func dkimAlgoTag(alg store.DKIMAlgorithm) (string, error) {
 // DKIM input format but with the AMS header itself inserted as the final
 // "to-be-signed" header (with its own b= empty).
 func buildAMS(instance int, key store.DKIMKey, signer crypto.Signer, algoTag string, header, body []byte) (string, error) {
-	bodyHash := sha256.Sum256(canonicaliseBodyRelaxed(body))
-	bh := base64.StdEncoding.EncodeToString(bodyHash[:])
-
-	headerKeys := DefaultSealedHeaders
-	headerHash, err := hashHeadersRelaxed(header, headerKeys)
+	bodyHash, err := streamBodyHash(bytes.NewReader(body), true)
 	if err != nil {
 		return "", err
 	}
+	bh := base64.StdEncoding.EncodeToString(bodyHash)
+
+	headerKeys := DefaultSealedHeaders
 
 	// Build the AMS skeleton with b= empty; canonicalise; hash it onto
 	// the running hash; sign.
@@ -238,12 +237,9 @@ func buildAMS(instance int, key store.DKIMKey, signer crypto.Signer, algoTag str
 		{"b", ""},
 	}
 	skeleton := HeaderARCMessageSignature + ": " + formatTags(tags)
-	canonSkeleton := relaxHeader(skeleton)
-	canonSkeleton = strings.TrimRight(canonSkeleton, "\r\n")
-
 	hasher := sha256.New()
-	hasher.Write(headerHash)
-	hasher.Write([]byte(canonSkeleton))
+	writeSignedHeaders(hasher, header, headerKeys, true)
+	hasher.Write([]byte(signatureSkeleton(skeleton, true)))
 	digest := hasher.Sum(nil)
 
 	sig, err := rawSign(signer, digest, key.Algorithm)
@@ -280,9 +276,7 @@ func buildAS(instance int, key store.DKIMKey, signer crypto.Signer, algoTag, cv 
 		{"b", ""},
 	}
 	skeleton := HeaderARCSeal + ": " + formatTags(tags)
-	canonSkeleton := relaxHeader(skeleton)
-	canonSkeleton = strings.TrimRight(canonSkeleton, "\r\n")
-	hasher.Write([]byte(canonSkeleton))
+	hasher.Write([]byte(signatureSkeleton(skeleton, true)))
 	digest := hasher.Sum(nil)
 
 	sig, err := rawSign(signer, digest, key.Algorithm)
@@ -304,7 +298,7 @@ type arcBucket struct{ aar, ams, as string }
 // AAR -> AMS -> AS, ready to be relax-canonicalised and hashed.
 func orderedPriorARCHeaders(header []byte) []string {
 	buckets := map[int]*arcBucket{}
-	for _, line := range foldedHeaderLines(header) {
+	for _, line := range headerFields(header) {
 		name, value, ok := strings.Cut(line, ":")
 		if !ok {
 			continue
@@ -414,111 +408,6 @@ func verifySignature(pub crypto.PublicKey, alg store.DKIMAlgorithm, digest, sig 
 	}
 }
 
-// canonicaliseBodyRelaxed implements RFC 6376 §3.4.4: collapse runs of
-// whitespace inside lines to a single space, strip trailing whitespace at
-// end of line, and strip trailing empty lines, then ensure the body ends
-// with exactly one CRLF. Empty input yields an empty body; receivers
-// produce the same hash either way per the RFC.
-func canonicaliseBodyRelaxed(body []byte) []byte {
-	// Normalise to LF for splitting; reattach CRLF on the way out.
-	s := strings.ReplaceAll(string(body), "\r\n", "\n")
-	lines := strings.Split(s, "\n")
-	for i, ln := range lines {
-		// Trim trailing whitespace.
-		ln = strings.TrimRight(ln, " \t")
-		// Collapse runs of WSP.
-		ln = collapseWSP(ln)
-		lines[i] = ln
-	}
-	// Strip trailing empty lines.
-	end := len(lines)
-	for end > 0 && lines[end-1] == "" {
-		end--
-	}
-	lines = lines[:end]
-	if len(lines) == 0 {
-		return nil
-	}
-	var buf bytes.Buffer
-	for _, ln := range lines {
-		buf.WriteString(ln)
-		buf.WriteString("\r\n")
-	}
-	return buf.Bytes()
-}
-
-func collapseWSP(s string) string {
-	var b strings.Builder
-	prevWS := false
-	for _, r := range s {
-		if r == ' ' || r == '\t' {
-			if prevWS {
-				continue
-			}
-			prevWS = true
-			b.WriteByte(' ')
-			continue
-		}
-		prevWS = false
-		b.WriteRune(r)
-	}
-	return b.String()
-}
-
-// hashHeadersRelaxed walks the message header block and returns the
-// running SHA-256 update buffer for headers in headerKeys, with
-// relaxed-header canonicalisation. Headers that do not appear in the
-// message are skipped (RFC 6376 §5.4.2).
-func hashHeadersRelaxed(header []byte, headerKeys []string) ([]byte, error) {
-	picker := newHeaderPicker(header)
-	hasher := sha256.New()
-	for _, k := range headerKeys {
-		v := picker.Pick(k)
-		if v == "" {
-			continue
-		}
-		hasher.Write([]byte(relaxHeader(v)))
-	}
-	return hasher.Sum(nil), nil
-}
-
-// relaxHeader implements RFC 6376 §3.4.2 relaxed header canonicalisation:
-// lowercase the field name, strip whitespace around ":", collapse runs of
-// WSP to a single space, strip trailing whitespace, terminate with CRLF.
-func relaxHeader(line string) string {
-	// Strip trailing CRLF / LF first; we re-add a single CRLF below.
-	line = strings.TrimRight(line, "\r\n")
-	name, value, ok := strings.Cut(line, ":")
-	if !ok {
-		return strings.ToLower(strings.TrimSpace(line)) + ":\r\n"
-	}
-	name = strings.ToLower(strings.TrimSpace(name))
-	value = collapseFolds(value)
-	value = strings.TrimSpace(value)
-	return name + ":" + value + "\r\n"
-}
-
-// collapseFolds replaces any sequence of CRLF/LF/CR/space/tab with a
-// single space. RFC 6376 §3.4.2 specifies replacing each run of WSP
-// (including line continuations) with one ASCII SP.
-func collapseFolds(s string) string {
-	var b strings.Builder
-	prevWS := false
-	for _, r := range s {
-		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
-			if prevWS {
-				continue
-			}
-			prevWS = true
-			b.WriteByte(' ')
-			continue
-		}
-		prevWS = false
-		b.WriteRune(r)
-	}
-	return b.String()
-}
-
 // headerPicker walks a raw header block and picks headers by name in
 // bottom-up order, the order DKIM mandates (last-occurrence first when a
 // header appears multiple times). It mirrors the go-msgauth picker but
@@ -529,7 +418,7 @@ type headerPicker struct {
 }
 
 func newHeaderPicker(headerBytes []byte) *headerPicker {
-	lines := foldedHeaderLines(headerBytes)
+	lines := headerFields(headerBytes)
 	return &headerPicker{header: lines, used: make([]bool, len(lines))}
 }
 
