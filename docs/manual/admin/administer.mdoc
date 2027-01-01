@@ -540,6 +540,13 @@ Mail for an alias with an external target is forwarded through the
 outbound queue with an SRS return path. Nothing is stored in a local
 mailbox.
 
+Mail that local users, the send API, Sieve redirects and mailing lists
+put into the outbound queue reaches the target too. It is DKIM-signed
+like other outbound mail, and a return path in one of the hosted domains
+is kept; any other return path is SRS-rewritten. A target in a hosted
+domain is resolved again, through at most 10 aliases; a longer chain or
+a loop bounces.
+
 Spam is refused during the SMTP transaction: when every recipient of an
 inbound message is an external-target alias and the classifier says
 spam, herold answers `550 5.7.1 message refused as spam` and forwards

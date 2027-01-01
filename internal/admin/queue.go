@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"strings"
 
 	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/directory"
 	"github.com/hanshuebner/herold/internal/mailauth"
 	"github.com/hanshuebner/herold/internal/mailauth/keymgmt"
 	"github.com/hanshuebner/herold/internal/maildkim"
+	"github.com/hanshuebner/herold/internal/observe"
 	"github.com/hanshuebner/herold/internal/protosmtp"
 	"github.com/hanshuebner/herold/internal/queue"
 	"github.com/hanshuebner/herold/internal/store"
@@ -105,15 +105,16 @@ type localIngester interface {
 // where users on the same domain message one another without bouncing
 // the body through the public internet.
 //
-// Non-local domains, or local domains where the recipient does not
-// resolve, fall through to the wrapped outbound deliverer unchanged
-// (the outbound path then surfaces "no such recipient" or "no MX" the
-// way it always has).
+// Non-local domains fall through to the wrapped outbound deliverer. A
+// hosted address that is an external-target alias goes to the outbound
+// deliverer with the alias target as recipient; any other unknown hosted
+// address fails permanently.
 type loopbackDeliverer struct {
 	inner queue.Deliverer
 	smtp  localIngester
 	meta  store.Metadata
 	dir   addressResolver
+	clk   clock.Clock
 	log   *slog.Logger
 }
 
@@ -122,39 +123,39 @@ type loopbackDeliverer struct {
 // localIngester.
 type addressResolver interface {
 	ResolveAddress(ctx context.Context, local, domain string) (directory.PrincipalID, error)
+	ResolveExternalAlias(ctx context.Context, local, domain string) (string, error)
 }
 
 // Deliver implements queue.Deliverer.
 func (d loopbackDeliverer) Deliver(ctx context.Context, req queue.DeliveryRequest) (queue.DeliveryOutcome, error) {
-	local, dom := splitEmailAddr(req.Recipient)
-	if dom == "" || d.smtp == nil || d.meta == nil || d.dir == nil {
+	if d.smtp == nil || d.meta == nil || d.dir == nil {
 		return d.inner.Deliver(ctx, req)
 	}
-	domLower := strings.ToLower(dom)
-	domRow, err := d.meta.GetDomain(ctx, domLower)
-	if err != nil || !domRow.IsLocal {
-		return d.inner.Deliver(ctx, req)
-	}
-	pid, rerr := d.dir.ResolveAddress(ctx, strings.ToLower(local), domLower)
+	res, rerr := resolveQueuedRecipient(ctx, d.meta, d.dir, req.Recipient)
 	if rerr != nil {
-		if errors.Is(rerr, directory.ErrNotFound) {
-			// Domain is local but the recipient doesn't exist — this is
-			// a permanent failure. Returning it lets the queue emit a
-			// proper bounce DSN to the sender instead of retrying for
-			// hours against MX records that don't exist.
-			return queue.DeliveryOutcome{
-				Status: queue.DeliveryStatusPermanent,
-				Detail: "no such recipient on this server",
-			}, nil
-		}
-		// Anything else (a transient store error) reschedules.
+		// A transient store error reschedules.
 		return queue.DeliveryOutcome{
 			Status: queue.DeliveryStatusTransient,
-			Detail: "directory lookup failed: " + rerr.Error(),
+			Detail: rerr.Error(),
 		}, nil
 	}
+	switch res.kind {
+	case recipientExternal:
+		if res.viaAlias {
+			return d.forwardAlias(ctx, req, res.addr)
+		}
+		return d.inner.Deliver(ctx, req)
+	case recipientUndeliverable:
+		// A permanent failure lets the queue emit a bounce DSN.
+		return queue.DeliveryOutcome{
+			Status: queue.DeliveryStatusPermanent,
+			Detail: res.detail,
+		}, nil
+	}
+	pid := res.pid
 	if d.log != nil {
 		d.log.InfoContext(ctx, "queue: loopback delivery",
+			slog.String("activity", observe.ActivitySystem),
 			slog.String("recipient", req.Recipient),
 			slog.String("mail_from", req.MailFrom))
 	}
@@ -180,7 +181,7 @@ func (d loopbackDeliverer) Deliver(ctx context.Context, req queue.DeliveryReques
 		// bytes and keeps the inbound mail-auth evaluation.
 		LocalSubmission: req.AuthenticatedLocal,
 		Recipients: []protosmtp.IngestRecipient{{
-			Addr:        req.Recipient,
+			Addr:        res.addr,
 			PrincipalID: pid,
 			// Mail a user sends to themselves interactively (JMAP
 			// EmailSubmission, SMTP submission) arrives read; send-API
@@ -196,16 +197,39 @@ func (d loopbackDeliverer) Deliver(ctx context.Context, req queue.DeliveryReques
 	return queue.DeliveryOutcome{Status: queue.DeliveryStatusSuccess}, nil
 }
 
+// forwardAlias sends a queued message to the external target of an alias.
+// The message stream, REQUIRETLS and the queue row's DSN parameters are
+// those of the alias recipient.
+func (d loopbackDeliverer) forwardAlias(ctx context.Context, req queue.DeliveryRequest, target string) (queue.DeliveryOutcome, error) {
+	_, aliasDomain := splitEmailAddr(req.Recipient)
+	mailFrom, err := forwardingMailFrom(ctx, d.meta, d.clk, req.MailFrom, aliasDomain)
+	if err != nil {
+		return queue.DeliveryOutcome{
+			Status: queue.DeliveryStatusTransient,
+			Detail: "alias forward: " + err.Error(),
+		}, nil
+	}
+	if d.log != nil {
+		d.log.InfoContext(ctx, "queue: external alias delivery",
+			slog.String("activity", observe.ActivitySystem),
+			slog.String("recipient", req.Recipient),
+			slog.String("forward_target", target),
+			slog.String("mail_from", mailFrom))
+	}
+	req.Recipient, req.MailFrom = target, mailFrom
+	return d.inner.Deliver(ctx, req)
+}
+
 // localityChecker implements queue.LocalRecipientChecker using the
 // metadata store and directory to determine whether a given email
 // address resolves to a principal on this server.
 //
-// The check mirrors the locality test that loopbackDeliverer performs
-// at deliver time. The queue calls it earlier — before the DKIM
-// signing step — so that a missing DKIM key does not permanently fail
-// delivery to a local recipient (re #43). External recipients (domain
-// not hosted here, or local domain but unknown principal) return false,
-// keeping the Sign=true refuse-unsigned guarantee from re #20 intact.
+// The check is the resolution loopbackDeliverer performs at deliver time.
+// The queue calls it before the DKIM signing step, so that a missing DKIM
+// key does not permanently fail delivery to a local recipient (re #43).
+// Every recipient that leaves this server -- a foreign domain, or an alias
+// leading to an external address -- returns false, keeping the Sign=true
+// refuse-unsigned guarantee from re #20.
 type localityChecker struct {
 	meta store.Metadata
 	dir  addressResolver
@@ -213,16 +237,11 @@ type localityChecker struct {
 
 // IsLocalRecipient implements queue.LocalRecipientChecker.
 func (lc localityChecker) IsLocalRecipient(ctx context.Context, rcpt string) bool {
-	local, dom := splitEmailAddr(rcpt)
-	if dom == "" || lc.meta == nil || lc.dir == nil {
+	if lc.meta == nil || lc.dir == nil {
 		return false
 	}
-	domRow, err := lc.meta.GetDomain(ctx, strings.ToLower(dom))
-	if err != nil || !domRow.IsLocal {
-		return false
-	}
-	_, err = lc.dir.ResolveAddress(ctx, strings.ToLower(local), strings.ToLower(dom))
-	return err == nil
+	res, err := resolveQueuedRecipient(ctx, lc.meta, lc.dir, rcpt)
+	return err == nil && res.kind == recipientPrincipal
 }
 
 // buildOutboundQueue constructs the production *queue.Queue alongside
@@ -282,6 +301,7 @@ func buildOutboundQueue(
 			smtp:  smtpServer,
 			meta:  st.Meta(),
 			dir:   dir,
+			clk:   clk,
 			log:   logger.With("subsystem", "queue-loopback"),
 		}
 		localChecker = localityChecker{
