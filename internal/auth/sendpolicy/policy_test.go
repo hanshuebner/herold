@@ -104,8 +104,8 @@ func TestCheckFrom_ExternalAddress_Denied(t *testing.T) {
 	}
 }
 
-func TestCheckFrom_AdminBypass(t *testing.T) {
-	p := principal(1, "alice@example.test", store.PrincipalFlagAdmin)
+func TestCheckFrom_SuperAdminBypass(t *testing.T) {
+	p := principal(1, "alice@example.test", store.PrincipalFlagAdmin|store.PrincipalFlagSuperAdmin)
 	// chk has no mapping for the from address — admin bypasses the check.
 	chk := newStub()
 	dec, err := sendpolicy.CheckFrom(context.Background(), chk, p, nil, "anyone@example.test")
@@ -114,6 +114,19 @@ func TestCheckFrom_AdminBypass(t *testing.T) {
 	}
 	if !dec.Allowed {
 		t.Errorf("admin should be allowed, got reason=%q", dec.Reason)
+	}
+}
+
+func TestCheckFrom_DomainOperatorSendsAsItselfOnly(t *testing.T) {
+	p := principal(1, "alice@example.test", store.PrincipalFlagAdmin)
+	// A domain operator owns no address but its own.
+	chk := newStub()
+	dec, err := sendpolicy.CheckFrom(context.Background(), chk, p, nil, "anyone@example.test")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if dec.Allowed || dec.Reason != sendpolicy.ReasonNotOwned {
+		t.Errorf("operator: decision = %+v, want refused as not owned", dec)
 	}
 }
 

@@ -661,7 +661,8 @@ Anything else is refused with `553 5.7.1` (envelope sender) or `550 5.7.1`
 the user verify an Identity for it. A subaddress such as
 `user+tag@domain` and an address that reaches the account through a
 catch-all need an alias or Identity of their own. A message needs exactly
-one readable `From` field. Administrators may send from any address.
+one readable `From` field. Super-administrators may send from any
+address; domain operators send as their own addresses.
 
 A device or script that sends for several hosts through one account (for
 example with msmtp) needs an alias for each sender address it uses.

@@ -192,7 +192,8 @@ func TestSubmission_SenderOwnershipImplicitTLS(t *testing.T) {
 	})
 }
 
-// An administrator may send as any address, as on JMAP and the send API.
+// A super-administrator may send as any address, as on JMAP and the send
+// API; a domain operator sends as its own addresses.
 func TestSubmission_SenderOwnershipAdmin(t *testing.T) {
 	senderBackends(t, func(t *testing.T, st store.Store) {
 		f, _ := senderFixture(t, st, protosmtp.SubmissionSTARTTLS)
@@ -205,10 +206,21 @@ func TestSubmission_SenderOwnershipAdmin(t *testing.T) {
 		if err := f.ha.Store.Meta().UpdatePrincipal(ctx, p); err != nil {
 			t.Fatal(err)
 		}
+		func() {
+			cli, closeFn := senderSession(t, f)
+			defer closeFn()
+			if code, text := submit(t, cli, "ceo@bank.example", from("ceo@bank.example"), false); code != 553 {
+				t.Fatalf("domain operator: %d %s", code, text)
+			}
+		}()
+		p.Flags |= store.PrincipalFlagSuperAdmin
+		if err := f.ha.Store.Meta().UpdatePrincipal(ctx, p); err != nil {
+			t.Fatal(err)
+		}
 		cli, closeFn := senderSession(t, f)
 		defer closeFn()
 		if code, text := submit(t, cli, "ceo@bank.example", from("ceo@bank.example"), false); code != 250 {
-			t.Fatalf("admin: %d %s", code, text)
+			t.Fatalf("super-admin: %d %s", code, text)
 		}
 	})
 }

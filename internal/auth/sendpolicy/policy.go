@@ -122,7 +122,8 @@ func (c StoreChecker) PrincipalOwnsAddress(ctx context.Context, p store.Principa
 //
 // Rules (applied in order; first matching rule decides):
 //
-//  1. Admin principals (PrincipalFlagAdmin) are always allowed.
+//  1. A super-admin is always allowed. Every other account, domain
+//     operators included, sends as its own addresses only.
 //  2. The from address must resolve to the principal via its canonical
 //     email or an alias (ReasonNotOwned on failure).
 //  3. If an APIKey is provided and its AllowedFromAddresses list is
@@ -140,8 +141,8 @@ func (c StoreChecker) PrincipalOwnsAddress(ctx context.Context, p store.Principa
 // and Reason=="not_owned" so callers can distinguish a policy denial from
 // a transient backend error.
 func CheckFrom(ctx context.Context, chk Checker, p store.Principal, key *store.APIKey, addr string) (Decision, error) {
-	// Rule 1: admins may send as anything local.
-	if p.Flags.Has(store.PrincipalFlagAdmin) {
+	// Rule 1: super-admins may send as anything local.
+	if p.Flags.Has(store.PrincipalFlagAdmin) && p.Flags.Has(store.PrincipalFlagSuperAdmin) {
 		return Decision{Allowed: true}, nil
 	}
 
