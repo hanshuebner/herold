@@ -41,7 +41,7 @@ upload (treated as I/O, not a method), admin REST (already has
 
 | ID | Requirement |
 |----|-------------|
-| REQ-PERF-DEADLINE-01 | Every JMAP method invocation and every IMAP command runs under `context.WithDeadline`. Default `1000ms`. Wall clock starts when the dispatcher hands work to the handler (after auth, JSON decode, capability check). |
+| REQ-PERF-DEADLINE-01 | Every JMAP method invocation and every IMAP command runs under `context.WithDeadline`. Default `1000ms`. IMAP `IDLE` is exempt: it lasts until the client ends it or the maximum IDLE duration is reached. Wall clock starts when the dispatcher hands work to the handler (after auth, JSON decode, capability check). |
 | REQ-PERF-DEADLINE-02 | On expiry the handler's `ctx` is cancelled. Downstream `database/sql`, `bleve.SearchInContext`, blob reads, and HTTP fetches MUST honour `ctx.Err()`. Code that ignores `ctx` cancellation (e.g. an unbounded `for` over a `[]Message`) is a defect. |
 | REQ-PERF-DEADLINE-10 | JMAP wire shape on deadline: |
 | | - If no method response has been written yet for the batch: HTTP 503 with `application/problem+json` body, type `https://netzhansa.com/problems/jmap-deadline-exceeded`, status 503. |

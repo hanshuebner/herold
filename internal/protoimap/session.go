@@ -682,7 +682,8 @@ func (ses *session) makeMechanism(name string) (sasl.Mechanism, error) {
 // from CommandDeadlines beats DefaultCommandDeadline. Returns
 // (parentCtx, nil) when no deadline is enforced.
 func (ses *session) applyCommandDeadline(parentCtx context.Context, cmd string) (context.Context, context.CancelFunc) {
-	if ses.bypassDeadline {
+	// IDLE lasts until the client ends it, up to IdleMaxDuration.
+	if ses.bypassDeadline || cmd == "IDLE" {
 		return parentCtx, nil
 	}
 	d := ses.s.opts.DefaultCommandDeadline

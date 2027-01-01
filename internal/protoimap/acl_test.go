@@ -120,6 +120,8 @@ func newACLFixture(t *testing.T) *aclFixture {
 			MaxCommandsPerSession: 1000,
 			IdleMaxDuration:       time.Minute,
 			ServerName:            "herold",
+			// Argon2 under the race detector takes more than the default second.
+			DefaultCommandDeadline: 30 * time.Second,
 		},
 	)
 	ha.AttachIMAP(name, srv, protoimap.ListenerModeImplicit993)

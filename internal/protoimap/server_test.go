@@ -47,11 +47,12 @@ type fixture struct {
 }
 
 type fxOpts struct {
-	implicitTLS     bool
-	allowPlainLogin bool
-	downloadRate    int64 // bytes/sec, 0 disables
-	downloadBurst   int64
-	spillDir        string // override the APPEND spill directory; empty means os.TempDir()
+	commandDeadlines map[string]time.Duration
+	implicitTLS      bool
+	allowPlainLogin  bool
+	downloadRate     int64 // bytes/sec, 0 disables
+	downloadBurst    int64
+	spillDir         string // override the APPEND spill directory; empty means os.TempDir()
 	// internalizeImportsPolicy overrides protoimap.Options.InternalizeImportsPolicy
 	// (REQ-EXTIMG-91/92); empty behaves as "on_demand".
 	internalizeImportsPolicy string
@@ -122,6 +123,7 @@ func newFixture(t *testing.T, fo fxOpts) *fixture {
 			// Tests are not deadline tests; raise from the 1s default to
 			// keep slow CI hardware (arm64) from tripping LOGIN/APPEND.
 			DefaultCommandDeadline:   30 * time.Second,
+			CommandDeadlines:         fo.commandDeadlines,
 			SpillDir:                 spillDir,
 			InternalizeImportsPolicy: fo.internalizeImportsPolicy,
 		},
@@ -767,6 +769,28 @@ func TestIDLE_ClientSendsDONE_ReturnsOK(t *testing.T) {
 	resp := c.readUntilTag("i1")
 	if !strings.Contains(resp[len(resp)-1], "OK") {
 		t.Fatalf("IDLE did not complete OK: %v", resp)
+	}
+}
+
+// IDLE waits for as long as the client wants, so the response deadline of
+// the other commands does not end it (re #642).
+func TestIDLE_OutlastsCommandDeadline(t *testing.T) {
+	f := newFixture(t, fxOpts{implicitTLS: true, commandDeadlines: map[string]time.Duration{"IDLE": 20 * time.Millisecond}})
+	c := loggedInClient(t, f)
+	defer c.close()
+	c.send("s1", "SELECT INBOX")
+	c.write("i1 IDLE\r\n")
+	if line := c.readLine(); !strings.HasPrefix(line, "+") {
+		t.Fatalf("expected continuation, got %q", line)
+	}
+	time.Sleep(200 * time.Millisecond)
+	c.write("DONE\r\n")
+	resp := c.readUntilTag("i1")
+	if last := resp[len(resp)-1]; !strings.Contains(last, "OK") {
+		t.Fatalf("IDLE ended with %q, want OK after DONE", last)
+	}
+	if resp := c.send("n1", "NOOP"); !strings.Contains(resp[len(resp)-1], "n1 OK") {
+		t.Fatalf("NOOP after IDLE: %v", resp)
 	}
 }
 

@@ -75,7 +75,8 @@ type Options struct {
 	// ServerName advertised in the greeting and ID response.
 	ServerName string
 	// DefaultCommandDeadline is the wall-clock budget applied to every
-	// IMAP command (REQ-PERF-DEADLINE-01). Default 1 s when zero.
+	// IMAP command but IDLE, which IdleMaxDuration bounds
+	// (REQ-PERF-DEADLINE-01). Default 1 s when zero.
 	// Bypassed for principals carrying
 	// PrincipalFlagBypassResponseDeadline (REQ-PERF-DEADLINE-21).
 	DefaultCommandDeadline time.Duration
