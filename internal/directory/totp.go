@@ -134,6 +134,22 @@ func (d *Directory) VerifyTOTP(ctx context.Context, pid PrincipalID, code string
 	return nil
 }
 
+// CheckPassword returns ErrUnauthorized unless password is the password of
+// principal pid, and ErrNotFound for an unknown principal.
+func (d *Directory) CheckPassword(ctx context.Context, pid PrincipalID, password string) error {
+	p, err := d.meta.GetPrincipalByID(ctx, pid)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("%w: account %d", ErrNotFound, pid)
+		}
+		return fmt.Errorf("directory: load account: %w", err)
+	}
+	if !verifyPassword(p.PasswordHash, password) {
+		return ErrUnauthorized
+	}
+	return nil
+}
+
 // DisableTOTP removes the principal's TOTP enrollment. The password is
 // required and compared in constant time; ErrUnauthorized is returned on
 // mismatch.

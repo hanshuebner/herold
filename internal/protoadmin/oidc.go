@@ -214,11 +214,6 @@ func (s *Server) handlePatchOIDCProvider(w http.ResponseWriter, r *http.Request)
 			"id is required", "")
 		return
 	}
-	existing, err := s.store.Meta().GetOIDCProvider(r.Context(), id)
-	if err != nil {
-		s.writeStoreError(w, r, err)
-		return
-	}
 	var req patchOIDCProviderRequest
 	if !decodeJSONBody(w, r, &req) {
 		return
@@ -231,25 +226,66 @@ func (s *Server) handlePatchOIDCProvider(w http.ResponseWriter, r *http.Request)
 			"")
 		return
 	}
-	secondFactor, amr := existing.SecondFactor, existing.SecondFactorAMR
-	if req.SecondFactor != nil {
-		secondFactor = *req.SecondFactor
-	}
+	var requestedAMR []string
 	if req.SecondFactorAMR != nil {
-		amr = *req.SecondFactorAMR
+		norm, err := directoryoidc.NormalizeSecondFactorAMR(*req.SecondFactorAMR)
+		if err != nil {
+			s.writeOIDCError(w, r, err)
+			return
+		}
+		requestedAMR = norm
 	}
-	// Validate before anything is written, so a refused request changes
-	// nothing.
-	amr, err = directoryoidc.NormalizeSecondFactorAMR(amr)
-	if err != nil {
-		s.writeOIDCError(w, r, err)
-		return
+
+	// load reads the provider and merges the request into it. It refuses
+	// before anything is written, so a refused request changes nothing.
+	var (
+		existing               store.OIDCProvider
+		secondFactor, auto     bool
+		withdraws              bool
+		amr                    []string
+		domain                 string
+		errAutoProvisionDomain = errors.New("auto_provision_domain is required when auto_provision is true")
+	)
+	load := func(ctx context.Context) error {
+		var err error
+		if existing, err = s.store.Meta().GetOIDCProvider(ctx, id); err != nil {
+			return err
+		}
+		auto, domain = existing.AutoProvision, existing.AutoProvisionDomain
+		if req.AutoProvision != nil {
+			auto = *req.AutoProvision
+		}
+		if req.AutoProvisionDomain != nil {
+			domain = *req.AutoProvisionDomain
+		}
+		if patchAuto && auto && domain == "" {
+			return errAutoProvisionDomain
+		}
+		secondFactor, amr = existing.SecondFactor, existing.SecondFactorAMR
+		if req.SecondFactor != nil {
+			secondFactor = *req.SecondFactor
+		}
+		if requestedAMR != nil {
+			amr = requestedAMR
+		}
+		// Switching the setting off, and dropping an accepted value,
+		// withdraw the provider's standing.
+		withdraws = patchSecond && existing.SecondFactor &&
+			(!secondFactor || !containsAll(amr, existing.SecondFactorAMR))
+		return nil
 	}
-	// Switching the setting off, and dropping an accepted value, withdraw
-	// the provider's standing.
-	withdraws := patchSecond && existing.SecondFactor &&
-		(!secondFactor || !containsAll(amr, existing.SecondFactorAMR))
 	apply := func(ctx context.Context) error {
+		if patchAuto {
+			if err := s.rp.SetAutoProvision(ctx, directoryoidc.ProviderID(id), auto, domain); err != nil {
+				return err
+			}
+			s.appendAudit(ctx, "oidc.provider.set_auto_provision",
+				fmt.Sprintf("oidc_provider:%s", id),
+				store.OutcomeSuccess, "", map[string]string{
+					"auto_provision":        strconv.FormatBool(auto),
+					"auto_provision_domain": domain,
+				})
+		}
 		if !patchSecond {
 			return nil
 		}
@@ -267,31 +303,37 @@ func (s *Server) handlePatchOIDCProvider(w http.ResponseWriter, r *http.Request)
 		}
 		return s.store.Meta().DeleteElevationsByProvider(ctx, id, 0)
 	}
-	if withdraws {
-		// The auto-provisioning part runs inside the change, so that a
-		// refused request changes nothing.
-		ok := true
+	writeError := func(w http.ResponseWriter, r *http.Request, err error) {
+		if errors.Is(err, errAutoProvisionDomain) {
+			writeProblem(w, r, http.StatusBadRequest, "validation_failed", err.Error(), "")
+			return
+		}
+		s.writeOIDCError(w, r, err)
+	}
+	if patchSecond {
+		// Whether the patch withdraws anything is decided on the record
+		// as it is under the lock.
 		if !s.changeSecondFactor(w, r, secondFactorChange{
-			action:   "oidc.provider.set_second_factor",
-			subject:  fmt.Sprintf("oidc_provider:%s", id),
-			stranded: s.adminsRelyingOn(id),
-			apply: func(ctx context.Context) error {
-				if patchAuto && !s.patchAutoProvision(w, r, caller, existing, req) {
-					ok = false
-					return nil
+			action:  "oidc.provider.set_second_factor",
+			subject: fmt.Sprintf("oidc_provider:%s", id),
+			stranded: func(ctx context.Context) ([]store.Principal, error) {
+				if err := load(ctx); err != nil || !withdraws {
+					return nil, err
 				}
-				return apply(ctx)
+				return s.adminsRelyingOn(id)(ctx)
 			},
-			writeError: s.writeOIDCError,
-		}) || !ok {
+			apply:      apply,
+			writeError: writeError,
+		}) {
 			return
 		}
 	} else {
-		if patchAuto && !s.patchAutoProvision(w, r, caller, existing, req) {
-			return
+		err := load(r.Context())
+		if err == nil {
+			err = apply(r.Context())
 		}
-		if err := apply(r.Context()); err != nil {
-			s.writeOIDCError(w, r, err)
+		if err != nil {
+			writeError(w, r, err)
 			return
 		}
 	}
@@ -310,41 +352,6 @@ func containsAll(have, want []string) bool {
 			return false
 		}
 	}
-	return true
-}
-
-// patchAutoProvision applies the auto-provisioning part of a provider
-// patch. It returns false after writing the error response.
-func (s *Server) patchAutoProvision(w http.ResponseWriter, r *http.Request, caller store.Principal, existing store.OIDCProvider, req patchOIDCProviderRequest) bool {
-	id := existing.Name
-	enabled := existing.AutoProvision
-	if req.AutoProvision != nil {
-		enabled = *req.AutoProvision
-	}
-	domain := existing.AutoProvisionDomain
-	if req.AutoProvisionDomain != nil {
-		domain = *req.AutoProvisionDomain
-	}
-	if enabled {
-		if !requireSuperAdmin(w, r, caller) {
-			return false
-		}
-		if domain == "" {
-			writeProblem(w, r, http.StatusBadRequest, "validation_failed",
-				"auto_provision_domain is required when auto_provision is true", "")
-			return false
-		}
-	}
-	if err := s.rp.SetAutoProvision(r.Context(), directoryoidc.ProviderID(id), enabled, domain); err != nil {
-		s.writeOIDCError(w, r, err)
-		return false
-	}
-	s.appendAudit(r.Context(), "oidc.provider.set_auto_provision",
-		fmt.Sprintf("oidc_provider:%s", id),
-		store.OutcomeSuccess, "", map[string]string{
-			"auto_provision":        fmt.Sprintf("%v", enabled),
-			"auto_provision_domain": domain,
-		})
 	return true
 }
 

@@ -304,3 +304,51 @@ func TestRecoverCmd_BothActions(t *testing.T) {
 		t.Fatalf("no one-shot recovery key in store; keys=%+v", keys)
 	}
 }
+
+// TestRecoverCmd_ResetTOTPEndsSessions: a web session opened before the
+// reset, and its elevation, are gone afterwards (re #628).
+func TestRecoverCmd_ResetTOTPEndsSessions(t *testing.T) {
+	cfgPath, cfg := seedRecoverFixture(t)
+	ctx := context.Background()
+	clk := clock.NewReal()
+	st, err := openStore(ctx, cfg, discardLogger(), clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := st.Meta().GetPrincipalByEmail(ctx, "admin@test.local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := clk.Now()
+	if err := st.Meta().UpsertSession(ctx, store.SessionRow{
+		SessionID: "earlier", PrincipalID: p.ID, CreatedAt: now, ExpiresAt: now.Add(time.Hour), LastSeenAt: now,
+	}); err != nil {
+		t.Fatalf("UpsertSession: %v", err)
+	}
+	if err := st.Meta().UpsertElevation(ctx, store.ElevationRow{
+		SessionID: "earlier", PrincipalID: p.ID, ElevatedAt: now,
+		IdleDeadline: now.Add(time.Hour), AbsoluteDeadline: now.Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("UpsertElevation: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := runRecoverArgs(t, cfgPath, "--email", "admin@test.local", "--reset-totp"); err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+
+	st, err = openStore(ctx, cfg, discardLogger(), clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	rows, err := st.Meta().ListSessionsByPrincipal(ctx, p.ID, clk.Now().UnixMicro())
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("sessions after reset: %v %v", rows, err)
+	}
+	if _, err := st.Meta().GetActiveElevation(ctx, "earlier", clk.Now().UnixMicro()); err == nil {
+		t.Fatal("the elevation survives the reset")
+	}
+}

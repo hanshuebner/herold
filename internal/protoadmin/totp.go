@@ -123,6 +123,12 @@ func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
 			"current_password is required", "")
 		return
 	}
+	// Checked before the lock, so that a wrong password costs no other
+	// request its turn; DisableTOTP checks it again as it writes.
+	if err := s.dir.CheckPassword(r.Context(), pid, req.CurrentPassword); err != nil {
+		s.writeDirectoryError(w, r, err)
+		return
+	}
 	if !s.changeSecondFactor(w, r, secondFactorChange{
 		action:   "principal.totp.disable",
 		subject:  fmt.Sprintf("principal:%d", pid),

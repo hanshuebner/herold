@@ -1,6 +1,7 @@
 package protoadmin
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/hanshuebner/herold/internal/directory"
 	"github.com/hanshuebner/herold/internal/observe"
@@ -151,6 +153,9 @@ func (s *Server) handleCreatePrincipal(w http.ResponseWriter, r *http.Request) {
 			"one of password or random_password is required", "")
 		return
 	}
+	if !validDisplayName(w, r, req.DisplayName) {
+		return
+	}
 	password := req.Password
 	var generated string
 	if req.RandomPassword {
@@ -241,20 +246,54 @@ func (s *Server) handlePatchPrincipal(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &req) {
 		return
 	}
+	if req.DisplayName != nil && !validDisplayName(w, r, *req.DisplayName) {
+		return
+	}
 	// Quota and flags are admin operations, on the caller's own account too
 	// (REQ-AUTH-74).
 	if (req.QuotaBytes != nil || req.Flags != nil) && caller.Flags.Has(store.PrincipalFlagAdmin) &&
 		!s.requireAdminElevation(w, r, caller) {
 		return
 	}
-	// The row is read, checked and written under the lock: an admin grant
-	// relies on a second factor that no concurrent change may remove.
-	s.secondFactorMu.Lock()
-	defer s.secondFactorMu.Unlock()
-	p, err := s.store.Meta().GetPrincipalByID(r.Context(), pid)
-	if err != nil {
+	p, purgeSeenAddresses, problem, err := s.writePrincipalPatch(r.Context(), caller, pid, req)
+	switch {
+	case err != nil:
 		s.writeStoreError(w, r, err)
 		return
+	case problem != nil:
+		problem(w, r)
+		return
+	}
+	if purgeSeenAddresses {
+		if _, err := s.store.Meta().PurgeSeenAddressesByPrincipal(r.Context(), pid); err != nil {
+			// Non-fatal: log but don't fail the request. The flag is
+			// already persisted; stale rows will not be seeded again.
+			s.logger.WarnContext(r.Context(), "seen_addresses: purge failed",
+				"activity", observe.ActivityInternal,
+				"principal_id", pid, "err", err)
+		}
+	}
+	s.appendAudit(r.Context(), "principal.update",
+		fmt.Sprintf("principal:%d", p.ID),
+		store.OutcomeSuccess, "", nil)
+	writeJSON(w, http.StatusOK, toPrincipalDTO(p))
+}
+
+// writePrincipalPatch reads, checks and writes the row of pid under
+// secondFactorMu: an admin grant relies on a second factor that no
+// concurrent change may remove. It writes no response; problem, when
+// non-nil, renders the refusal and nothing was written.
+func (s *Server) writePrincipalPatch(ctx context.Context, caller store.Principal, pid store.PrincipalID, req patchPrincipalRequest) (p store.Principal, purgeSeenAddresses bool, problem func(http.ResponseWriter, *http.Request), err error) {
+	refuse := func(status int, slug, title string) func(http.ResponseWriter, *http.Request) {
+		return func(w http.ResponseWriter, r *http.Request) {
+			writeProblem(w, r, status, slug, title, "")
+		}
+	}
+	s.secondFactorMu.Lock()
+	defer s.secondFactorMu.Unlock()
+	p, err = s.store.Meta().GetPrincipalByID(ctx, pid)
+	if err != nil {
+		return p, false, nil, err
 	}
 	if req.DisplayName != nil {
 		p.DisplayName = *req.DisplayName
@@ -262,39 +301,31 @@ func (s *Server) handlePatchPrincipal(w http.ResponseWriter, r *http.Request) {
 	if req.QuotaBytes != nil {
 		// Only admin may change quota.
 		if !caller.Flags.Has(store.PrincipalFlagAdmin) {
-			writeProblem(w, r, http.StatusForbidden, "forbidden",
-				"only admins may change quota", "")
-			return
+			return p, false, refuse(http.StatusForbidden, "forbidden", "only admins may change quota"), nil
 		}
 		p.QuotaBytes = *req.QuotaBytes
 	}
 	if req.Flags != nil {
 		if !caller.Flags.Has(store.PrincipalFlagAdmin) {
-			writeProblem(w, r, http.StatusForbidden, "forbidden",
-				"only admins may change flags", "")
-			return
+			return p, false, refuse(http.StatusForbidden, "forbidden", "only admins may change flags"), nil
 		}
 		flags, okFlags := principalFlagsFromStrings(*req.Flags)
 		if !okFlags {
-			writeProblem(w, r, http.StatusBadRequest, "validation_failed",
-				"unknown flag", "")
-			return
+			return p, false, refuse(http.StatusBadRequest, "validation_failed", "unknown flag"), nil
 		}
-		// Mandatory TOTP for admin grants (REQ-AUTH-44, issue #12 slice
-		// 5): the admin flag MUST NOT be conferred on a principal that
-		// has not enrolled TOTP. Without this, a logged-in admin could
-		// promote a password-only account and that account would only
-		// trip the login-time gate AFTER the privilege escalation was
-		// already accepted by the store. The grant itself refuses.
+		// A second factor is mandatory for an admin grant (REQ-AUTH-44,
+		// issue #12 slice 5): the admin flag MUST NOT be conferred on a
+		// principal that has none, so the grant itself refuses.
 		if flags&store.PrincipalFlagAdmin != 0 {
-			second, err := s.hasSecondFactor(r.Context(), p)
+			second, err := s.hasSecondFactor(ctx, p)
 			if err != nil {
-				s.writeStoreError(w, r, err)
-				return
+				return p, false, nil, err
 			}
 			if !second {
-				writeAdminGrantProblemTOTPEnrollmentRequired(w, r, p.ID)
-				return
+				target := p.ID
+				return p, false, func(w http.ResponseWriter, r *http.Request) {
+					writeAdminGrantProblemTOTPEnrollmentRequired(w, r, target)
+				}, nil
 			}
 		}
 		// Preserve TOTPEnabled and SuperAdmin; clients cannot flip either
@@ -312,7 +343,6 @@ func (s *Server) handlePatchPrincipal(w http.ResponseWriter, r *http.Request) {
 	// seen_addresses_enabled (REQ-SET-15): any authenticated principal
 	// (including self) may flip their own toggle. When flipped to false
 	// the server purges all SeenAddress rows for the principal.
-	purgeSeenAddresses := false
 	if req.SeenAddressesEnabled != nil {
 		if !p.SeenAddressesEnabled && *req.SeenAddressesEnabled {
 			// Re-enabling: just flip the flag; history starts fresh.
@@ -323,23 +353,24 @@ func (s *Server) handlePatchPrincipal(w http.ResponseWriter, r *http.Request) {
 			purgeSeenAddresses = true
 		}
 	}
-	if err := s.store.Meta().UpdatePrincipal(r.Context(), p); err != nil {
-		s.writeStoreError(w, r, err)
-		return
+	if err := s.store.Meta().UpdatePrincipal(ctx, p); err != nil {
+		return p, false, nil, err
 	}
-	if purgeSeenAddresses {
-		if _, err := s.store.Meta().PurgeSeenAddressesByPrincipal(r.Context(), pid); err != nil {
-			// Non-fatal: log but don't fail the request. The flag is
-			// already persisted; stale rows will not be seeded again.
-			s.logger.WarnContext(r.Context(), "seen_addresses: purge failed",
-				"activity", observe.ActivityInternal,
-				"principal_id", pid, "err", err)
-		}
+	return p, purgeSeenAddresses, nil, nil
+}
+
+// maxDisplayNameLen bounds an account's display name, in characters.
+const maxDisplayNameLen = 256
+
+// validDisplayName writes a 400 and returns false for a display name that
+// is too long.
+func validDisplayName(w http.ResponseWriter, r *http.Request, name string) bool {
+	if utf8.RuneCountInString(name) <= maxDisplayNameLen {
+		return true
 	}
-	s.appendAudit(r.Context(), "principal.update",
-		fmt.Sprintf("principal:%d", p.ID),
-		store.OutcomeSuccess, "", nil)
-	writeJSON(w, http.StatusOK, toPrincipalDTO(p))
+	writeProblem(w, r, http.StatusBadRequest, "validation_failed",
+		fmt.Sprintf("display_name is limited to %d characters", maxDisplayNameLen), "")
+	return false
 }
 
 func (s *Server) handleDeletePrincipal(w http.ResponseWriter, r *http.Request) {
