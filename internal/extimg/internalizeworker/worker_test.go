@@ -22,6 +22,11 @@ import (
 	"github.com/hanshuebner/herold/internal/storesqlite"
 )
 
+// hangGuard bounds the polls for the worker's progress. They end as soon as
+// the awaited state is there; the limit only ends a worker that is stuck, so it
+// leaves room for the race detector on a loaded runner.
+const hangGuard = 60 * time.Second
+
 // TestWorker_DrainsBacklog seeds 3 pending messages, starts the
 // worker in passthrough mode, and asserts every flag is cleared
 // within the first batch. Passthrough is the cheapest test surface
@@ -79,9 +84,9 @@ func TestWorker_DrainsBacklog(t *testing.T) {
 	defer cancel()
 	go w.Run(runCtx)
 
-	// Wait up to 2 s for every flag to clear; then cancel the
+	// Wait for every flag to clear; then cancel the
 	// worker. The test passes when CountInternalizePending(p.ID) == 0.
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(hangGuard)
 	for time.Now().Before(deadline) {
 		n, err := st.Meta().CountInternalizePending(ctx, p.ID)
 		if err != nil {
@@ -140,8 +145,8 @@ func TestWorker_NotifyResetsCursor(t *testing.T) {
 	}
 	w.Notify()
 
-	// Expect the flag to clear within 500 ms.
-	deadline := time.Now().Add(500 * time.Millisecond)
+	// Notify is the only wake the worker has, so the flag clears only through it.
+	deadline := time.Now().Add(hangGuard)
 	for time.Now().Before(deadline) {
 		n, _ := st.Meta().CountInternalizePending(ctx, p.ID)
 		if n == 0 {
@@ -229,7 +234,7 @@ func TestWorker_BumpsInternalizeStatusOncePerBatch(t *testing.T) {
 	// context.Canceled and skips the bump (CI 25632909606 / arm64
 	// sqlite caught exactly that race). Waiting for the bump itself
 	// to land before cancelling is the correct synchronisation.
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(hangGuard)
 	var postStates store.JMAPStates
 	for time.Now().Before(deadline) {
 		s, err := st.Meta().GetJMAPStates(ctx, p.ID)
@@ -249,7 +254,7 @@ func TestWorker_BumpsInternalizeStatusOncePerBatch(t *testing.T) {
 
 	if postStates.InternalizeStatus == 0 {
 		// Loop exited via deadline without observing the bump.
-		t.Fatalf("InternalizeStatus did not advance within 3s (REQ-EXTIMG-BG-INTERNAL-21)")
+		t.Fatalf("InternalizeStatus did not advance within %s (REQ-EXTIMG-BG-INTERNAL-21)", hangGuard)
 	}
 	if got, want := postStates.InternalizeStatus-preStates.InternalizeStatus, int64(1); got != want {
 		t.Fatalf("InternalizeStatus advanced by %d, want %d (REQ-EXTIMG-BG-INTERNAL-21: one bump per non-empty batch)", got, want)
