@@ -959,6 +959,23 @@ seed_instance() {
             || { cat "$dir/logs/principal-$local_part.err" >&2; die "principal create $local_part failed"; }
     done
 
+    # The queue signs what it delivers, the identity verification mail
+    # included, so the seeded domain needs an active DKIM key.
+    HEROLD_API_KEY="$api_key" "$HEROLD_BIN" dkim generate "$SEED_DOMAIN" \
+        --server-url "$admin_url" \
+        --system-config "$dir/system.toml" \
+        >"$dir/logs/dkim-generate.log" 2>&1 \
+        || { cat "$dir/logs/dkim-generate.log" >&2; die "dkim generate failed"; }
+
+    # A second local address of filip, for a further identity next to the
+    # synthesised default one (identity-submission-revert.spec.ts).
+    HEROLD_API_KEY="$api_key" "$HEROLD_BIN" alias add \
+        "filip-route@$SEED_DOMAIN" "filip@$SEED_DOMAIN" \
+        --server-url "$admin_url" \
+        --system-config "$dir/system.toml" \
+        >"$dir/logs/alias-add.log" 2>&1 \
+        || { cat "$dir/logs/alias-add.log" >&2; die "alias add failed"; }
+
     # Optional: seed a separable identity (issue #212, REQ-MAIL-SUB-01/07)
     # for alice -- a verified JMAP identity with an attached IMAP-import
     # account, a provenance mailbox, and a few already-imported messages

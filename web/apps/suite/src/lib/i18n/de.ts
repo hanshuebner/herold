@@ -2025,10 +2025,8 @@ export const de = {
   'settings.submission.removing': 'Wird entfernt…',
   'settings.submission.oauth2Title':
     'Verwenden Sie die OAuth-Schaltflächen oben, um OAuth 2.0 zu konfigurieren',
-  'settings.submission.revertHint':
-    'Externer Versand ist derzeit konfiguriert. Um ihn zu entfernen und zur ' +
-    'Sendewarteschlange von herold zurückzukehren, erweitern Sie die externe ' +
-    'Option und klicken Sie auf „Externe Konfiguration entfernen".',
+  'settings.submission.externalPendingHint':
+    'E-Mails werden über diesen Server versendet, bis der externe Server gespeichert ist.',
   'settings.submission.toast.saved': 'Externer Versand gespeichert — Verbindung erfolgreich.',
   'settings.submission.toast.removed': 'Externer Versand entfernt.',
   'settings.submission.passwordServerChangedHint':

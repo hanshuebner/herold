@@ -15,6 +15,8 @@
    *     (REQ-MAIL-SUBMIT-03).
    *   - Inline probe-failure error from 422 responses (REQ-MAIL-SUBMIT-03).
    *   - A "Remove external configuration" affordance when already configured.
+   *     Choosing "Use this server" while configured asks the same
+   *     confirmation and removes the configuration (re #647).
    *
    * This component does NOT close on failure — per REQ-MAIL-SUBMIT-03
    * probe failures render inline.
@@ -202,17 +204,23 @@
 
   // ── Handlers ─────────────────────────────────────────────────────────────
 
+  /** The "Use an external SMTP server" radio button. */
+  let externalRadio = $state<HTMLInputElement | null>(null);
+
   function onToggle(value: boolean): void {
+    if (!value && handle.data?.configured) {
+      // Mail goes through the external server until the configuration is
+      // removed, so the choice stays there while the user confirms.
+      if (externalRadio) externalRadio.checked = true;
+      void remove();
+      return;
+    }
     useExternal = value;
     probeError = null;
     saveError = null;
     oauthError = null;
     testSmtpResult = null;
     showTestPrompt = false;
-    if (!value && handle.data?.configured) {
-      // The user toggled back to "Use this server" with an existing config.
-      // Offer to remove it (handled by the Remove button; this just reflects UI).
-    }
   }
 
   async function save(e: SubmitEvent): Promise<void> {
@@ -308,6 +316,11 @@
       toast.show({ message: t('settings.submission.toast.removed'), timeoutMs: 4000 });
       onchange?.();
     } catch (err) {
+      // The server answered, so the configuration may have changed there:
+      // show what it holds now.
+      if (err instanceof ApiError && err.status > 0) {
+        await showCurrentConfiguration();
+      }
       saveError = describeSubmissionError(err);
     } finally {
       removing = false;
@@ -525,12 +538,19 @@
             type="radio"
             name="submission-mode-{identity.id}"
             checked={useExternal}
+            bind:this={externalRadio}
             onchange={() => onToggle(true)}
             disabled={saving || removing}
           />
           <span>{t('settings.submission.useExternal')}</span>
         </label>
       </div>
+    {/if}
+
+    {#if domainAuthoritative && useExternal && !isConfigured}
+      <p class="hint" role="status" data-testid="submission-external-pending">
+        {t('settings.submission.externalPendingHint')}
+      </p>
     {/if}
 
     {#if !useExternal && saveError}
@@ -821,11 +841,6 @@
           {/if}
         </form>
       </div>
-    {:else if isConfigured}
-      <!-- Was configured but user toggled back (only reachable when domainAuthoritative) -->
-      <div class="revert-hint">
-        <p class="hint">{t('settings.submission.revertHint')}</p>
-      </div>
     {/if}
   {/if}
 </div>
@@ -1087,13 +1102,6 @@
 
   .spacer {
     flex: 1;
-  }
-
-  .revert-hint {
-    padding: var(--spacing-03) var(--spacing-04);
-    background: var(--layer-01);
-    border: 1px solid var(--border-subtle-01);
-    border-radius: var(--radius-md);
   }
 
   .spinner {

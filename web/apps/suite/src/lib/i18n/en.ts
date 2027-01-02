@@ -2004,10 +2004,8 @@ export const en = {
   'settings.submission.removing': 'Removing...',
   'settings.submission.oauth2Title':
     'Use the OAuth buttons above to configure OAuth 2.0',
-  'settings.submission.revertHint':
-    'External submission is currently configured. To remove it and revert to ' +
-    "herold's outbound queue, expand the external option and click " +
-    '"Remove external configuration".',
+  'settings.submission.externalPendingHint':
+    'Mail goes out through this server until the external server is saved.',
   'settings.submission.toast.saved': 'External submission saved — connection verified.',
   'settings.submission.toast.removed': 'External submission removed.',
   'settings.submission.passwordServerChangedHint':

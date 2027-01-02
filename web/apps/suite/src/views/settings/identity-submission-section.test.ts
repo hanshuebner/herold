@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
 // ── Mock dependencies ─────────────────────────────────────────────────────
 
@@ -76,7 +76,7 @@ vi.mock('../../lib/auth/auth.svelte', () => ({
   },
 }));
 
-const { startOAuth, putSubmission, testSubmission } = await import('../../lib/api/identity-submission');
+const { deleteSubmission, startOAuth, putSubmission, testSubmission } = await import('../../lib/api/identity-submission');
 const { connectionTest } = await import('../../lib/dialog/connection-test.svelte') as unknown as {
   connectionTest: { show: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn>; pending: null }
 };
@@ -116,6 +116,7 @@ const IDENTITY = {
 // ── Component import (after mocks) ────────────────────────────────────────
 
 import IdentitySubmissionSection from './IdentitySubmissionSection.svelte';
+import { confirm } from '../../lib/dialog/confirm.svelte';
 
 describe('IdentitySubmissionSection', () => {
   beforeEach(() => {
@@ -1065,5 +1066,103 @@ describe('IdentitySubmissionSection password focus (re #602)', () => {
     await vi.waitFor(() => expect(onfocused).toHaveBeenCalled());
     expect(container.querySelector('input[type="password"]')).toHaveFocus();
     mod._mockHandle.data = before;
+  });
+});
+
+// ── re #647: "Use this server" with an existing configuration ─────────────
+
+describe('IdentitySubmissionSection route choice (re #647)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    _mockHandle.status = 'ready';
+    _mockHandle.data = {
+      configured: false,
+      available_oauth_providers: [],
+      domain_authoritative: true,
+    };
+    _mockHandle.error = null;
+  });
+
+
+  function configured(): void {
+    _mockHandle.data = {
+      configured: true,
+      submit_host: 'smtp.example.com',
+      submit_port: 587,
+      submit_security: 'starttls',
+      submit_auth_method: 'password',
+      state: 'ok',
+      available_oauth_providers: [],
+      domain_authoritative: true,
+    } as typeof _mockHandle.data;
+  }
+
+  const localRadio = () => screen.getByRole('radio', { name: /Use this server/ });
+  const externalRadio = () => screen.getByRole('radio', { name: 'Use an external SMTP server' });
+
+  it('#647: confirming "Use this server" removes the configuration', async () => {
+    configured();
+    let answer!: (ok: boolean) => void;
+    vi.mocked(confirm.ask).mockImplementationOnce(
+      () => new Promise<boolean>((resolve) => (answer = resolve)),
+    );
+    const onchange = vi.fn();
+    render(IdentitySubmissionSection, { props: { identity: IDENTITY, onchange } });
+
+    await fireEvent.click(localRadio());
+
+    expect(confirm.ask).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Remove external submission config?', kind: 'danger' }),
+    );
+    // While the question is open, mail still takes the external route.
+    expect(externalRadio()).toBeChecked();
+    expect(deleteSubmission).not.toHaveBeenCalled();
+
+    answer(true);
+    await waitFor(() => expect(onchange).toHaveBeenCalled());
+    expect(deleteSubmission).toHaveBeenCalledWith('ident-1');
+    expect(localRadio()).toBeChecked();
+    expect(externalRadio()).not.toBeChecked();
+  });
+
+  it('#647: cancelling keeps the external server chosen', async () => {
+    configured();
+    vi.mocked(confirm.ask).mockResolvedValueOnce(false);
+    render(IdentitySubmissionSection, { props: { identity: IDENTITY } });
+
+    await fireEvent.click(localRadio());
+
+    expect(confirm.ask).toHaveBeenCalledTimes(1);
+    expect(deleteSubmission).not.toHaveBeenCalled();
+    expect(externalRadio()).toBeChecked();
+    expect(localRadio()).not.toBeChecked();
+    expect(screen.getByLabelText('Host')).toBeInTheDocument();
+  });
+
+  it('#647: a failed removal keeps the external server chosen and says why', async () => {
+    configured();
+    vi.mocked(deleteSubmission).mockRejectedValueOnce(new Error('removal failed'));
+    render(IdentitySubmissionSection, { props: { identity: IDENTITY } });
+
+    await fireEvent.click(localRadio());
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('removal failed');
+    expect(deleteSubmission).toHaveBeenCalledWith('ident-1');
+    expect(externalRadio()).toBeChecked();
+    expect(localRadio()).not.toBeChecked();
+  });
+
+  it('#647: an unsaved external choice says mail still goes through this server', async () => {
+    render(IdentitySubmissionSection, { props: { identity: IDENTITY } });
+
+    expect(screen.queryByTestId('submission-external-pending')).not.toBeInTheDocument();
+    await fireEvent.click(externalRadio());
+    expect(screen.getByTestId('submission-external-pending')).toHaveTextContent(
+      'Mail goes out through this server until the external server is saved.',
+    );
+
+    await fireEvent.click(localRadio());
+    expect(confirm.ask).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('submission-external-pending')).not.toBeInTheDocument();
   });
 });
