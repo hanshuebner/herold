@@ -42,9 +42,7 @@ type labelEnv struct {
 	meta   store.Metadata
 	parent store.PrincipalID
 	acc    store.IMAPImportAccount
-	// open returns a new store handle on the shared database.
-	open func() store.Store
-	uid  imap.UID
+	uid    imap.UID
 }
 
 const (
@@ -57,25 +55,21 @@ func newLabelEnv(t *testing.T, backend string) *labelEnv {
 	ctx := context.Background()
 	e := &labelEnv{t: t, ts: startTestIMAPServer(t)}
 	e.ts.addUser(labelUser, "pw")
-	// Each worker session has its own store handle on the shared database,
-	// closed when the session ends: ending a session cancels its context in
-	// the middle of queries, and the connections it used go with the handle.
+	// The sessions and the test's own writes share one store handle, as the
+	// import workers and the protocol handlers of a server do: a handle
+	// serialises its writers.
 	dir := t.TempDir()
 	clk := clock.NewFake(time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC))
-	e.open = func() store.Store {
-		var st store.Store
-		var err error
-		if backend == "postgres" {
-			st, err = storepg.Open(ctx, os.Getenv("HEROLD_PG_DSN"), filepath.Join(dir, "blobs"), nil, clk)
-		} else {
-			st, err = storesqlite.Open(ctx, filepath.Join(dir, "herold.db"), newTestLogger(t), clk)
-		}
-		if err != nil {
-			t.Fatalf("open %s: %v", backend, err)
-		}
-		return st
+	var main store.Store
+	var err error
+	if backend == "postgres" {
+		main, err = storepg.Open(ctx, os.Getenv("HEROLD_PG_DSN"), filepath.Join(dir, "blobs"), nil, clk)
+	} else {
+		main, err = storesqlite.Open(ctx, filepath.Join(dir, "herold.db"), newTestLogger(t), clk)
 	}
-	main := e.open()
+	if err != nil {
+		t.Fatalf("open %s: %v", backend, err)
+	}
 	if tr, ok := main.(interface{ TruncateAll(context.Context) error }); ok {
 		if err := tr.TruncateAll(ctx); err != nil {
 			t.Fatalf("TruncateAll: %v", err)
@@ -130,12 +124,11 @@ func (e *labelEnv) worker(st store.Store) *accountWorker {
 // start runs a worker session from the stored account row, as the pool does;
 // the returned function ends it.
 func (e *labelEnv) start() func() {
-	session := e.open()
-	w := e.worker(session)
+	w := e.worker(e.ha.Store)
 	runCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- w.attempt(runCtx) }()
-	return func() { cancel(); <-done; _ = session.Close() }
+	return func() { cancel(); <-done }
 }
 
 // separate splits the identity off into a sub-account and moves its mail.
@@ -340,13 +333,11 @@ func testSeparatedAccountWithParentLabel(t *testing.T, backend string) {
 
 	// The upstream deletes a message that is in the INBOX and the parent's
 	// label only: it goes away.
-	session := e.open()
-	defer session.Close()
 	inbox, err := e.meta.GetMailboxByName(ctx, sub, "INBOX")
 	if err != nil {
 		t.Fatalf("GetMailboxByName: %v", err)
 	}
-	e.worker(session).removeMessageStateMembership(ctx, store.IMAPImportMessageState{
+	e.worker(e.ha.Store).removeMessageStateMembership(ctx, store.IMAPImportMessageState{
 		AccountID: e.acc.ID, UpstreamFolder: "INBOX", UpstreamUID: 2,
 		HeroldMessageID: gone.ID, HeroldMailboxID: inbox.ID, MappedMailboxID: inbox.ID,
 	})
@@ -451,9 +442,7 @@ func TestUpstreamDeleteLeavesParentOriginal(t *testing.T) {
 				if err != nil || !found {
 					t.Fatalf("state row of the parent's original: found=%v err=%v", found, err)
 				}
-				session := e.open()
-				defer session.Close()
-				e.worker(session).removeMessageStateMembership(ctx, ms)
+				e.worker(e.ha.Store).removeMessageStateMembership(ctx, ms)
 				if got := e.memberships(held.ID); !slices.Equal(got, before) {
 					t.Errorf("parent's original = %v, want %v", got, before)
 				}
