@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net"
 	"strings"
@@ -62,6 +63,8 @@ type fxOpts struct {
 	// (see internalizePendingBackends in internalize_pending_test.go).
 	store store.Store
 	clk   clock.Clock
+	// logger overrides the harness logger (nil means the harness default).
+	logger *slog.Logger
 }
 
 func newFixture(t *testing.T, fo fxOpts) *fixture {
@@ -75,6 +78,7 @@ func newFixture(t *testing.T, fo fxOpts) *fixture {
 	ha, _ := testharness.Start(t, testharness.Options{
 		Store:     fo.store,
 		Clock:     fo.clk,
+		Logger:    fo.logger,
 		Listeners: []testharness.ListenerSpec{{Name: name, Protocol: proto}},
 	})
 	ctx := context.Background()

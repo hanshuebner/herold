@@ -781,11 +781,13 @@ func (ses *session) reloadSelected(ctx context.Context) error {
 	if id == 0 {
 		return nil
 	}
-	msgs, err := listAllMessages(ctx, ses.s.store.Meta(), id, true)
+	// The mailbox row first: a deleted mailbox answers ErrNotFound
+	// without a message listing.
+	mb, err := ses.s.store.Meta().GetMailboxByID(ctx, id)
 	if err != nil {
 		return err
 	}
-	mb, err := ses.s.store.Meta().GetMailboxByID(ctx, id)
+	msgs, err := listAllMessages(ctx, ses.s.store.Meta(), id, true)
 	if err != nil {
 		return err
 	}

@@ -136,10 +136,11 @@ func (ses *session) handleSTORE(ctx context.Context, c *Command) error {
 		updated, err := ses.s.store.Meta().GetMessage(ctx, m.ID)
 		if err == nil {
 			ses.selMu.Lock()
+			updated, _ = inMailbox(updated, ses.sel.id)
 			ses.sel.msgs[seq-1] = updated
 			if !c.StoreFlags.Silent {
 				// The FETCH below tells the client this state.
-				if i := slices.IndexFunc(ses.sel.reported, func(r reportedMsg) bool { return r.id == updated.ID }); i >= 0 {
+				if i := slices.IndexFunc(ses.sel.reported, func(r reportedMsg) bool { return r.id == updated.ID && r.uid == updated.UID }); i >= 0 {
 					ses.sel.reported[i] = reportedOf(updated)
 				}
 			}
@@ -778,20 +779,30 @@ func (ses *session) handleIDLE(ctx context.Context, c *Command) error {
 	// resync reads the newest feed sequence and then reconciles the
 	// client's view with the store, so every change up to that sequence
 	// is reported by the reconciliation and every later one by the feed.
-	// A failed read leaves synced false and the next tick retries.
+	// A failed read leaves synced false and the next tick retries; a
+	// deleted mailbox ends the retries and IDLE waits for DONE.
 	var cursor store.ChangeSeq
-	synced := false
+	synced, failing, gone := false, false, false
 	resync := func() {
+		if gone {
+			return
+		}
 		seq, err := ses.s.store.Meta().GetMaxChangeSeqForPrincipal(idleCtx, ses.pid)
-		if err != nil {
-			ses.logger.Warn("protoimap: IDLE sync failed", "activity", "internal", "err", err)
-			return
+		if err == nil {
+			err = ses.syncSelected(idleCtx)
 		}
-		if err := ses.syncSelected(idleCtx); err != nil {
-			ses.logger.Warn("protoimap: IDLE sync failed", "activity", "internal", "err", err)
-			return
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			gone = true
+			ses.logger.Info("protoimap: IDLE on a deleted mailbox", "activity", "system", "mailbox", idleMbox)
+		case err != nil:
+			if !failing {
+				ses.logger.Warn("protoimap: IDLE sync failed", "activity", "internal", "err", err)
+			}
+			failing = true
+		default:
+			cursor, synced, failing = seq, true, false
 		}
-		cursor, synced = seq, true
 	}
 	resync()
 
@@ -829,54 +840,57 @@ func (ses *session) handleIDLE(ctx context.Context, c *Command) error {
 			continue
 		}
 		membershipChanged := false
-		flagsChanged := []store.MessageID{}
-		// Per-protocol dispatch: IMAP IDLE only reacts to email + mailbox
-		// kinds scoped to the selected mailbox. Filtering on EntityKind
-		// (string-match) rather than typed columns is the
-		// forward-compat invariant from
-		// docs/design/server/architecture/05-sync-and-state.md §Forward-compatibility
-		// — unknown future kinds (jmap addressbook/calendar/event,
-		// etc.) flow through this loop without touching IMAP. For the
-		// email kind, ParentEntityID carries the MailboxID; we filter
-		// on it before dispatching the (Kind, Op) pair. Per-message UID
-		// is no longer carried on the change row, so a created or
-		// destroyed entry reconciles the whole mailbox.
+		updated := []store.MessageID{}
+		var inView map[store.MessageID]bool
+		// IMAP IDLE reacts to email entries that concern the selected
+		// mailbox. Filtering on EntityKind (string-match) keeps unknown
+		// future kinds out of this loop (the forward-compat invariant of
+		// docs/design/server/architecture/05-sync-and-state.md
+		// §Forward-compatibility). For the email kind, ParentEntityID
+		// carries the MailboxID. A move writes one "updated" entry naming
+		// the target mailbox, so an update elsewhere counts when its
+		// message is in the client's view.
 		for _, ch := range changes {
 			cursor = ch.Seq
-			switch ch.Kind {
-			case store.EntityKindEmail:
-				if ch.ParentEntityID != 0 && store.MailboxID(ch.ParentEntityID) != mailboxID {
-					continue
-				}
-				switch ch.Op {
-				case store.ChangeOpCreated, store.ChangeOpDestroyed:
-					membershipChanged = true
-				case store.ChangeOpUpdated:
-					flagsChanged = append(flagsChanged, store.MessageID(ch.EntityID))
-				}
-			case store.EntityKindMailbox:
-				// Mailbox-level events for other mailboxes have no IDLE
-				// surface in the currently-selected mailbox. Mailbox-
-				// destroyed for the selected mailbox is handled by the
-				// session lifecycle, not here.
-				continue
-			default:
-				// Unknown kinds flow through (forward-compat).
+			if ch.Kind != store.EntityKindEmail {
 				continue
 			}
+			id := store.MessageID(ch.EntityID)
+			if ch.ParentEntityID != 0 && store.MailboxID(ch.ParentEntityID) != mailboxID {
+				if ch.Op != store.ChangeOpUpdated {
+					continue
+				}
+				if inView == nil {
+					inView = ses.viewIDs()
+				}
+				if !inView[id] {
+					continue
+				}
+			}
+			switch ch.Op {
+			case store.ChangeOpCreated, store.ChangeOpDestroyed:
+				membershipChanged = true
+			case store.ChangeOpUpdated:
+				updated = append(updated, id)
+			}
+		}
+		for _, id := range updated {
+			if membershipChanged {
+				break
+			}
+			m, err := ses.s.store.Meta().GetMessage(idleCtx, id)
+			if err != nil {
+				// Gone or unreadable: the full sync settles it.
+				membershipChanged = true
+				break
+			}
+			m, member := inMailbox(m, mailboxID)
+			membershipChanged = !ses.syncFlags(m, member)
 		}
 		if membershipChanged {
 			if err := ses.syncSelected(idleCtx); err != nil {
 				synced = false
-				continue
 			}
-		}
-		for _, id := range flagsChanged {
-			m, err := ses.s.store.Meta().GetMessage(idleCtx, id)
-			if err != nil || m.MailboxID != mailboxID {
-				continue
-			}
-			ses.syncFlags(m)
 		}
 	}
 }

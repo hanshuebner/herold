@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,6 +33,27 @@ type feedProbe struct {
 	mu       sync.Mutex
 	froms    []store.ChangeSeq
 	failSeqs int
+	// watch is the mailbox whose loads are counted in loads.
+	watch store.MailboxID
+	loads int
+}
+
+func (p *feedProbe) countLoad(id store.MailboxID) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if id == p.watch {
+		p.loads++
+	}
+}
+
+func (m probeMeta) GetMailboxByID(ctx context.Context, id store.MailboxID) (store.Mailbox, error) {
+	m.p.countLoad(id)
+	return m.Metadata.GetMailboxByID(ctx, id)
+}
+
+func (m probeMeta) ListMessages(ctx context.Context, id store.MailboxID, f store.MessageFilter) ([]store.Message, error) {
+	m.p.countLoad(id)
+	return m.Metadata.ListMessages(ctx, id, f)
 }
 
 func (p *feedProbe) Meta() store.Metadata { return probeMeta{p.Store.Meta(), p} }
@@ -67,11 +89,42 @@ type idleRig struct {
 	c     *client
 	// base is the newest feed sequence after seeding.
 	base store.ChangeSeq
+	logs *logRecorder
+}
+
+// logRecorder collects the messages of the server's warnings.
+type logRecorder struct {
+	slog.Handler
+	mu    sync.Mutex
+	warns []string
+}
+
+func (l *logRecorder) Enabled(context.Context, slog.Level) bool { return true }
+func (l *logRecorder) WithAttrs([]slog.Attr) slog.Handler       { return l }
+func (l *logRecorder) WithGroup(string) slog.Handler            { return l }
+func (l *logRecorder) Handle(_ context.Context, r slog.Record) error {
+	if r.Level >= slog.LevelWarn && strings.Contains(r.Message, "IDLE") {
+		l.mu.Lock()
+		l.warns = append(l.warns, r.Message)
+		l.mu.Unlock()
+	}
+	return nil
+}
+
+func (l *logRecorder) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.warns)
 }
 
 // forEachIdleBackend runs fn on sqlite and, with HEROLD_PG_DSN set, on
 // postgres, each with a feed of more than idleFeedEntries entries.
 func forEachIdleBackend(t *testing.T, fn func(t *testing.T, r *idleRig)) {
+	forEachIdleBackendFeed(t, idleFeedEntries, fn)
+}
+
+// forEachIdleBackendFeed is forEachIdleBackend with feed extra entries.
+func forEachIdleBackendFeed(t *testing.T, feed int, fn func(t *testing.T, r *idleRig)) {
 	for _, backend := range []string{"sqlite", "postgres"} {
 		t.Run(backend, func(t *testing.T) {
 			ctx := context.Background()
@@ -99,15 +152,18 @@ func forEachIdleBackend(t *testing.T, fn func(t *testing.T, r *idleRig)) {
 			}
 			t.Cleanup(func() { _ = st.Close() })
 			probe := &feedProbe{Store: st}
-			f := newFixture(t, fxOpts{implicitTLS: true, store: probe, clk: clk})
-			seedFeed(t, f, dbPath, dsn, idleFeedEntries)
+			logs := &logRecorder{}
+			f := newFixture(t, fxOpts{implicitTLS: true, store: probe, clk: clk, logger: slog.New(logs)})
+			if feed > 0 {
+				seedFeed(t, f, dbPath, dsn, feed)
+			}
 			base, err := st.Meta().GetMaxChangeSeqForPrincipal(ctx, f.pid)
 			if err != nil {
 				t.Fatalf("max seq: %v", err)
 			}
 			c := loggedInClient(t, f)
 			t.Cleanup(c.close)
-			fn(t, &idleRig{f: f, probe: probe, c: c, base: base})
+			fn(t, &idleRig{f: f, probe: probe, c: c, base: base, logs: logs})
 		})
 	}
 }
@@ -212,7 +268,12 @@ func (r *idleRig) idle(t *testing.T) (stop func()) {
 func (r *idleRig) expect(t *testing.T, prefixes ...string) {
 	t.Helper()
 	for _, want := range prefixes {
-		if line := r.c.readLine(); !strings.HasPrefix(line, want) {
+		_ = r.c.conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		line, err := r.c.br.ReadString('\n')
+		if err != nil {
+			t.Fatalf("waiting for %q: %v", want, err)
+		}
+		if line = strings.TrimRight(line, "\r\n"); !strings.HasPrefix(line, want) {
 			t.Fatalf("got %q, want prefix %q", line, want)
 		}
 	}
@@ -290,7 +351,9 @@ func TestIDLE_LongFeed_ReportsBackgroundChange(t *testing.T) {
 // A delivery that the reload of EXPUNGE picks up is announced by the
 // following IDLE.
 func TestIDLE_ReportsDeliveryAbsorbedByExpunge(t *testing.T) {
-	forEachIdleBackend(t, func(t *testing.T, r *idleRig) {
+	// A short feed: the EXISTS can only come from the record of what the
+	// client was told.
+	forEachIdleBackendFeed(t, 0, func(t *testing.T, r *idleRig) {
 		doomed := r.deliver(t, "doomed")
 		r.setFlag(t, doomed, store.MessageFlagDeleted)
 		r.c.send("s1", "SELECT INBOX")
