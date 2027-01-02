@@ -4,6 +4,9 @@
     type ReceivedHit,
     type SmtpEventHit,
     type SendOutcomeHit,
+    type SentHit,
+    type RecipientStatus,
+    type SentRecipient,
     type MessageResearchHit,
   } from '../lib/message-research/message-research.svelte';
   import { formatRelative, formatAbsolute } from '../lib/format';
@@ -31,6 +34,77 @@
     return hit.source === 'received';
   }
 
+  function isSent(hit: MessageResearchHit): hit is SentHit {
+    return hit.source === 'sent';
+  }
+
+  /** Border and badge colour of a sent entry, by its worst recipient. */
+  function sentClass(hit: SentHit): string {
+    const has = (s: RecipientStatus) => hit.recipients.some((r) => r.status === s);
+    if (hit.recipients.length === 0) return 'source-grey';
+    if (has('refused')) return 'source-error';
+    if (has('waiting')) return 'source-info';
+    if (has('canceled') || has('unknown')) return 'source-grey';
+    return 'source-success';
+  }
+
+  /** A 4xx or 5xx reply code opens an answer given by an SMTP server. The
+   * `refused` status also covers a final failure without one, such as an
+   * external server that could not be reached. */
+  function isSmtpAnswer(reply: string | undefined): boolean {
+    return /^[45]\d\d(?!\d)/.test(reply ?? '');
+  }
+
+  function recipientStatusLabel(rcpt: SentRecipient, route: SentHit['route']): string {
+    switch (rcpt.status) {
+      case 'waiting': return t('messageResearch.recipientStatus.waiting');
+      case 'accepted':
+        return route.kind === 'external'
+          ? t('messageResearch.recipientStatus.acceptedExternal')
+          : t('messageResearch.recipientStatus.accepted');
+      case 'refused':
+        return isSmtpAnswer(rcpt.reply)
+          ? t('messageResearch.recipientStatus.refused')
+          : t('messageResearch.recipientStatus.failed');
+      case 'canceled': return t('messageResearch.recipientStatus.canceled');
+      default: return t('messageResearch.recipientStatus.unknown');
+    }
+  }
+
+  function recipientStatusClass(status: RecipientStatus): string {
+    switch (status) {
+      case 'waiting': return 'chip-blue';
+      case 'accepted': return 'chip-green';
+      case 'refused': return 'chip-red';
+      default: return 'chip-grey';
+    }
+  }
+
+  function routeLabel(route: SentHit['route']): string {
+    if (route.kind === 'local') return t('messageResearch.route.local');
+    return route.host
+      ? t('messageResearch.route.externalNamed', { host: route.host })
+      : t('messageResearch.route.externalUnnamed');
+  }
+
+  /** What is known about an external route once the server has accepted the
+   * message for at least one recipient; null otherwise. */
+  function externalNote(hit: SentHit): string | null {
+    if (hit.route.kind !== 'external') return null;
+    const accepted = hit.recipients.filter((r) => r.status === 'accepted').length;
+    if (accepted === 0) return null;
+    const all = accepted === hit.recipients.length;
+    const host = hit.route.host;
+    if (!host) {
+      return all
+        ? t('messageResearch.sent.externalNoteUnnamed')
+        : t('messageResearch.sent.externalNotePartialUnnamed');
+    }
+    return all
+      ? t('messageResearch.sent.externalNote', { host })
+      : t('messageResearch.sent.externalNotePartial', { host });
+  }
+
   function isSmtpEvent(hit: MessageResearchHit): hit is SmtpEventHit {
     return hit.source === 'smtp_event';
   }
@@ -43,6 +117,7 @@
   function sourceClass(hit: MessageResearchHit): string {
     switch (hit.source) {
       case 'received': return 'source-received';
+      case 'sent': return sentClass(hit);
       case 'smtp_event': return smtpOutcomeClass((hit as SmtpEventHit).outcome);
       case 'send_outcome': return sendStateClass((hit as SendOutcomeHit).state);
       default: return 'source-grey';
@@ -53,6 +128,7 @@
   function sourceLabel(hit: MessageResearchHit): string {
     switch (hit.source) {
       case 'received': return t('messageResearch.source.received');
+      case 'sent': return t('messageResearch.source.sent');
       case 'smtp_event': return t('messageResearch.source.smtp');
       case 'send_outcome': return t('messageResearch.source.sendOutcome');
       default: return '';
@@ -121,33 +197,10 @@
     return s.slice(0, max) + '...';
   }
 
-  function formatFrom(from: string): string {
-    return from || t('messageResearch.unknown');
-  }
-
-  /**
-   * Human label for the recorded-at-ingest delivery disposition. When it
-   * was not recorded, gives an explicit reason instead of a bare
-   * "unknown" (re #143, maintainer finding #1): the ingest path that
-   * wrote the row when known, or "row predates recording" otherwise --
-   * never silently inferred from live mailbox state.
-   */
-  function dispositionLabel(hit: ReceivedHit): string {
-    switch (hit.disposition) {
-      case 'delivered_inbox': return t('messageResearch.disposition.inbox');
-      case 'delivered_junk': return t('messageResearch.disposition.junk');
-      default: return dispositionUnknownReason(hit);
-    }
-  }
-
-  function dispositionUnknownReason(hit: ReceivedHit): string {
-    if (!hit.ingest_source) {
-      return t('messageResearch.disposition.unknownReasonPredates');
-    }
-    const sourceRef = hit.ingest_source_ref
-      ? `${hit.ingest_source} ${hit.ingest_source_ref}`
-      : hit.ingest_source;
-    return t('messageResearch.disposition.unknownReasonSource', { sourceRef });
+  function dispositionLabel(disposition: 'delivered_inbox' | 'delivered_junk'): string {
+    return disposition === 'delivered_inbox'
+      ? t('messageResearch.disposition.inbox')
+      : t('messageResearch.disposition.junk');
   }
 
   function dispositionChipClass(disposition: string): string {
@@ -159,8 +212,10 @@
   }
 
   /** Human label for the ingest source ("Eingangsweg"), the write path
-   * that recorded this message (re #143, maintainer finding #2). */
-  function ingestSourceLabel(hit: ReceivedHit): string {
+   * that recorded this message (re #143, maintainer finding #2). Null when
+   * none was recorded. */
+  function ingestSourceLabel(hit: ReceivedHit): string | null {
+    if (!hit.ingest_source) return null;
     switch (hit.ingest_source) {
       case 'smtp': return t('messageResearch.ingestSource.smtp');
       case 'imap-import':
@@ -171,7 +226,7 @@
       case 'mailing-list-archive':
         return t('messageResearch.ingestSource.mailingListArchive', { account: hit.ingest_source_ref });
       case 'gmail-import': return t('messageResearch.ingestSource.gmailImport');
-      default: return t('messageResearch.ingestSource.unknown');
+      default: return hit.ingest_source;
     }
   }
 
@@ -276,7 +331,9 @@
 
   {#if messageResearch.status === 'ready' || messageResearch.items.length > 0}
     {#if messageResearch.items.length === 0}
-      <p class="empty-state">{t('messageResearch.empty')}</p>
+      <p class="empty-state">{messageResearch.hasMore
+        ? t('messageResearch.emptySoFar')
+        : t('messageResearch.empty')}</p>
     {:else}
       <div class="timeline">
         {#each messageResearch.items as hit, i (hit.at + i)}
@@ -292,29 +349,39 @@
             {#if isReceived(hit)}
               <!-- Received mail disposition -->
               <div class="entry-body">
-                <div class="entry-row">
-                  <span class="entry-key">{t('messageResearch.field.from')}</span>
-                  <span class="entry-val mono-sm">{formatFrom(hit.envelope.from)}</span>
-                </div>
+                {#if hit.envelope.from}
+                  <div class="entry-row">
+                    <span class="entry-key">{t('messageResearch.field.from')}</span>
+                    <span class="entry-val mono-sm">{hit.envelope.from}</span>
+                  </div>
+                {/if}
                 {#if hit.envelope.to}
                   <div class="entry-row">
                     <span class="entry-key">{t('messageResearch.field.to')}</span>
                     <span class="entry-val mono-sm">{hit.envelope.to}</span>
                   </div>
                 {/if}
-                <div class="entry-row">
-                  <span class="entry-key">{t('messageResearch.field.ingestSource')}</span>
-                  <span class="entry-val mono-sm">{ingestSourceLabel(hit)}</span>
-                </div>
-                <div class="entry-row">
-                  <span class="entry-key">{t('messageResearch.field.deliveredTo')}</span>
-                  <span class="entry-val mono-sm">{hit.principal_email || t('messageResearch.unknown')}</span>
-                </div>
-                <div class="entry-row">
-                  <span class="entry-key">{t('messageResearch.field.disposition')}</span>
-                  <span class="chip {dispositionChipClass(hit.disposition)}">{dispositionLabel(hit)}</span>
-                </div>
-                {#if hit.mailboxes.length > 0}
+                {#if ingestSourceLabel(hit)}
+                  <div class="entry-row">
+                    <span class="entry-key">{t('messageResearch.field.ingestSource')}</span>
+                    <span class="entry-val mono-sm">{ingestSourceLabel(hit)}</span>
+                  </div>
+                {/if}
+                {#if hit.principal_email}
+                  <div class="entry-row">
+                    <span class="entry-key">{hit.ingest_source === 'smtp'
+                      ? t('messageResearch.field.deliveredTo')
+                      : t('messageResearch.field.principal')}</span>
+                    <span class="entry-val mono-sm">{hit.principal_email}</span>
+                  </div>
+                {/if}
+                {#if hit.disposition}
+                  <div class="entry-row">
+                    <span class="entry-key">{t('messageResearch.field.disposition')}</span>
+                    <span class="chip {dispositionChipClass(hit.disposition)}">{dispositionLabel(hit.disposition)}</span>
+                  </div>
+                {/if}
+                {#if hit.mailboxes?.length}
                   <div class="entry-row">
                     <span class="entry-key">{t('messageResearch.field.mailboxes')}</span>
                     <span class="entry-val mailbox-list">
@@ -328,10 +395,12 @@
                   {@const conf = confidencePercent(hit)}
                   <div class="entry-row">
                     <span class="entry-key">{t('messageResearch.field.spamVerdict')}</span>
-                    <span class="chip {verdictChipClass(hit.spam_verdict)}">{hit.spam_verdict}</span>
-                    {#if conf}
-                      <span class="confidence">({conf})</span>
-                    {/if}
+                    <span>
+                      <span class="chip {verdictChipClass(hit.spam_verdict)}">{hit.spam_verdict}</span>
+                      {#if conf}
+                        <span class="confidence">({conf})</span>
+                      {/if}
+                    </span>
                   </div>
                   {#if hit.spam_verdict === 'unclassified' && hit.spam_reason}
                     <div class="entry-row">
@@ -344,6 +413,80 @@
                   <div class="entry-row">
                     <span class="entry-key">{t('messageResearch.field.messageId')}</span>
                     <span class="entry-val mono-sm">{truncate(hit.envelope.message_id, 60)}</span>
+                  </div>
+                {/if}
+              </div>
+
+            {:else if isSent(hit)}
+              {@const note = externalNote(hit)}
+              <div class="entry-body">
+                <div class="entry-row">
+                  <span class="entry-key">{t('messageResearch.field.from')}</span>
+                  <span class="entry-val mono-sm">{hit.envelope.from || hit.mail_from}</span>
+                </div>
+                <div class="entry-row">
+                  <span class="entry-key">{t('messageResearch.field.route')}</span>
+                  <span class="entry-val">{routeLabel(hit.route)}</span>
+                </div>
+                {#if hit.recipients.length > 0}
+                  <div class="entry-row">
+                    <span class="entry-key">{t('messageResearch.field.recipients')}</span>
+                    <ul class="entry-val recipient-list">
+                      {#each hit.recipients as rcpt, n (n)}
+                        <li class="recipient">
+                          <div class="recipient-line">
+                            <span class="mono-sm">{rcpt.address}</span>
+                            <span class="chip {recipientStatusClass(rcpt.status)}">{recipientStatusLabel(rcpt, hit.route)}</span>
+                          </div>
+                          {#if rcpt.reply && (rcpt.status === 'refused' || rcpt.status === 'waiting')}
+                            <div class="recipient-detail">
+                              {isSmtpAnswer(rcpt.reply)
+                                ? t('messageResearch.sent.reply')
+                                : t('messageResearch.sent.reason')}
+                              <span class={rcpt.status === 'refused' ? 'error-text' : 'mono-sm'}>{rcpt.reply}</span>
+                            </div>
+                          {/if}
+                          {#if rcpt.status === 'waiting' && rcpt.last_attempt_at}
+                            <div class="recipient-detail" title={formatAbsolute(rcpt.last_attempt_at)}>
+                              {t('messageResearch.sent.lastAttempt', { time: formatRelative(rcpt.last_attempt_at) })}
+                            </div>
+                          {/if}
+                        </li>
+                      {/each}
+                    </ul>
+                  </div>
+                {:else}
+                  {#each [
+                    { label: 'messageResearch.field.to', value: hit.envelope.to },
+                    { label: 'messageResearch.field.cc', value: hit.envelope.cc },
+                    { label: 'messageResearch.field.bcc', value: hit.envelope.bcc },
+                  ] as header (header.label)}
+                    {#if header.value}
+                      <div class="entry-row">
+                        <span class="entry-key">{t(header.label)}</span>
+                        <span class="entry-val mono-sm">{header.value}</span>
+                      </div>
+                    {/if}
+                  {/each}
+                  <p class="route-note">{t('messageResearch.sent.outcomeGone')}</p>
+                {/if}
+                {#if note}
+                  <p class="route-note">{note}</p>
+                {/if}
+                {#if hit.mailboxes?.length}
+                  <div class="entry-row">
+                    <span class="entry-key">{t('messageResearch.field.sentCopy')}</span>
+                    <span class="entry-val mailbox-list">
+                      {#each hit.mailboxes as mb (mb.name)}
+                        <span class="chip {mb.is_junk ? 'chip-amber' : 'chip-grey'}">{mailboxLabel(mb)}</span>
+                      {/each}
+                    </span>
+                  </div>
+                {/if}
+                {#if hit.message_id || hit.envelope.message_id}
+                  <div class="entry-row">
+                    <span class="entry-key">{t('messageResearch.field.messageId')}</span>
+                    <span class="entry-val mono-sm">{truncate(hit.message_id || hit.envelope.message_id || '', 60)}</span>
                   </div>
                 {/if}
               </div>
@@ -439,19 +582,19 @@
           </div>
         {/each}
       </div>
+    {/if}
 
-      {#if messageResearch.hasMore}
-        <div class="load-more">
-          <button
-            type="button"
-            class="btn-secondary"
-            onclick={() => void messageResearch.loadMore()}
-            disabled={messageResearch.status === 'loading'}
-          >
-            {messageResearch.status === 'loading' ? t('common.loading') : t('messageResearch.loadMore')}
-          </button>
-        </div>
-      {/if}
+    {#if messageResearch.hasMore}
+      <div class="load-more">
+        <button
+          type="button"
+          class="btn-secondary"
+          onclick={() => void messageResearch.loadMore()}
+          disabled={messageResearch.status === 'loading'}
+        >
+          {messageResearch.status === 'loading' ? t('common.loading') : t('messageResearch.loadMore')}
+        </button>
+      </div>
     {/if}
   {:else if messageResearch.status !== 'loading' && messageResearch.status !== 'idle'}
     <p class="empty-state">{t('messageResearch.empty')}</p>
@@ -460,6 +603,8 @@
 
 <style>
   .research-page {
+    /* Fits the longest field label in either language. */
+    --key-width: 180px;
     max-width: 900px;
   }
 
@@ -649,17 +794,44 @@
   }
 
   .entry-key {
-    flex: 0 0 120px;
+    flex: 0 0 var(--key-width, 180px);
     font-size: var(--type-body-compact-01-size);
     font-weight: 600;
     color: var(--text-secondary);
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .entry-val {
     color: var(--text-primary);
-    word-break: break-all;
+    overflow-wrap: anywhere;
     min-width: 0;
+  }
+
+  .recipient-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-02);
+  }
+
+  .recipient-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--spacing-03);
+  }
+
+  .recipient-detail {
+    color: var(--text-secondary);
+  }
+
+  .route-note {
+    margin: 0;
+    padding-left: calc(var(--key-width, 180px) + var(--spacing-03));
+    color: var(--text-secondary);
+    font-size: var(--type-body-compact-01-size);
   }
 
   .mailbox-list {
@@ -727,6 +899,27 @@
   .load-more {
     margin-top: var(--spacing-05);
     text-align: center;
+  }
+
+  /* ---- Narrow screens: labels sit above their values ---- */
+  @media (max-width: 600px) {
+    .filter-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .entry-row {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0;
+    }
+    .entry-key {
+      flex-basis: auto;
+    }
+    .entry-val {
+      max-width: 100%;
+    }
+    .route-note {
+      padding-left: 0;
+    }
   }
 
   /* ---- Buttons ---- */

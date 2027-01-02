@@ -1,11 +1,10 @@
 /**
  * Tests for the locale-aware formatting helpers in format.ts.
  *
- * Locale is browser-resolved (undefined is passed to Intl APIs), so these
- * tests use structural assertions rather than exact locale-specific strings.
- * The exception is the 24-hour clock guarantee: hour12:false is always set on
- * hour-bearing format presets, so no AM/PM marker ever appears regardless of
- * locale.
+ * The locale follows the page's language (i18n.locale). Most assertions are
+ * structural; the language tests assert the German and English month names.
+ * hour12:false is set on hour-bearing format presets, so no AM/PM marker
+ * appears in either language.
  *
  * Relative-time assertions use pattern matching rather than exact strings
  * because Intl.RelativeTimeFormat output varies by locale and ICU version.
@@ -14,6 +13,7 @@
  */
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { i18n } from './i18n/i18n.svelte';
 import {
   formatRelative,
   formatAbsolute,
@@ -27,6 +27,7 @@ const FIXED_NOW = new Date('2026-06-28T12:00:00.000Z').getTime();
 
 afterEach(() => {
   vi.useRealTimers();
+  i18n.locale = 'en';
 });
 
 // ---------------------------------------------------------------------------
@@ -34,6 +35,16 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 
 describe('formatRelative', () => {
+  it('follows the page language', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(FIXED_NOW);
+    const twoMinutesAgo = new Date(FIXED_NOW - 120_000).toISOString();
+    i18n.locale = 'de';
+    expect(formatRelative(twoMinutesAgo)).toBe('vor 2 Minuten');
+    i18n.locale = 'en';
+    expect(formatRelative(twoMinutesAgo)).toBe('2 minutes ago');
+  });
+
   it('returns empty string for null', () => {
     expect(formatRelative(null)).toBe('');
   });
@@ -145,13 +156,11 @@ describe('formatAbsolute', () => {
     expect(formatAbsolute(ISO_NOON_UTC, DATE_TIME_SHORT)).not.toMatch(/AM|PM/i);
   });
 
-  it('uses browser locale, not a hardcoded de-DE locale', () => {
-    // The formatters pass undefined as the locale argument so the browser's
-    // navigator.language is honoured. In a Node/en-US environment the short
-    // month for June is "Jun"; a de-DE environment would produce "Juni".
-    // Asserting the absence of "Juni" confirms no hardcoded German locale.
-    const result = formatAbsolute(ISO_NOON_UTC, DATE_TIME_SHORT);
-    expect(result).not.toContain('Juni');
+  it('follows the page language', () => {
+    i18n.locale = 'de';
+    expect(formatAbsolute(ISO_NOON_UTC, DATE_TIME_SHORT)).toContain('Juni');
+    i18n.locale = 'en';
+    expect(formatAbsolute(ISO_NOON_UTC, DATE_TIME_SHORT)).not.toContain('Juni');
   });
 
   it('accepts custom format options (DATE_TIME_SHORT)', () => {
@@ -194,11 +203,10 @@ describe('formatDateOnly', () => {
     expect(result).toContain('2026');
   });
 
-  it('uses browser locale, not a hardcoded de-DE locale', () => {
-    // In a Node/en-US environment the short month for June is "Jun"; a de-DE
-    // environment would produce "Juni". Asserting the absence of "Juni"
-    // confirms no hardcoded German locale.
-    const result = formatDateOnly(ISO_NOON_UTC);
-    expect(result).not.toContain('Juni');
+  it('follows the page language', () => {
+    i18n.locale = 'de';
+    expect(formatDateOnly(ISO_NOON_UTC)).toContain('Juni');
+    i18n.locale = 'en';
+    expect(formatDateOnly(ISO_NOON_UTC)).not.toContain('Juni');
   });
 });

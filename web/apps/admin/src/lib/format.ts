@@ -1,8 +1,9 @@
 /**
  * Locale-aware formatting helpers for the admin SPA.
  *
- * All formatters pass undefined as the locale argument so the browser's
- * resolved locale is used (navigator.language). Time zone is always
+ * All formatters use the page's language (localeTag()), so the text around a
+ * time and the time itself match. The locale is reactive state: a template
+ * that calls a formatter re-renders on a language change. Time zone is always
  * browser-resolved (no timeZone key in any format options object).
  * Hour-bearing format presets force a 24-hour clock via hour12:false
  * regardless of locale.
@@ -11,10 +12,11 @@
  */
 
 import { isZeroDate } from '@herold/design-system/dates';
+import { localeTag } from './i18n/i18n.svelte';
 
 /**
- * Format an ISO 8601 timestamp as a relative time string using the browser's
- * resolved locale (e.g. "3 minutes ago", "in 2 hours", "yesterday").
+ * Format an ISO 8601 timestamp as a relative time string in the page's
+ * language (e.g. "3 minutes ago", "in 2 hours", "yesterday").
  *
  * Returns an empty string for null/undefined input. Returns the raw value if
  * parsing fails.
@@ -27,7 +29,7 @@ export function formatRelative(iso: string | null | undefined): string {
   const diffMs = d.getTime() - Date.now();
   const absMs = Math.abs(diffMs);
 
-  const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+  const rtf = new Intl.RelativeTimeFormat(localeTag(), { numeric: 'auto' });
 
   if (absMs < 60_000) {
     return rtf.format(Math.round(diffMs / 1000), 'second');
@@ -85,8 +87,8 @@ export const DATE_ONLY: Intl.DateTimeFormatOptions = {
 };
 
 /**
- * Format an ISO 8601 timestamp as an absolute date/time string using the
- * browser's resolved locale and time zone.
+ * Format an ISO 8601 timestamp as an absolute date/time string in the page's
+ * language and the browser's time zone.
  *
  * @param iso    ISO 8601 string, or null/undefined.
  * @param opts   Intl.DateTimeFormatOptions. Defaults to DATE_TIME_WITH_SECONDS.
@@ -101,12 +103,12 @@ export function formatAbsolute(
   if (!iso || isZeroDate(iso)) return '';
   const d = new Date(iso);
   if (isNaN(d.getTime())) return iso;
-  return d.toLocaleString(undefined, opts);
+  return d.toLocaleString(localeTag(), opts);
 }
 
 /**
- * Format an ISO 8601 timestamp as a date-only string using the browser's
- * resolved locale and time zone (e.g. "Jun 28, 2026" in en-US).
+ * Format an ISO 8601 timestamp as a date-only string in the page's language
+ * and the browser's time zone (e.g. "28 Jun 2026" in English).
  *
  * Returns an empty string for null/undefined input. Returns the raw value if
  * parsing fails.
@@ -115,5 +117,5 @@ export function formatDateOnly(iso: string | null | undefined): string {
   if (!iso || isZeroDate(iso)) return '';
   const d = new Date(iso);
   if (isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString(undefined, DATE_ONLY);
+  return d.toLocaleDateString(localeTag(), DATE_ONLY);
 }

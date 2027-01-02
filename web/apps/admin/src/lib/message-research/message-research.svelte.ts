@@ -114,7 +114,40 @@ export interface SendOutcomeHit {
   last_attempt_at?: string;
 }
 
-export type MessageResearchHit = ReceivedHit | SmtpEventHit | SendOutcomeHit;
+export type RecipientStatus = 'waiting' | 'accepted' | 'refused' | 'canceled' | 'unknown';
+
+export interface SentRecipient {
+  address: string;
+  status: RecipientStatus;
+  /** The receiving server's answer. */
+  reply?: string;
+  attempts?: number;
+  last_attempt_at?: string;
+  queue_id?: number;
+}
+
+/** host names the external server used for this message; it is absent for
+ * messages sent before it was recorded. */
+export type SentRoute = { kind: 'local' } | { kind: 'external'; host?: string };
+
+/** One submission: the Sent copy and its queue rows belong to this entry. */
+export interface SentHit {
+  source: 'sent';
+  at: string;
+  principal_id: number;
+  principal_email: string;
+  message_id?: string;
+  envelope_id?: string;
+  mail_from: string;
+  envelope: Partial<ReceivedHit['envelope']>;
+  /** Where the copy is now; absent without a copy. */
+  mailboxes?: ReceivedMailbox[];
+  route: SentRoute;
+  /** One per envelope recipient, in envelope order. */
+  recipients: SentRecipient[];
+}
+
+export type MessageResearchHit = ReceivedHit | SentHit | SmtpEventHit | SendOutcomeHit;
 
 export type MessageResearchStatus = 'idle' | 'loading' | 'ready' | 'error';
 
@@ -135,6 +168,11 @@ export function toRFC3339(raw: string): string | null {
 // --- State class ------------------------------------------------------------
 
 const PAGE_LIMIT = 50;
+
+/** Empty pages followed in one request before "Load more" is handed back. */
+const MAX_EMPTY_PAGES = 20;
+
+type Page = { items: MessageResearchHit[]; next: string | null };
 
 class MessageResearchState {
   status = $state<MessageResearchStatus>('idle');
@@ -182,9 +220,7 @@ class MessageResearchState {
     this.items = [];
     this.hasMore = false;
 
-    const result = await apiGet<{ items: MessageResearchHit[]; next: string | null }>(
-      this.buildUrl(),
-    );
+    const result = await this.fetchPage();
 
     if (!result.ok || result.data === null) {
       this.errorMessage = result.errorMessage ?? t('messageResearch.error.loadFailed');
@@ -202,9 +238,7 @@ class MessageResearchState {
     if (!this.hasMore || this.status === 'loading' || this.cursor === null) return;
     this.status = 'loading';
 
-    const result = await apiGet<{ items: MessageResearchHit[]; next: string | null }>(
-      this.buildUrl(this.cursor),
-    );
+    const result = await this.fetchPage(this.cursor);
 
     if (!result.ok || result.data === null) {
       this.errorMessage = result.errorMessage ?? t('messageResearch.error.loadMoreFailed');
@@ -216,6 +250,18 @@ class MessageResearchState {
     this.cursor = result.data.next ?? null;
     this.hasMore = this.cursor !== null;
     this.status = 'ready';
+  }
+
+  /** The next page that holds entries. The server may answer with a short or
+   * empty page and still name a cursor. */
+  private async fetchPage(beforeUs?: string) {
+    let result = await apiGet<Page>(this.buildUrl(beforeUs));
+    for (let n = 1; n < MAX_EMPTY_PAGES; n++) {
+      const next = result.data?.next;
+      if (!result.ok || !next || result.data?.items?.length) break;
+      result = await apiGet<Page>(this.buildUrl(next));
+    }
+    return result;
   }
 
   resetFilters(): void {

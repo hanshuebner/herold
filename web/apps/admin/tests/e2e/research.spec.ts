@@ -255,11 +255,11 @@ test.describe('message-research', () => {
     await expect(page.getByText('alice@example.local').first()).toBeVisible();
 
     // Ingest path field: smtp ingest renders "SMTP".
-    const ingestRow = page.locator('.entry-row').filter({ hasText: 'Ingest path' });
+    const ingestRow = page.locator('.entry-row').filter({ hasText: 'Received via' });
     await expect(ingestRow.locator('.entry-val')).toHaveText('SMTP');
 
     // Disposition chip: recorded inbox delivery.
-    const dispositionRow = page.locator('.entry-row').filter({ hasText: 'Delivery disposition' });
+    const dispositionRow = page.locator('.entry-row').filter({ hasText: 'Filed on arrival in' });
     await expect(dispositionRow.locator('.chip')).toHaveText('Inbox');
 
     // Mailbox list.
@@ -288,17 +288,14 @@ test.describe('message-research', () => {
     await expect(mailboxList.getByText('vorsitz@classic-computing.de', { exact: true })).toBeVisible();
 
     // Ingest path shows the import account.
-    const ingestRow = page.locator('.entry-row').filter({ hasText: 'Ingest path' });
+    const ingestRow = page.locator('.entry-row').filter({ hasText: 'Received via' });
     await expect(ingestRow.locator('.entry-val')).toHaveText('IMAP import mail.classic-computing.de');
 
-    // Unrecorded disposition gives an explicit reason naming the ingest path.
-    const dispositionRow = page.locator('.entry-row').filter({ hasText: 'Delivery disposition' });
-    await expect(dispositionRow.locator('.chip')).toHaveText(
-      'Not recorded (imap-import mail.classic-computing.de)',
-    );
+    // An unrecorded disposition has no row.
+    await expect(page.locator('.entry-row').filter({ hasText: 'Filed on arrival in' })).toHaveCount(0);
   });
 
-  test('received hit with no ingest source shows the row-predates-recording reason', async ({ page }) => {
+  test('received hit with no ingest source leaves the unrecorded rows out', async ({ page }) => {
     await page.route('/api/v1/admin/message-research*', (route) =>
       route.fulfill({
         status: 200,
@@ -311,11 +308,9 @@ test.describe('message-research', () => {
     await page.getByRole('button', { name: 'Message research' }).click();
     await expect(page.getByRole('heading', { name: 'Message research' })).toBeVisible();
 
-    const ingestRow = page.locator('.entry-row').filter({ hasText: 'Ingest path' });
-    await expect(ingestRow.locator('.entry-val')).toHaveText('not recorded');
-
-    const dispositionRow = page.locator('.entry-row').filter({ hasText: 'Delivery disposition' });
-    await expect(dispositionRow.locator('.chip')).toHaveText('Not recorded (row predates recording)');
+    await expect(page.locator('.source-badge').filter({ hasText: 'Received' })).toBeVisible();
+    await expect(page.locator('.entry-row').filter({ hasText: 'Received via' })).toHaveCount(0);
+    await expect(page.locator('.entry-row').filter({ hasText: 'Filed on arrival in' })).toHaveCount(0);
   });
 
   test('smtp reject/defer event renders action, outcome, message, and reference (never Recipient)', async ({ page }) => {
