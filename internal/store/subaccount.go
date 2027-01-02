@@ -338,7 +338,7 @@ func SeparateIdentity(ctx context.Context, st Store, parentID PrincipalID, ident
 		if acc.IdentityID != identityID {
 			continue
 		}
-		if err := st.Meta().RebindIMAPImportAccountPrincipal(ctx, acc.ID, sub.ID); err != nil {
+		if err := rebindImportAccount(ctx, st, acc, sub.ID); err != nil {
 			return SubAccountMigration{}, err
 		}
 	}
@@ -403,6 +403,10 @@ func RunSubAccountMigration(ctx context.Context, st Store, id string) (SubAccoun
 		if err != nil {
 			return SubAccountMigration{}, err
 		}
+		labels, err := accountLabels(ctx, st, acc, mig.ParentPrincipalID)
+		if err != nil {
+			return SubAccountMigration{}, err
+		}
 
 		// Group by HeroldMessageID (a message may be tracked by more than
 		// one folder under this account) so each message is visited once,
@@ -434,7 +438,7 @@ func RunSubAccountMigration(ctx context.Context, st Store, id string) (SubAccoun
 				return st.Meta().GetSubAccountMigration(ctx, id)
 			}
 
-			moved, copied, merr := migrateOneMessage(ctx, st, mig, acc, msgID, targets[msgID], copiedAlready[msgID], cache)
+			moved, copied, merr := migrateOneMessage(ctx, st, mig, acc, labels, msgID, targets[msgID], copiedAlready[msgID], cache)
 			if merr != nil {
 				_ = st.Meta().UpdateSubAccountMigrationProgress(ctx, id, SubAccountMigrationStatusRunning, 0, 0, nil, merr.Error())
 				return SubAccountMigration{}, merr
@@ -476,6 +480,31 @@ func RunSubAccountMigration(ctx context.Context, st Store, id string) (SubAccoun
 	return st.Meta().GetSubAccountMigration(ctx, id)
 }
 
+// accountLabels returns the mailboxes that are the provenance label of acc in a
+// separation: the account's label, which is the sub-account's, and the parent's
+// mailbox of the same name, which mail imported before the separation is in.
+func accountLabels(ctx context.Context, st Store, acc IMAPImportAccount, parentID PrincipalID) (map[MailboxID]bool, error) {
+	labels := map[MailboxID]bool{}
+	if acc.ProvenanceMailboxID == 0 {
+		return labels, nil
+	}
+	labels[acc.ProvenanceMailboxID] = true
+	label, err := st.Meta().GetMailboxByID(ctx, acc.ProvenanceMailboxID)
+	if errors.Is(err, ErrNotFound) {
+		return labels, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	parent, err := st.Meta().GetMailboxByName(ctx, parentID, label.Name)
+	if err == nil {
+		labels[parent.ID] = true
+	} else if !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	return labels, nil
+}
+
 // migrateOneMessage performs the crash-safe per-message step: skip if
 // already done, otherwise decide move vs. copy (REQ-IMAP-IMP-103 dedup
 // rule) and perform it. aTargets is the set of mailboxes this account
@@ -483,7 +512,7 @@ func RunSubAccountMigration(ctx context.Context, st Store, id string) (SubAccoun
 // copiedAlready is precomputed from the message_state row(s)' durable
 // marker. Returns which of (moved, copied) happened, both false when the
 // message was already done by a prior run.
-func migrateOneMessage(ctx context.Context, st Store, mig SubAccountMigration, acc IMAPImportAccount, msgID MessageID, aTargets map[MailboxID]bool, copiedAlready bool, cache map[MailboxID]MailboxID) (moved, copied bool, err error) {
+func migrateOneMessage(ctx context.Context, st Store, mig SubAccountMigration, acc IMAPImportAccount, labels map[MailboxID]bool, msgID MessageID, aTargets map[MailboxID]bool, copiedAlready bool, cache map[MailboxID]MailboxID) (moved, copied bool, err error) {
 	msg, err := st.Meta().GetMessage(ctx, msgID)
 	if errors.Is(err, ErrNotFound) {
 		// Gone entirely (e.g. destroyed by an unrelated path); nothing to
@@ -501,7 +530,6 @@ func migrateOneMessage(ctx context.Context, st Store, mig SubAccountMigration, a
 		return false, false, nil
 	}
 
-	prov := acc.ProvenanceMailboxID
 	allStates, err := st.Meta().ListIMAPImportMessageStatesByMessage(ctx, msgID)
 	if err != nil {
 		return false, false, err
@@ -515,7 +543,7 @@ func migrateOneMessage(ctx context.Context, st Store, mig SubAccountMigration, a
 	}
 	if soleClaim {
 		for _, mm := range msg.Mailboxes {
-			if mm.MailboxID == prov {
+			if labels[mm.MailboxID] {
 				continue
 			}
 			if !aTargets[mm.MailboxID] {
@@ -549,7 +577,7 @@ func migrateOneMessage(ctx context.Context, st Store, mig SubAccountMigration, a
 	newMsg.ThreadID = 0
 	var newTargets []MessageMailbox
 	for _, mm := range msg.Mailboxes {
-		if mm.MailboxID != prov && !aTargets[mm.MailboxID] {
+		if !labels[mm.MailboxID] && !aTargets[mm.MailboxID] {
 			continue
 		}
 		target, terr := resolveTargetMailbox(ctx, st, mig.SubPrincipalID, cache, mm.MailboxID)
@@ -743,7 +771,7 @@ func RemoveSubAccount(ctx context.Context, st Store, subID PrincipalID, purge bo
 		return err
 	}
 	for _, acc := range accounts {
-		if err := st.Meta().RebindIMAPImportAccountPrincipal(ctx, acc.ID, parent.ID); err != nil {
+		if err := rebindImportAccount(ctx, st, acc, parent.ID); err != nil {
 			return err
 		}
 	}

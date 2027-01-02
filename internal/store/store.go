@@ -3639,7 +3639,7 @@ type Metadata interface {
 	// RebindJMAPIdentityPrincipal: the two are called together so the
 	// account's owning Identity and its own PrincipalID denorm column
 	// never disagree. Returns ErrNotFound if accountID does not exist.
-	RebindIMAPImportAccountPrincipal(ctx context.Context, accountID string, newPrincipalID PrincipalID) error
+	RebindIMAPImportAccountPrincipal(ctx context.Context, accountID string, newPrincipalID PrincipalID, provenanceMailboxID MailboxID) error
 
 	// ReparentMessage atomically moves every membership named in
 	// mailboxMoves (source MailboxID -> destination MailboxID) from
