@@ -530,27 +530,9 @@ func migrateOneMessage(ctx context.Context, st Store, mig SubAccountMigration, a
 		return false, false, nil
 	}
 
-	allStates, err := st.Meta().ListIMAPImportMessageStatesByMessage(ctx, msgID)
+	soleClaim, err := soleImportClaim(ctx, st, acc, labels, msg, aTargets)
 	if err != nil {
 		return false, false, err
-	}
-	soleClaim := true
-	for _, s := range allStates {
-		if s.AccountID != acc.ID {
-			soleClaim = false
-			break
-		}
-	}
-	if soleClaim {
-		for _, mm := range msg.Mailboxes {
-			if labels[mm.MailboxID] {
-				continue
-			}
-			if !aTargets[mm.MailboxID] {
-				soleClaim = false
-				break
-			}
-		}
 	}
 
 	if soleClaim {
@@ -608,6 +590,61 @@ func migrateOneMessage(ctx context.Context, st Store, mig SubAccountMigration, a
 		return false, false, nil
 	}
 	return false, true, nil
+}
+
+// soleImportClaim reports whether acc alone claims msg: no other import account
+// tracks it, and every membership outside acc's labels is one of aTargets, the
+// mailboxes acc placed it into. A separation moves such a message and copies
+// any other.
+func soleImportClaim(ctx context.Context, st Store, acc IMAPImportAccount, labels map[MailboxID]bool, msg Message, aTargets map[MailboxID]bool) (bool, error) {
+	states, err := st.Meta().ListIMAPImportMessageStatesByMessage(ctx, msg.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, s := range states {
+		if s.AccountID != acc.ID {
+			return false, nil
+		}
+	}
+	for _, mm := range msg.Mailboxes {
+		if !labels[mm.MailboxID] && !aTargets[mm.MailboxID] {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// ImportedMessageAwaitsMove reports whether msg, which acc tracks and whose
+// owner differs from acc's, is still to be moved to the owner of acc: by a
+// running separation that moves it, or by the undoing of a completed one
+// (re #644). An upstream deletion of such a message is applied after the move.
+func ImportedMessageAwaitsMove(ctx context.Context, st Store, acc IMAPImportAccount, msg Message) (bool, error) {
+	mig, err := st.Meta().GetSubAccountMigrationByIdentity(ctx, acc.IdentityID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if mig.Status == SubAccountMigrationStatusDone {
+		// Only the undoing leaves a moved message with the parent.
+		return msg.PrincipalID == mig.ParentPrincipalID, nil
+	}
+	states, err := st.Meta().ListIMAPImportMessageStatesByMessage(ctx, msg.ID)
+	if err != nil {
+		return false, err
+	}
+	targets := map[MailboxID]bool{}
+	for _, s := range states {
+		if s.AccountID == acc.ID {
+			targets[s.HeroldMailboxID] = true
+		}
+	}
+	labels, err := accountLabels(ctx, st, acc, mig.ParentPrincipalID)
+	if err != nil {
+		return false, err
+	}
+	return soleImportClaim(ctx, st, acc, labels, msg, targets)
 }
 
 // -- RemoveSubAccount (REQ-SUBACCT-10) ---------------------------------

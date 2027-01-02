@@ -42,3 +42,47 @@ func testSubAccountMigration_LabelFollowsAccount(t *testing.T, s store.Store) {
 		t.Fatalf("label after undoing = mailbox %d of %d; want the parent's %d", mb.ID, mb.PrincipalID, f.acc.ProvenanceMailboxID)
 	}
 }
+
+// Import state rows name the mailboxes that hold a moved message, after the
+// separation and after its undoing (re #644).
+func testSubAccountMigration_StateFollowsMessage(t *testing.T, s store.Store) {
+	ctx := ctxT(t)
+	f := newSeparationFixture(t, s, "statefollows")
+	msgID := f.insertTrackedMessage(t, s, 1, "state follows", true)
+	check := func(step string, owner store.PrincipalID) {
+		t.Helper()
+		states, err := s.Meta().ListIMAPImportMessageStatesByMessage(ctx, msgID)
+		if err != nil || len(states) != 1 {
+			t.Fatalf("%s: state rows = %d, %v; want 1", step, len(states), err)
+		}
+		mb, err := s.Meta().GetMailboxByID(ctx, states[0].HeroldMailboxID)
+		if err != nil {
+			t.Fatalf("%s: GetMailboxByID: %v", step, err)
+		}
+		msg, err := s.Meta().GetMessage(ctx, msgID)
+		if err != nil {
+			t.Fatalf("%s: GetMessage: %v", step, err)
+		}
+		held := false
+		for _, mm := range msg.Mailboxes {
+			held = held || mm.MailboxID == mb.ID
+		}
+		if msg.PrincipalID != owner || mb.PrincipalID != owner || !held {
+			t.Fatalf("%s: message of %d, row names mailbox %d of %d (held %v); want owner %d",
+				step, msg.PrincipalID, mb.ID, mb.PrincipalID, held, owner)
+		}
+	}
+
+	mig, err := store.SeparateIdentity(ctx, s, f.parent.ID, f.identityID)
+	if err != nil {
+		t.Fatalf("SeparateIdentity: %v", err)
+	}
+	if _, err := store.RunSubAccountMigration(ctx, s, mig.ID); err != nil {
+		t.Fatalf("RunSubAccountMigration: %v", err)
+	}
+	check("separation", mig.SubPrincipalID)
+	if err := store.RemoveSubAccount(ctx, s, mig.SubPrincipalID, false); err != nil {
+		t.Fatalf("RemoveSubAccount: %v", err)
+	}
+	check("undoing", f.parent.ID)
+}

@@ -1415,9 +1415,23 @@ func (w *accountWorker) removeMessageStateMembership(ctx context.Context, ms sto
 			slog.String("error", err.Error()))
 		return
 	}
-	// A separation copies a message the parent has another claim on; the row
-	// can still name the parent's original, which stays as it is.
+	// A message of another principal is either still to be moved to the
+	// account's owner, and the row then stays so that a later pass applies the
+	// deletion, or it is the parent's original of a message the separation
+	// copies, which stays as it is.
 	if msg, err := w.opts.store.Meta().GetMessage(ctx, ms.HeroldMessageID); err == nil && msg.PrincipalID != w.account().PrincipalID {
+		if ms.CopiedMessageID == 0 {
+			waits, werr := store.ImportedMessageAwaitsMove(ctx, w.opts.store, w.account(), msg)
+			if werr != nil {
+				w.opts.log.Warn("imapimport: failed to tell whether the message is still to be moved",
+					slog.String("account_id", ms.AccountID),
+					slog.String("error", werr.Error()))
+				return
+			}
+			if waits {
+				return
+			}
+		}
 		if derr := w.opts.store.Meta().DeleteIMAPImportMessageState(ctx, ms.AccountID, ms.UpstreamFolder, ms.UpstreamUID); derr != nil && !errors.Is(derr, store.ErrNotFound) {
 			w.opts.log.Warn("imapimport: failed to delete message_state row",
 				slog.String("account_id", ms.AccountID),

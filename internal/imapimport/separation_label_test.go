@@ -346,8 +346,9 @@ func testSeparatedAccountWithParentLabel(t *testing.T, backend string) {
 	}
 }
 
-// Removing a separated account together with its imported mail takes the
-// parent's label off a message that stays (re #644, REQ-IMAP-IMP-103).
+// Removing a separated account together with its imported mail destroys the
+// moved mail it alone claims and takes the parent's label off a message that
+// stays (re #644, REQ-IMAP-IMP-103).
 func TestRemoveSeparatedAccountWithParentLabel(t *testing.T) {
 	for _, backend := range labelBackends() {
 		t.Run(backend, func(t *testing.T) {
@@ -356,6 +357,7 @@ func TestRemoveSeparatedAccountWithParentLabel(t *testing.T) {
 			stop := e.start()
 			pumpFakeClock(t, e.ha)
 			held, _ := e.deliver("held644@test", e.parent)
+			own, _ := e.deliver("own644@test", e.parent)
 			stop()
 			parentLabel := e.account().ProvenanceMailboxID
 			sub := e.separate()
@@ -372,6 +374,14 @@ func TestRemoveSeparatedAccountWithParentLabel(t *testing.T) {
 			if err := e.meta.RemoveMessageFromMailbox(ctx, held.ID, subLabel.ID); err != nil {
 				t.Fatalf("RemoveMessageFromMailbox: %v", err)
 			}
+			// The user files one of the two in a further mailbox.
+			proj, err := e.meta.InsertMailbox(ctx, store.Mailbox{PrincipalID: sub, Name: "Projects"})
+			if err != nil {
+				t.Fatalf("InsertMailbox: %v", err)
+			}
+			if _, _, err := e.meta.AddMessageToMailbox(ctx, held.ID, proj.ID); err != nil {
+				t.Fatalf("AddMessageToMailbox: %v", err)
+			}
 			stop = e.start()
 			e.deliver("after644@test", sub, e.parent)
 			stop()
@@ -379,7 +389,10 @@ func TestRemoveSeparatedAccountWithParentLabel(t *testing.T) {
 			if _, err := store.RemoveIMAPImportAccount(ctx, e.ha.Store, sub, e.acc.ID, true); err != nil {
 				t.Fatalf("RemoveIMAPImportAccount: %v", err)
 			}
-			want := []string{fmt.Sprintf("INBOX@%d", sub)}
+			if _, err := e.meta.GetMessage(ctx, own.ID); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("message the account alone claims = %v, want not found", err)
+			}
+			want := []string{fmt.Sprintf("INBOX@%d", sub), fmt.Sprintf("Projects@%d", sub)}
 			if got := e.memberships(held.ID); !slices.Equal(got, want) {
 				t.Errorf("memberships = %v, want %v", got, want)
 			}
@@ -516,6 +529,89 @@ func TestGmailLabelIngestRetriedAfterBindingFailure(t *testing.T) {
 	}
 }
 
+// expunged runs the upstream-expunge reconcile of a session for an INBOX that
+// holds no message.
+func (e *labelEnv) expunged() {
+	e.t.Helper()
+	if err := e.worker(e.ha.Store).reconcileExpungedMessages(context.Background(), "INBOX", nil); err != nil {
+		e.t.Fatalf("reconcileExpungedMessages: %v", err)
+	}
+}
+
+// imported returns a message imported for the parent, with the session ended.
+func (e *labelEnv) imported(id string) store.Message {
+	e.t.Helper()
+	stop := e.start()
+	pumpFakeClock(e.t, e.ha)
+	msg, _ := e.deliver(id, e.parent)
+	stop()
+	return msg
+}
+
+// An upstream deletion that a pass sees after a separation and before the
+// message has moved is applied once the message is in the sub-account (re #644).
+func TestUpstreamDeleteBeforeMessageMoved(t *testing.T) {
+	for _, backend := range labelBackends() {
+		t.Run(backend, func(t *testing.T) {
+			ctx := context.Background()
+			e := newLabelEnv(t, backend)
+			held := e.imported("held644@test")
+			mig, err := store.SeparateIdentity(ctx, e.ha.Store, e.parent, labelIdentity)
+			if err != nil {
+				t.Fatalf("SeparateIdentity: %v", err)
+			}
+			e.expunged()
+			if _, err := store.RunSubAccountMigration(ctx, e.ha.Store, mig.ID); err != nil {
+				t.Fatalf("RunSubAccountMigration: %v", err)
+			}
+			e.expunged()
+			if m, err := e.meta.GetMessage(ctx, held.ID); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("message deleted upstream: memberships %v, err %v; want not found", e.memberships(m.ID), err)
+			}
+		})
+	}
+}
+
+// interruptedRebind is a store that fails to move an import account to another
+// principal.
+type interruptedRebind struct{ store.Store }
+
+func (s interruptedRebind) Meta() store.Metadata { return interruptedRebindMeta{s.Store.Meta()} }
+
+type interruptedRebindMeta struct{ store.Metadata }
+
+func (interruptedRebindMeta) RebindIMAPImportAccountPrincipal(context.Context, string, store.PrincipalID, store.MailboxID) error {
+	return errors.New("interrupted")
+}
+
+// An upstream deletion that a pass sees while a separation is being undone,
+// with the message back at the parent and the account still at the
+// sub-account, is applied once the undoing completes (re #644).
+func TestUpstreamDeleteWhileSeparationUndone(t *testing.T) {
+	for _, backend := range labelBackends() {
+		t.Run(backend, func(t *testing.T) {
+			ctx := context.Background()
+			e := newLabelEnv(t, backend)
+			held := e.imported("held644@test")
+			sub := e.separate()
+			if err := store.RemoveSubAccount(ctx, interruptedRebind{e.ha.Store}, sub, false); err == nil {
+				t.Fatal("RemoveSubAccount = nil, want the interruption")
+			}
+			e.expunged()
+			if err := store.RemoveSubAccount(ctx, e.ha.Store, sub, false); err != nil {
+				t.Fatalf("RemoveSubAccount: %v", err)
+			}
+			e.expunged()
+			// The deletion takes the message out of the folder that mirrors the
+			// upstream INBOX; the label folder of the undoing keeps it.
+			want := []string{fmt.Sprintf("label644@external.test/Upstream@%d", e.parent)}
+			if got := e.memberships(held.ID); !slices.Equal(got, want) {
+				t.Errorf("memberships = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 // unreadableLabel is a store that cannot look up a mailbox of pid by name while
 // fail is set.
 type unreadableLabel struct {
@@ -548,10 +644,7 @@ func TestIngestRetriedAfterLabelLookupFailure(t *testing.T) {
 		t.Run(backend, func(t *testing.T) {
 			ctx := context.Background()
 			e := newLabelEnv(t, backend)
-			stop := e.start()
-			pumpFakeClock(t, e.ha)
-			e.deliver("held644@test", e.parent)
-			stop()
+			e.imported("held644@test")
 			sub := e.separate()
 			d := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 			conn := &fakeLabelsConn{uidNext: 2, msgs: []labeledMsg{

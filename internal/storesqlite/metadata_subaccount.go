@@ -298,6 +298,21 @@ func (m *metadata) ReparentMessage(ctx context.Context, msgID store.MessageID, n
 				return err
 			}
 		}
+		// Import state rows follow the memberships they name.
+		for fromMB, toMB := range mailboxMoves {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE imapimport_message_state SET herold_mailbox_id = ?
+				 WHERE herold_message_id = ? AND herold_mailbox_id = ?`,
+				int64(toMB), int64(msgID), int64(fromMB)); err != nil {
+				return mapErr(err)
+			}
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE imapimport_message_state SET mapped_mailbox_id = ?
+				 WHERE herold_message_id = ? AND mapped_mailbox_id = ?`,
+				int64(toMB), int64(msgID), int64(fromMB)); err != nil {
+				return mapErr(err)
+			}
+		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE messages SET principal_id = ? WHERE id = ?`,
 			int64(newPrincipalID), int64(msgID)); err != nil {

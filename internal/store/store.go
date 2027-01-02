@@ -3665,6 +3665,8 @@ type Metadata interface {
 	// success (a prior, possibly-interrupted run already completed it;
 	// "completed" and "not started" are the only two reachable states).
 	// Returns ErrNotFound if msgID does not exist.
+	// Import state rows of the message that name a source mailbox name its
+	// target afterwards (re #644).
 	ReparentMessage(ctx context.Context, msgID MessageID, newPrincipalID PrincipalID, mailboxMoves map[MailboxID]MailboxID) error
 
 	// CopyImportedMessageToSubAccount atomically inserts req.NewMessage
