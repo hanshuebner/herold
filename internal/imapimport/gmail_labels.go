@@ -31,7 +31,6 @@ package imapimport
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -459,10 +458,6 @@ func (w *accountWorker) fetchAndIngestLabels(
 				inboxNewMember = true
 			}
 		}
-		if errors.Is(ingestErr, errRefreshBinding) {
-			// The pass ends before the cursor moves, so the UIDs are fetched again.
-			return countNew, lowestUID, ingestErr
-		}
 		if ingestErr != nil {
 			w.opts.log.Warn("imapimport: Gmail label ingest failed",
 				slog.String("account_id", account.ID),
@@ -500,7 +495,7 @@ func (w *accountWorker) fetchAndIngestLabels(
 
 		// Categorise new INBOX-mapped live arrivals (REQ-IMAP-IMP-31 / D1).
 		if categorise && inboxNewMember {
-			if catErr := w.opts.categoriser.Categorise(ctx, fmt.Sprint(w.account().PrincipalID), fmt.Sprint(primaryMsgID), "INBOX"); catErr != nil {
+			if catErr := w.opts.categoriser.Categorise(ctx, fmt.Sprint(account.PrincipalID), fmt.Sprint(primaryMsgID), "INBOX"); catErr != nil {
 				w.opts.log.Warn("imapimport: categorise failed (non-fatal)",
 					slog.String("account_id", account.ID),
 					slog.Uint64("msg_id", uint64(primaryMsgID)),

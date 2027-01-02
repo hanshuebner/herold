@@ -324,7 +324,7 @@ func testExternalAccountCascade(t *testing.T, s store.Store) {
 	submission("9003")
 	accountID := imported("9003", owner)
 	step("rebind identity", 1, 1, func() error { return meta.RebindJMAPIdentityPrincipal(ctx, "9003", other.ID) })
-	step("rebind import", 1, 1, func() error { return meta.RebindIMAPImportAccountPrincipal(ctx, accountID, other.ID, 0) })
+	step("rebind import", 1, 1, func() error { return meta.RebindIMAPImportAccountPrincipal(ctx, accountID, other.ID) })
 
 	identity("9004", other)
 	imported("9004", owner)

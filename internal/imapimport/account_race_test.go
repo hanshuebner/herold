@@ -178,7 +178,7 @@ func TestAccountChangeWhileWriteBackRuns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InsertSubPrincipal: %v", err)
 	}
-	if err := meta.RebindIMAPImportAccountPrincipal(ctx, acc.ID, sub.ID, 0); err != nil {
+	if err := meta.RebindIMAPImportAccountPrincipal(ctx, acc.ID, sub.ID); err != nil {
 		t.Fatalf("RebindIMAPImportAccountPrincipal: %v", err)
 	}
 	cur, err := meta.GetIMAPImportAccount(ctx, acc.ID)
@@ -205,6 +205,21 @@ func TestAccountChangeWhileWriteBackRuns(t *testing.T) {
 	appendToServer(t, ts, "race643", "pw", "INBOX", raw, nil, d)
 	waitFor(t, "import under the sub-principal", func() bool { _, ok := find(sub.ID, s); return ok })
 	cursorCovers(4)
+	// The provenance label created for the former principal stays on the
+	// account; drop that membership so that the change below reaches the
+	// sub-principal's feed and no other.
+	m, _ := find(sub.ID, s)
+	for _, mm := range m.Mailboxes {
+		mb, err := meta.GetMailboxByID(ctx, mm.MailboxID)
+		if err != nil {
+			t.Fatalf("GetMailboxByID: %v", err)
+		}
+		if mb.PrincipalID == parent {
+			if err := meta.RemoveMessageFromMailbox(ctx, m.ID, mm.MailboxID); err != nil {
+				t.Fatalf("RemoveMessageFromMailbox: %v", err)
+			}
+		}
+	}
 	close(releaseA)
 
 	markSeen(sub.ID, s)

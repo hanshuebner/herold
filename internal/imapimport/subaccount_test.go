@@ -64,7 +64,7 @@ func TestSeparatedAccount_LiveArrivalLandsUnderSubPrincipal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InsertSubPrincipal: %v", err)
 	}
-	if err := ha.Store.Meta().RebindIMAPImportAccountPrincipal(ctx, acc.ID, sub.ID, 0); err != nil {
+	if err := ha.Store.Meta().RebindIMAPImportAccountPrincipal(ctx, acc.ID, sub.ID); err != nil {
 		t.Fatalf("RebindIMAPImportAccountPrincipal: %v", err)
 	}
 

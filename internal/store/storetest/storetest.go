@@ -107,7 +107,6 @@ func Run(t *testing.T, f Factory) {
 		{"SubAccountMigration_RunIsCrashSafe", testSubAccountMigration_RunIsCrashSafe},
 		{"SubAccountMigration_RemoveKeep", testSubAccountMigration_RemoveKeep},
 		{"SubAccountMigration_RemovePurge", testSubAccountMigration_RemovePurge},
-		{"SubAccountMigration_LabelFollowsAccount", testSubAccountMigration_LabelFollowsAccount},
 		// ReparentMessage wake-destination remap (issue #274, 2026-09-22
 		// reminder-ending rule follow-up).
 		{"ReparentMessage_WakeMailboxRemap", testReparentMessage_WakeMailboxRemap},

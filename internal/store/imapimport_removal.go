@@ -69,11 +69,6 @@ func RemoveIMAPImportAccount(ctx context.Context, st Store, principalID Principa
 // message_state per the dedup-safe rule of REQ-IMAP-IMP-103.
 func purgeIMAPImportedMail(ctx context.Context, st Store, acc IMAPImportAccount, res *RemoveIMAPImportResult) error {
 	prov := acc.ProvenanceMailboxID
-	// Mail of a separated account can carry the parent's label too.
-	former, err := ParentLabelMailbox(ctx, st, acc)
-	if err != nil {
-		return err
-	}
 
 	states, err := st.Meta().ListIMAPImportMessageStatesByAccount(ctx, acc.ID)
 	if err != nil {
@@ -126,13 +121,9 @@ func purgeIMAPImportedMail(ctx context.Context, st Store, acc IMAPImportAccount,
 		// manual move, or native delivery into a non-target mailbox — keeps
 		// the message.
 		aTargets := targets[msgID]
-		labels := map[MailboxID]bool{prov: true}
-		if former != 0 && msg.PrincipalID == acc.PrincipalID {
-			labels[former] = true
-		}
 		soleClaim := !otherClaim
 		for _, mm := range msg.Mailboxes {
-			if labels[mm.MailboxID] {
+			if mm.MailboxID == prov {
 				continue
 			}
 			if !aTargets[mm.MailboxID] {
@@ -155,10 +146,8 @@ func purgeIMAPImportedMail(ctx context.Context, st Store, acc IMAPImportAccount,
 		}
 
 		// Keep the message; detach only this account's provenance label.
-		for label := range labels {
-			if rerr := st.Meta().RemoveMessageFromMailbox(ctx, msgID, label); rerr != nil && !errors.Is(rerr, ErrNotFound) {
-				return rerr
-			}
+		if rerr := st.Meta().RemoveMessageFromMailbox(ctx, msgID, prov); rerr != nil && !errors.Is(rerr, ErrNotFound) {
+			return rerr
 		}
 		res.LabelsDetached++
 	}
