@@ -515,3 +515,67 @@ func TestGmailLabelIngestRetriedAfterBindingFailure(t *testing.T) {
 		})
 	}
 }
+
+// unreadableLabel is a store that cannot look up a mailbox of pid by name while
+// fail is set.
+type unreadableLabel struct {
+	store.Store
+	pid  store.PrincipalID
+	fail *bool
+}
+
+func (s unreadableLabel) Meta() store.Metadata {
+	return unreadableLabelMeta{s.Store.Meta(), s.pid, s.fail}
+}
+
+type unreadableLabelMeta struct {
+	store.Metadata
+	pid  store.PrincipalID
+	fail *bool
+}
+
+func (m unreadableLabelMeta) GetMailboxByName(ctx context.Context, pid store.PrincipalID, name string) (store.Mailbox, error) {
+	if *m.fail && pid == m.pid {
+		return store.Mailbox{}, errors.New("unreadable")
+	}
+	return m.Metadata.GetMailboxByName(ctx, pid, name)
+}
+
+// A message whose import cannot look up the parent's label is fetched again and
+// gets the account's label (re #644).
+func TestIngestRetriedAfterLabelLookupFailure(t *testing.T) {
+	for _, backend := range labelBackends() {
+		t.Run(backend, func(t *testing.T) {
+			ctx := context.Background()
+			e := newLabelEnv(t, backend)
+			stop := e.start()
+			pumpFakeClock(t, e.ha)
+			e.deliver("held644@test", e.parent)
+			stop()
+			sub := e.separate()
+			d := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+			conn := &fakeLabelsConn{uidNext: 2, msgs: []labeledMsg{
+				{uid: 1, raw: buildRFC822("gm644@test", "gm", d), labels: []string{`\Inbox`}},
+			}}
+			fail := true
+			w := e.worker(unreadableLabel{e.ha.Store, e.parent, &fail})
+			folders := []folderInfo{{Name: gmailAllMail}}
+			first := w.syncAllFoldersGmailLabels(ctx, conn, folders)
+			fail = false
+			if err := w.syncAllFoldersGmailLabels(ctx, conn, folders); err != nil {
+				t.Fatalf("second pass: %v", err)
+			}
+			msg, err := e.meta.GetMessageByMessageIDHeader(ctx, sub, "gm644@test")
+			if err != nil {
+				t.Fatalf("message after the second pass: %v", err)
+			}
+			want := []string{fmt.Sprintf("INBOX@%d", sub), fmt.Sprintf("Upstream@%d", sub)}
+			if got := e.memberships(msg.ID); !slices.Equal(got, want) {
+				t.Errorf("memberships = %v, want %v", got, want)
+			}
+			if !errors.Is(first, errRefreshBinding) {
+				t.Errorf("first pass = %v, want errRefreshBinding", first)
+			}
+		})
+	}
+}

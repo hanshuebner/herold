@@ -701,6 +701,13 @@ func (w *accountWorker) ingestMessage(
 	if err := w.refreshBinding(ctx); err != nil {
 		return false, false, 0, 0, "", fmt.Errorf("%w: %w", errRefreshBinding, err)
 	}
+	// The parent's former label decides whether a stored message gets the
+	// account's label; it is read before anything is stored, so that a failed
+	// read leaves the message to be fetched again.
+	former, err := w.parentLabel(ctx)
+	if err != nil {
+		return false, false, 0, 0, "", fmt.Errorf("%w: %w", errRefreshBinding, err)
+	}
 	account := w.account()
 	principalID := store.PrincipalID(account.PrincipalID)
 
@@ -729,7 +736,7 @@ func (w *accountWorker) ingestMessage(
 		normID := mailparse.NormalizeMessageID(rawMsgID)
 		existing, lookupErr := w.opts.store.Meta().GetMessageByMessageIDHeader(ctx, principalID, normID)
 		if lookupErr == nil {
-			newMember, eid, embID, placeErr := w.placeExistingMessage(ctx, principalID, existing, heroldMailbox, msg)
+			newMember, eid, embID, placeErr := w.placeExistingMessage(ctx, principalID, existing, heroldMailbox, msg, former)
 			return false, newMember, eid, embID, heroldMailbox, placeErr
 		}
 		if !errors.Is(lookupErr, store.ErrNotFound) {
@@ -752,7 +759,7 @@ func (w *accountWorker) ingestMessage(
 	if rawMsgID == "" {
 		existing, lookupErr := w.opts.store.Meta().GetMessageByBlobHash(ctx, principalID, blobRef.Hash)
 		if lookupErr == nil {
-			newMember, eid, embID, placeErr := w.placeExistingMessage(ctx, principalID, existing, heroldMailbox, msg)
+			newMember, eid, embID, placeErr := w.placeExistingMessage(ctx, principalID, existing, heroldMailbox, msg, former)
 			return false, newMember, eid, embID, heroldMailbox, placeErr
 		}
 		if !errors.Is(lookupErr, store.ErrNotFound) {
@@ -884,7 +891,7 @@ func (w *accountWorker) ingestMessage(
 	// On lookup failure we still return isNew=true; mbID is known.
 
 	// Tag with the per-account provenance label (REQ-IMAP-IMP-100).
-	w.addProvenanceLabel(ctx, assignedMsgID)
+	w.addProvenanceLabel(ctx, assignedMsgID, former)
 
 	// Persist the spam-classification transparency record (REQ-FILT-66),
 	// mirroring protosmtp's persistLLMRecord. Fire-and-forget: RecordVerdict
@@ -917,6 +924,7 @@ func (w *accountWorker) placeExistingMessage(
 	existing store.Message,
 	heroldMailbox string,
 	msg mailparse.Message,
+	formerLabel store.MailboxID,
 ) (isNewMember bool, msgID store.MessageID, mbID store.MailboxID, err error) {
 	targetMB, mbErr := w.ensureMailbox(ctx, principalID, heroldMailbox)
 	if mbErr != nil {
@@ -924,7 +932,7 @@ func (w *accountWorker) placeExistingMessage(
 	}
 	// Tag with the per-account provenance label (REQ-IMAP-IMP-100); idempotent
 	// across the K folder placements of a multi-mailbox dedup.
-	w.addProvenanceLabel(ctx, existing.ID)
+	w.addProvenanceLabel(ctx, existing.ID, formerLabel)
 
 	attrs := w.mailboxAttrByID(ctx, principalID)
 
@@ -1875,7 +1883,8 @@ func (w *accountWorker) ensureProvenanceMailbox(ctx context.Context) error {
 // ignored, so backfilled and re-synced mail converge on a single membership.
 // A no-op when the provenance label has not been created yet (id zero) or the
 // message id is unknown. A stored message that is in the parent's label this
-// account had before a separation keeps its memberships as they are (re #644).
+// account had before a separation (former, zero when there is none) keeps its
+// memberships as they are (re #644).
 //
 // Flags are per-(message, mailbox) in the store, and AddMessageToMailbox
 // always starts a fresh membership unseen -- so without the mirror below, a
@@ -1887,16 +1896,9 @@ func (w *accountWorker) ensureProvenanceMailbox(ctx context.Context) error {
 // browsable (REQ-IMAP-IMP-100), not to carry independent read/unread
 // semantics, so it mirrors $seen from whatever other membership the message
 // already carries at the moment the label is attached.
-func (w *accountWorker) addProvenanceLabel(ctx context.Context, msgID store.MessageID) {
+func (w *accountWorker) addProvenanceLabel(ctx context.Context, msgID store.MessageID, former store.MailboxID) {
 	provID := w.opts.account.ProvenanceMailboxID
 	if provID == 0 || msgID == 0 {
-		return
-	}
-	former, err := w.parentLabel(ctx)
-	if err != nil {
-		w.opts.log.Warn("imapimport: failed to look up the parent's label",
-			slog.String("account_id", w.opts.account.ID),
-			slog.String("error", err.Error()))
 		return
 	}
 	if former != 0 {
