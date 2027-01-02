@@ -399,6 +399,11 @@ func (m *metadata) ListQueueItems(ctx context.Context, filter store.QueueFilter)
 	if !filter.CreatedBefore.IsZero() {
 		add("created_at_us < ?", usMicros(filter.CreatedBefore))
 	}
+	if filter.CursorID != 0 {
+		where = append(where, fmt.Sprintf("(created_at_us, id) < ($%d, $%d)", pos, pos+1))
+		args = append(args, usMicros(filter.CursorCreated), int64(filter.CursorID))
+		pos += 2
+	}
 	q := `SELECT ` + queueSelectColumnsPG + ` FROM queue`
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
@@ -3329,6 +3334,13 @@ func (m *metadata) ListAdminSubmissions(ctx context.Context, filter store.AdminS
 	}
 	if !filter.DateTo.IsZero() {
 		where = append(where, "created_at_us < "+bind(usMicros(filter.DateTo)))
+	}
+	if len(filter.EmailIDs) > 0 {
+		ids := make([]string, len(filter.EmailIDs))
+		for i, id := range filter.EmailIDs {
+			ids[i] = bind(int64(id))
+		}
+		where = append(where, "email_id IN ("+strings.Join(ids, ",")+")")
 	}
 	switch {
 	case filter.BeforeUs != 0 && filter.BeforeID != "":

@@ -55,9 +55,37 @@ func testMessageResearchSent(t *testing.T, s store.Store) {
 		t.Fatalf("InsertEmailSubmission: %v", err)
 	}
 
-	got, err := s.Meta().SearchAdminMessages(ctx, store.AdminMessageFilter{ExcludeSentCopies: true})
-	if err != nil || len(got) != 1 || got[0].Envelope.MessageID != "delivered@x" {
-		t.Fatalf("ExcludeSentCopies: %+v %v", got, err)
+	// Both messages share an instant; the keyset separates them.
+	got, err := s.Meta().SearchAdminMessages(ctx, store.AdminMessageFilter{
+		BeforeReceivedUs: all[0].ReceivedAt.UnixMicro(), BeforeID: all[0].MessageID,
+	})
+	if err != nil || len(got) != 1 || got[0].MessageID != all[1].MessageID {
+		t.Fatalf("message keyset: %+v %v", got, err)
+	}
+	named, err := s.Meta().ListAdminSubmissions(ctx, store.AdminSubmissionFilter{EmailIDs: []store.MessageID{all[0].MessageID}})
+	if err != nil || len(named) != 1 || named[0].EmailID != all[0].MessageID {
+		t.Fatalf("EmailIDs: %+v %v", named, err)
+	}
+	for range 3 {
+		if err := s.Meta().AppendSystemEvent(ctx, store.SystemEvent{At: base, Action: "smtp.accept"}); err != nil {
+			t.Fatalf("AppendSystemEvent: %v", err)
+		}
+	}
+	walkedEvents := map[store.SystemEventID]bool{}
+	ef := store.SystemEventFilter{ByTime: true, Limit: 1}
+	for {
+		evts, err := s.Meta().ListSystemEvents(ctx, ef)
+		if err != nil {
+			t.Fatalf("ListSystemEvents: %v", err)
+		}
+		if len(evts) == 0 || walkedEvents[evts[0].ID] {
+			break
+		}
+		walkedEvents[evts[0].ID] = true
+		ef.CursorAt, ef.CursorID = evts[0].At, evts[0].ID
+	}
+	if len(walkedEvents) != 3 {
+		t.Fatalf("event keyset walk: %v", walkedEvents)
 	}
 	got, err = s.Meta().SearchAdminMessages(ctx, store.AdminMessageFilter{IDs: []store.MessageID{all[0].MessageID}})
 	if err != nil || len(got) != 1 || got[0].MessageID != all[0].MessageID {
@@ -103,6 +131,22 @@ func testMessageResearchSent(t *testing.T, s store.Store) {
 		}); err != nil {
 			t.Fatalf("EnqueueMessage: %v", err)
 		}
+	}
+	var walkedQueue []string
+	qf := store.QueueFilter{ByCreated: true, Limit: 1}
+	for len(walkedQueue) < 5 {
+		items, err := s.Meta().ListQueueItems(ctx, qf)
+		if err != nil {
+			t.Fatalf("ListQueueItems: %v", err)
+		}
+		if len(items) == 0 {
+			break
+		}
+		walkedQueue = append(walkedQueue, string(items[0].EnvelopeID))
+		qf.CursorCreated, qf.CursorID = items[0].CreatedAt, items[0].ID
+	}
+	if got := strings.Join(walkedQueue, ","); got != "relay-2,relay-1,env-z" {
+		t.Fatalf("queue keyset walk: %s", got)
 	}
 	envs := func(f store.QueueFilter) string {
 		items, err := s.Meta().ListQueueItems(ctx, f)

@@ -78,6 +78,10 @@ func (m *metadata) ListSystemEvents(ctx context.Context, filter store.SystemEven
 		conds = append(conds, "actor_id = ?")
 		args = append(args, filter.ActorID)
 	}
+	if filter.CursorID != 0 {
+		conds = append(conds, "(ts, id) < (?, ?)")
+		args = append(args, usMicros(filter.CursorAt), int64(filter.CursorID))
+	}
 	if filter.BeforeID != 0 {
 		conds = append(conds, "id < ?")
 		args = append(args, int64(filter.BeforeID))
@@ -97,10 +101,14 @@ func (m *metadata) ListSystemEvents(ctx context.Context, filter store.SystemEven
 	}
 	args = append(args, limit)
 
+	order := "id DESC"
+	if filter.ByTime {
+		order = "ts DESC, id DESC"
+	}
 	q := `SELECT id, ts, action, actor_id, subject, remote_addr,
 	             outcome, message, domain, metadata_json
 	        FROM system_events` + where + `
-	       ORDER BY id DESC
+	       ORDER BY ` + order + `
 	       LIMIT ?`
 
 	rows, err := m.s.db.QueryContext(ctx, q, args...)

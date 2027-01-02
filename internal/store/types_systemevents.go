@@ -77,6 +77,11 @@ type SystemEventFilter struct {
 	Limit int
 	// BeforeID is the keyset cursor: return rows with ID < BeforeID.
 	BeforeID SystemEventID
+	// ByTime orders by (At, ID) descending. CursorAt and CursorID, set
+	// together, restrict to rows ordered after that position.
+	ByTime   bool
+	CursorAt time.Time
+	CursorID SystemEventID
 }
 
 // SystemEventEvictOptions controls one eviction pass.

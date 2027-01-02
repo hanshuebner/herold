@@ -1075,7 +1075,9 @@ const CurrentBackupVersion = 1
 // carries it.
 //
 // 139 — 0139_message_research_sent.sql (issue #648). Indexes only.
-const CurrentSchemaVersion = 139
+//
+// 140 — 0140_messages_received_at.sql (issue #648). Index only.
+const CurrentSchemaVersion = 140
 
 // Manifest is the metadata block written to <bundle>/manifest.json. It
 // summarises the backup so operators (and the verify subcommand) can

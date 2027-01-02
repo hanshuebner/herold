@@ -25,12 +25,6 @@ import (
 
 const mailboxAttrJunkBitPG = 16 // store.MailboxAttrJunk = 1 << 4
 
-// sentCopyExcluded leaves out the copy of a submitted message. A message
-// that delivery stored stays, also when a submission names it.
-const sentCopyExcluded = `NOT (m.ingest_source <> 'smtp' AND m.delivery_disposition = ''
-	AND EXISTS (SELECT 1 FROM jmap_email_submissions s
-	             WHERE s.email_id = m.id AND s.principal_id = m.principal_id))`
-
 func (m *metadata) SearchAdminMessages(ctx context.Context, filter store.AdminMessageFilter) ([]store.AdminMessageHit, error) {
 	// Fail closed: non-nil empty Domains means no access (REQ-ADM-307).
 	if filter.Domains != nil && len(filter.Domains) == 0 {
@@ -55,7 +49,12 @@ func (m *metadata) SearchAdminMessages(ctx context.Context, filter store.AdminMe
 		p++
 	}
 
-	if filter.BeforeReceivedUs != 0 {
+	switch {
+	case filter.BeforeReceivedUs != 0 && filter.BeforeID != 0:
+		conds = append(conds, fmt.Sprintf("(m.received_at_us, m.id) < ($%d, $%d)", p, p+1))
+		args = append(args, filter.BeforeReceivedUs, int64(filter.BeforeID))
+		p += 2
+	case filter.BeforeReceivedUs != 0:
 		addArg("m.received_at_us < $%d", filter.BeforeReceivedUs)
 	}
 	if !filter.DateFrom.IsZero() {
@@ -96,9 +95,6 @@ func (m *metadata) SearchAdminMessages(ctx context.Context, filter store.AdminMe
 			p++
 		}
 		conds = append(conds, "m.id IN ("+strings.Join(ids, ",")+")")
-	}
-	if filter.ExcludeSentCopies {
-		conds = append(conds, sentCopyExcluded)
 	}
 	if len(filter.Domains) > 0 {
 		placeholders := make([]string, len(filter.Domains))

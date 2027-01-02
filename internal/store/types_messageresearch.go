@@ -129,9 +129,9 @@ type AdminMessageFilter struct {
 	ReferencesMessageID string
 	// IDs, when non-empty, restricts to these messages.
 	IDs []MessageID
-	// ExcludeSentCopies leaves out the copy of a submitted message: a
-	// message an EmailSubmission names that was not stored by delivery.
-	ExcludeSentCopies bool
+	// BeforeID, with BeforeReceivedUs, restricts to rows ordered after
+	// (BeforeReceivedUs, BeforeID).
+	BeforeID MessageID
 }
 
 // AdminSubmissionFilter pages ListAdminSubmissions, newest first by
@@ -143,6 +143,9 @@ type AdminSubmissionFilter struct {
 	// with BeforeID set, to rows ordered after (BeforeUs, BeforeID).
 	BeforeUs int64
 	BeforeID string
+	// EmailIDs, when non-empty, restricts to submissions naming one of
+	// these messages.
+	EmailIDs []MessageID
 	// Limit caps the result set (default and max 500).
 	Limit int
 }

@@ -327,6 +327,10 @@ type QueueFilter struct {
 	// ByCreated orders by (CreatedAt, ID) descending. It overrides Newest
 	// and does not combine with AfterID.
 	ByCreated bool
+	// CursorCreated and CursorID, set together, restrict to rows ordered
+	// after that position in the ByCreated order.
+	CursorCreated time.Time
+	CursorID      QueueItemID
 	// Newest, when true, orders the result set by id DESC instead of the
 	// default id ASC before applying Limit — i.e. the newest matching
 	// rows rather than the oldest. The scheduler poll and Cancel rely on

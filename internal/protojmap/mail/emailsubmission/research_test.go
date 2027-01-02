@@ -11,8 +11,15 @@ import (
 
 // TestExternalSubmission_RecordsHost checks that the server used for an
 // external submission is stored with it (REQ-ADM-306).
-func TestExternalSubmission_RecordsHost(t *testing.T) {
-	st := openSQLiteStore(t)
+func TestExternalSubmission_RecordsHost_SQLite(t *testing.T) {
+	testRecordsHost(t, openSQLiteStore(t))
+}
+
+func TestExternalSubmission_RecordsHost_Postgres(t *testing.T) {
+	testRecordsHost(t, openPostgresStore(t))
+}
+
+func testRecordsHost(t *testing.T, st store.Store) {
 	f := park(t, st, nil)
 	describe := func() substate.Detail {
 		rows, err := st.Meta().ListAdminSubmissions(context.Background(), store.AdminSubmissionFilter{})
