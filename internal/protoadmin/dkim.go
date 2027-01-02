@@ -69,10 +69,9 @@ func (s *Server) handleGenerateDKIMKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Default to Ed25519 (smaller, faster, RFC 8463). A later wave may expose
-	// the algorithm as a request body parameter; for now it is fixed so the
-	// endpoint stays zero-body (a bare POST triggers the rotate).
-	alg := store.DKIMAlgorithmEd25519SHA256
+	// RSA, which every receiver evaluates; Gmail reports an Ed25519 key
+	// (RFC 8463) as "no key" (re #649).
+	alg := store.DKIMAlgorithmRSASHA256
 	selector, err := s.opts.DKIMKeyManager.GenerateKey(r.Context(), name, alg)
 	if err != nil {
 		s.loggerFrom(r.Context()).Error("protoadmin.dkim.generate_failed",

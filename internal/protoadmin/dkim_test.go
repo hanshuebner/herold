@@ -6,15 +6,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/emersion/go-msgauth/dkim"
+
 	"github.com/hanshuebner/herold/internal/clock"
 	"github.com/hanshuebner/herold/internal/directory"
 	"github.com/hanshuebner/herold/internal/directoryoidc"
+	"github.com/hanshuebner/herold/internal/mailauth/keymgmt"
+	"github.com/hanshuebner/herold/internal/maildkim"
 	"github.com/hanshuebner/herold/internal/protoadmin"
 	"github.com/hanshuebner/herold/internal/store"
 	"github.com/hanshuebner/herold/internal/storesqlite/sqlitetest"
@@ -38,9 +43,14 @@ type dkimTestHarness struct {
 // the store so the handler's subsequent GetActiveDKIMKey reads work.
 type stubDKIMManager struct {
 	meta store.Metadata
+	// real, when set, answers in place of the stub.
+	real *keymgmt.Manager
 }
 
 func (m *stubDKIMManager) GenerateKey(ctx context.Context, domain string, alg store.DKIMAlgorithm) (string, error) {
+	if m.real != nil {
+		return m.real.GenerateKey(ctx, domain, alg)
+	}
 	selector := "testsel-" + domain
 	return selector, m.meta.UpsertDKIMKey(ctx, store.DKIMKey{
 		Domain:        domain,
@@ -52,7 +62,10 @@ func (m *stubDKIMManager) GenerateKey(ctx context.Context, domain string, alg st
 	})
 }
 
-func (m *stubDKIMManager) PublishedRecord(_ context.Context, key store.DKIMKey) (string, error) {
+func (m *stubDKIMManager) PublishedRecord(ctx context.Context, key store.DKIMKey) (string, error) {
+	if m.real != nil {
+		return m.real.PublishedRecord(ctx, key)
+	}
 	return "v=DKIM1; k=ed25519; p=" + key.PublicKeyB64, nil
 }
 
@@ -205,6 +218,51 @@ func TestDKIM_GenerateAndList(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("generated selector %q not found in list", genOut.Selector)
+	}
+}
+
+// A generated key is RSA, which receivers without RFC 8463 support evaluate
+// (re #649): the published record verifies a message signed with the key.
+func TestDKIM_GeneratedKeyIsRSA(t *testing.T) {
+	h := newDKIMTestHarness(t, true)
+	clk := clock.NewReal()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	h.stub.real = keymgmt.NewManager(h.fs.Meta(), log, clk, nil)
+	h.createDomain("dkim.example.com")
+
+	res, buf := h.do("POST", "/api/v1/domains/dkim.example.com/dkim", nil)
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("generate dkim: %d: %s", res.StatusCode, buf)
+	}
+	var out struct {
+		Selector  string `json:"selector"`
+		Algorithm string `json:"algorithm"`
+		TXTRecord string `json:"txt_record"`
+	}
+	if err := json.Unmarshal(buf, &out); err != nil {
+		t.Fatalf("decode: %v: %s", err, buf)
+	}
+	if out.Algorithm != "rsa-sha256" || !strings.HasPrefix(out.TXTRecord, "v=DKIM1; k=rsa; p=") {
+		t.Fatalf("algorithm %q, record %q; want RSA", out.Algorithm, out.TXTRecord)
+	}
+	signed, err := maildkim.NewSigner(h.stub.real, log, clk).Sign(context.Background(), "dkim.example.com",
+		[]byte("From: a@dkim.example.com\r\nSubject: test\r\n\r\nbody\r\n"))
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	if !bytes.Contains(signed, []byte("a=rsa-sha256")) {
+		t.Errorf("signature is not rsa-sha256: %s", signed)
+	}
+	checks, err := dkim.VerifyWithOptions(bytes.NewReader(signed), &dkim.VerifyOptions{
+		LookupTXT: func(name string) ([]string, error) {
+			if want := out.Selector + "._domainkey.dkim.example.com"; name != want {
+				return nil, fmt.Errorf("lookup of %q, want %q", name, want)
+			}
+			return []string{out.TXTRecord}, nil
+		},
+	})
+	if err != nil || len(checks) != 1 || checks[0].Err != nil {
+		t.Fatalf("verify: %v, %+v", err, checks)
 	}
 }
 

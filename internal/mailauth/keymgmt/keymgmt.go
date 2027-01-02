@@ -244,13 +244,7 @@ func encodePrivatePEM(priv crypto.Signer) (string, error) {
 //   - RSA (RFC 6376 §3.6.1): SubjectPublicKeyInfo (PKIX), which is what
 //     `x509.MarshalPKIXPublicKey` produces.
 //   - Ed25519 (RFC 8463 §3): the **raw 32-byte public key**, NOT
-//     SubjectPublicKeyInfo / PKCS#8. Verifiers that follow RFC 8463
-//     (Gmail, Microsoft, Apple) treat an SPKI-wrapped Ed25519 `p=` as
-//     "no key" and return `dkim=neutral`.
-//
-// Earlier revisions of this function emitted SPKI for both algorithms;
-// outbound mail from herold therefore got `dkim=neutral (no key)` at
-// Gmail. The fix splits the encoding by alg.
+//     SubjectPublicKeyInfo / PKCS#8.
 func encodePublicB64(pub crypto.PublicKey) (string, error) {
 	switch k := pub.(type) {
 	case ed25519.PublicKey:
