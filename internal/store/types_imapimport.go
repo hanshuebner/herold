@@ -76,6 +76,10 @@ const (
 	IMAPImportFlagSeen IMAPImportSyncedFlags = 1 << iota
 	// IMAPImportFlagFlagged corresponds to the IMAP \Flagged flag.
 	IMAPImportFlagFlagged
+	// IMAPImportFlagDeletionPending records that the upstream copy is flagged
+	// \Deleted and its removal waits for the message to reach the account's
+	// owner (re #644).
+	IMAPImportFlagDeletionPending
 )
 
 // HasSeen reports whether the \Seen flag is set.

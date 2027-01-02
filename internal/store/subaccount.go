@@ -622,8 +622,7 @@ func ImportedMessageAwaitsMove(ctx context.Context, st Store, acc IMAPImportAcco
 	mig, err := st.Meta().GetSubAccountMigrationByIdentity(ctx, acc.IdentityID)
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
-	}
-	if err != nil {
+	} else if err != nil {
 		return false, err
 	}
 	if mig.Status == SubAccountMigrationStatusDone {

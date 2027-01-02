@@ -521,8 +521,8 @@ func (w *accountWorker) reconcileMessageFlags(ctx context.Context, conn Conn, ac
 		views = append(views, rowView{
 			ms:              r,
 			upstream:        upstreamSynced,
-			localChanged:    heroldSynced != r.LastSyncedFlags,
-			upstreamChanged: upstreamSynced != r.LastSyncedFlags,
+			localChanged:    heroldSynced != r.LastSyncedFlags&^store.IMAPImportFlagDeletionPending,
+			upstreamChanged: upstreamSynced != r.LastSyncedFlags&^store.IMAPImportFlagDeletionPending,
 		})
 	}
 	if len(views) == 0 {
@@ -545,7 +545,7 @@ func (w *accountWorker) reconcileMessageFlags(ctx context.Context, conn Conn, ac
 			// Do NOT update last_synced — retry next tick. REQ-IMAP-IMP-42.
 			continue
 		}
-		v.ms.LastSyncedFlags = heroldSynced
+		v.ms.LastSyncedFlags = heroldSynced | v.ms.LastSyncedFlags&store.IMAPImportFlagDeletionPending
 		w.recordSyncedFlags(ctx, v.ms)
 		observe.IMAPImportFlagsPropagatedTotal.WithLabelValues(account.ID, "up").Inc()
 		// Mirror to live snapshot counter (REQ-IMAP-IMP-65).
@@ -586,7 +586,7 @@ func (w *accountWorker) reconcileMessageFlags(ctx context.Context, conn Conn, ac
 	applied := w.applyUpstreamFlagsToHerold(ctx, account, views[proposers[0]].ms, combined, heroldMsg)
 	for _, i := range proposers {
 		v := &views[i]
-		v.ms.LastSyncedFlags = applied
+		v.ms.LastSyncedFlags = applied | v.ms.LastSyncedFlags&store.IMAPImportFlagDeletionPending
 		w.recordSyncedFlags(ctx, v.ms)
 	}
 	observe.IMAPImportFlagsPropagatedTotal.WithLabelValues(account.ID, "down").Inc()

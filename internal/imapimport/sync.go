@@ -521,7 +521,7 @@ func (w *accountWorker) fetchAndIngest(
 			// from here (the flag was set afterwards, before expunge), drop
 			// that folder's membership now.
 			if ms, found, gerr := w.opts.store.Meta().GetIMAPImportMessageState(ctx, account.ID, upstreamFolder, uint32(fm.UID)); gerr == nil && found {
-				w.removeMessageStateMembership(ctx, ms)
+				w.removeDeletedUpstream(ctx, ms)
 			}
 			continue
 		}
@@ -1389,6 +1389,16 @@ func (w *accountWorker) stripInboxMembershipsForJunk(ctx context.Context, pid st
 	}
 }
 
+// removeDeletedUpstream removes the membership of a copy flagged \Deleted
+// upstream. The row records the deletion first: a removal that waits for the
+// message to be moved is retried from the row by reconcileExpungedMessages,
+// since a CONDSTORE upstream reports the flag change once (re #644).
+func (w *accountWorker) removeDeletedUpstream(ctx context.Context, ms store.IMAPImportMessageState) {
+	ms.LastSyncedFlags |= store.IMAPImportFlagDeletionPending
+	w.recordSyncedFlags(ctx, ms)
+	w.removeMessageStateMembership(ctx, ms)
+}
+
 // removeMessageStateMembership removes the mailbox membership ms recorded
 // and deletes the message_state row itself. Used when the source folder no
 // longer claims the message: an upstream \Deleted flag or an upstream
@@ -1673,6 +1683,8 @@ func (w *accountWorker) reconcileExpungedMessages(ctx context.Context, upstreamF
 	for _, s := range states {
 		if !present[s.UpstreamUID] {
 			missing = append(missing, s)
+		} else if s.LastSyncedFlags&store.IMAPImportFlagDeletionPending != 0 {
+			w.removeMessageStateMembership(ctx, s)
 		}
 	}
 	if len(missing) == 0 {

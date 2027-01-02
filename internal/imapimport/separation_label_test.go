@@ -673,3 +673,167 @@ func TestIngestRetriedAfterLabelLookupFailure(t *testing.T) {
 		})
 	}
 }
+
+// condStore is the upstream of a server with CONDSTORE (RFC 7162), which the
+// in-process server lacks: a flag change gets a new mod-sequence, noticed at
+// SELECT, and CHANGEDSINCE reports it once the caller's mod-sequence is older.
+type condStore struct {
+	highest uint64
+	flags   map[imap.UID]string
+	modseq  map[imap.UID]uint64
+}
+
+type condStoreConn struct {
+	Conn
+	srv *condStore
+}
+
+func (c condStoreConn) Caps() imap.CapSet {
+	caps := imap.CapSet{imap.CapCondStore: {}}
+	for k := range c.Conn.Caps() {
+		caps[k] = struct{}{}
+	}
+	return caps
+}
+
+func (c condStoreConn) Select(ctx context.Context, mailbox string) (selectInfo, error) {
+	si, err := c.Conn.Select(ctx, mailbox)
+	if err != nil {
+		return si, err
+	}
+	uids, err := c.Conn.UIDSearchSince(ctx, time.Time{})
+	if err != nil {
+		return si, err
+	}
+	all, err := c.Conn.UIDFetchFlagsMulti(ctx, uids)
+	if err != nil {
+		return si, err
+	}
+	for _, f := range all {
+		flags := slices.Clone(f.Flags)
+		slices.Sort(flags)
+		if now := fmt.Sprint(flags); now != c.srv.flags[f.UID] {
+			c.srv.highest++
+			c.srv.flags[f.UID], c.srv.modseq[f.UID] = now, c.srv.highest
+		}
+	}
+	si.HighestModSeq = c.srv.highest
+	return si, nil
+}
+
+func (c condStoreConn) UIDFetchFlagsChangedSince(ctx context.Context, since uint64) ([]uidFlags, error) {
+	var uids []imap.UID
+	for uid, m := range c.srv.modseq {
+		if m > since {
+			uids = append(uids, uid)
+		}
+	}
+	if len(uids) == 0 {
+		return nil, nil
+	}
+	return c.Conn.UIDFetchFlagsMulti(ctx, uids)
+}
+
+// pass runs one sync round over a fresh connection to a CONDSTORE upstream.
+func (e *labelEnv) pass(srv *condStore) {
+	e.t.Helper()
+	ctx := context.Background()
+	conn := e.dial()
+	defer conn.Close()
+	w := e.worker(e.ha.Store)
+	// A session creates the label before its first round.
+	if err := w.ensureProvenanceMailbox(ctx); err != nil {
+		e.t.Fatalf("ensureProvenanceMailbox: %v", err)
+	}
+	if err := w.syncAllFolders(ctx, condStoreConn{conn, srv}); err != nil {
+		e.t.Fatalf("syncAllFolders: %v", err)
+	}
+}
+
+func (e *labelEnv) dial() Conn {
+	e.t.Helper()
+	host, port := parseAddr(e.ts.ImplicitAddr)
+	conn, err := (&fakeDialer{ts: e.ts}).Dial(context.Background(), dialParams{
+		Host: host, Port: port, TLSMode: "implicit",
+		Username: labelUser, AuthMethod: "password", CredentialPlaintext: "pw",
+	})
+	if err != nil {
+		e.t.Fatalf("Dial: %v", err)
+	}
+	return conn
+}
+
+// flagDeleted flags the upstream message \Deleted and leaves it unexpunged.
+func (e *labelEnv) flagDeleted(uid imap.UID) {
+	e.t.Helper()
+	ctx := context.Background()
+	conn := e.dial()
+	defer conn.Close()
+	if _, err := conn.SelectReadWrite(ctx, "INBOX"); err != nil {
+		e.t.Fatalf("SelectReadWrite: %v", err)
+	}
+	if err := conn.UIDStoreFlags(ctx, uid, imap.StoreFlagsAdd, []imap.Flag{imap.FlagDeleted}); err != nil {
+		e.t.Fatalf("UIDStoreFlags: %v", err)
+	}
+}
+
+// A \Deleted flag that a CONDSTORE upstream reports while the message awaits
+// its move is applied after the move (re #644).
+func TestDeletedFlagWhileMessageAwaitsMove(t *testing.T) {
+	for _, backend := range labelBackends() {
+		for _, when := range []string{"separating", "undoing"} {
+			t.Run(backend+"/"+when, func(t *testing.T) { testDeletedFlagWhileMessageAwaitsMove(t, backend, when) })
+		}
+	}
+}
+
+func testDeletedFlagWhileMessageAwaitsMove(t *testing.T, backend, when string) {
+	ctx := context.Background()
+	e := newLabelEnv(t, backend)
+	srv := &condStore{flags: map[imap.UID]string{}, modseq: map[imap.UID]uint64{}}
+	uid := e.append("held644@test")
+	e.pass(srv)
+	held, err := e.meta.GetMessageByMessageIDHeader(ctx, e.parent, "held644@test")
+	if err != nil {
+		t.Fatalf("message after the first pass: %v", err)
+	}
+
+	var finish func()
+	if when == "undoing" {
+		sub := e.separate()
+		if err := store.RemoveSubAccount(ctx, interruptedRebind{e.ha.Store}, sub, false); err == nil {
+			t.Fatal("RemoveSubAccount = nil, want the interruption")
+		}
+		finish = func() {
+			if err := store.RemoveSubAccount(ctx, e.ha.Store, sub, false); err != nil {
+				t.Fatalf("RemoveSubAccount: %v", err)
+			}
+		}
+	} else {
+		mig, err := store.SeparateIdentity(ctx, e.ha.Store, e.parent, labelIdentity)
+		if err != nil {
+			t.Fatalf("SeparateIdentity: %v", err)
+		}
+		finish = func() {
+			if _, err := store.RunSubAccountMigration(ctx, e.ha.Store, mig.ID); err != nil {
+				t.Fatalf("RunSubAccountMigration: %v", err)
+			}
+		}
+	}
+
+	e.flagDeleted(uid)
+	e.pass(srv)
+	finish()
+	e.pass(srv)
+
+	if when == "undoing" {
+		want := []string{fmt.Sprintf("label644@external.test/Upstream@%d", e.parent)}
+		if got := e.memberships(held.ID); !slices.Equal(got, want) {
+			t.Errorf("memberships = %v, want %v", got, want)
+		}
+		return
+	}
+	if _, err := e.meta.GetMessage(ctx, held.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("message deleted upstream: memberships %v, err %v; want not found", e.memberships(held.ID), err)
+	}
+}

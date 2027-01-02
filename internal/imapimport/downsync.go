@@ -117,8 +117,13 @@ func (w *accountWorker) applyUpstreamFlagChange(ctx context.Context, conn Conn, 
 		// longer claims it, so drop the membership and state row now rather
 		// than waiting for the eventual EXPUNGE. Bypasses the normal
 		// \Seen/\Flagged reconcile below entirely.
-		w.removeMessageStateMembership(ctx, ms)
+		w.removeDeletedUpstream(ctx, ms)
 		return
+	}
+	if ms.LastSyncedFlags&store.IMAPImportFlagDeletionPending != 0 {
+		// The \Deleted flag was taken back before the removal was due.
+		ms.LastSyncedFlags &^= store.IMAPImportFlagDeletionPending
+		w.recordSyncedFlags(ctx, ms)
 	}
 
 	upstreamSynced := syncedFlagsFromIMAP(cf.Flags)
