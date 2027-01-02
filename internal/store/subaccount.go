@@ -621,7 +621,15 @@ func soleImportClaim(ctx context.Context, st Store, acc IMAPImportAccount, label
 func ImportedMessageAwaitsMove(ctx context.Context, st Store, acc IMAPImportAccount, msg Message) (bool, error) {
 	mig, err := st.Meta().GetSubAccountMigrationByIdentity(ctx, acc.IdentityID)
 	if errors.Is(err, ErrNotFound) {
-		return false, nil
+		// SeparateIdentity moves the account before it records the migration.
+		owner, err := st.Meta().GetPrincipalByID(ctx, acc.PrincipalID)
+		if err != nil {
+			return false, err
+		}
+		if owner.Kind != PrincipalKindSubAccount || owner.ParentPrincipalID != msg.PrincipalID {
+			return false, nil
+		}
+		mig = SubAccountMigration{ParentPrincipalID: owner.ParentPrincipalID}
 	} else if err != nil {
 		return false, err
 	}

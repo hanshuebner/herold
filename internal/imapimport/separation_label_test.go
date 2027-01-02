@@ -778,13 +778,25 @@ func (e *labelEnv) flagDeleted(uid imap.UID) {
 }
 
 // A \Deleted flag that a CONDSTORE upstream reports while the message awaits
-// its move is applied after the move (re #644).
+// its move is applied after the move (re #644). "unrecorded" is the moment of a
+// separation between the account's move and the migration row.
 func TestDeletedFlagWhileMessageAwaitsMove(t *testing.T) {
 	for _, backend := range labelBackends() {
-		for _, when := range []string{"separating", "undoing"} {
+		for _, when := range []string{"separating", "unrecorded", "undoing"} {
 			t.Run(backend+"/"+when, func(t *testing.T) { testDeletedFlagWhileMessageAwaitsMove(t, backend, when) })
 		}
 	}
+}
+
+// unrecorded is a store that has no migration row yet.
+type unrecorded struct{ store.Store }
+
+func (s unrecorded) Meta() store.Metadata { return unrecordedMeta{s.Store.Meta()} }
+
+type unrecordedMeta struct{ store.Metadata }
+
+func (unrecordedMeta) GetSubAccountMigrationByIdentity(context.Context, string) (store.SubAccountMigration, error) {
+	return store.SubAccountMigration{}, store.ErrNotFound
 }
 
 func testDeletedFlagWhileMessageAwaitsMove(t *testing.T, backend, when string) {
@@ -822,7 +834,14 @@ func testDeletedFlagWhileMessageAwaitsMove(t *testing.T, backend, when string) {
 	}
 
 	e.flagDeleted(uid)
-	e.pass(srv)
+	if when == "unrecorded" {
+		real := e.ha.Store
+		e.ha.Store = unrecorded{real}
+		e.pass(srv)
+		e.ha.Store = real
+	} else {
+		e.pass(srv)
+	}
 	finish()
 	e.pass(srv)
 
