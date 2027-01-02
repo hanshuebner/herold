@@ -96,6 +96,10 @@ type retrySubmissionProperties struct {
 	// FromAddrs are the From addresses checked when the submission was
 	// accepted.
 	FromAddrs []string `json:"fromAddrs,omitempty"`
+	// SubmitHost is the external server of the latest relay attempt and
+	// MessageID the Message-ID of the submitted message.
+	SubmitHost string `json:"submitHost,omitempty"`
+	MessageID  string `json:"messageId,omitempty"`
 }
 
 // retryRecipientOutcome mirrors the emailsubmission package's
@@ -649,6 +653,7 @@ func (r *Retryer) retryRow(ctx context.Context, row store.EmailSubmissionRow) (l
 
 	// Mark the attempt ahead of it; without the mark nothing is sent.
 	props.Attempting = true
+	props.SubmitHost = sub.SubmitHost
 	if !r.write(ctx, row, rowWrite{held: true, undo: row.UndoStatus, props: props}) {
 		return false
 	}

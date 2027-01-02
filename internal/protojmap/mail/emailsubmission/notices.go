@@ -31,7 +31,7 @@ func AbandonNotifier(st store.Store, clk clock.Clock) func(context.Context, stor
 
 // setRecipientOutcomes records each recipient's result and marks the notice
 // as pending when one of them is refused.
-func (p *externalSubmissionProperties) setRecipientOutcomes(outcomes []extsubmit.RecipientOutcome) {
+func setRecipientOutcomes(p *externalSubmissionProperties, outcomes []extsubmit.RecipientOutcome) {
 	if len(outcomes) == 0 {
 		return
 	}
@@ -171,7 +171,7 @@ func (h *handlerSet) failDueExternalRelay(ctx context.Context, row store.EmailSu
 	for _, rcpt := range props.RcptTo {
 		failed = append(failed, extsubmit.RecipientOutcome{Rcpt: rcpt, Category: extsubmit.OutcomePermanent, Reply: diag})
 	}
-	props.setRecipientOutcomes(failed)
+	setRecipientOutcomes(&props, failed)
 	propsJSON, _ := json.Marshal(props)
 	claimed, err := h.store.Meta().ConcludeExternalRelay(ctx, row.ID, props.NoticePending, string(undoStatusFinal), propsJSON)
 	if err != nil {

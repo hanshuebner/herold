@@ -316,6 +316,17 @@ type QueueFilter struct {
 	// has no fail-closed contract -- callers only set it with a
 	// non-empty slice).
 	MessageIDs []string
+	// EnvelopeIDs, when non-empty, restricts to those submission groups.
+	EnvelopeIDs []EnvelopeID
+	// ExcludeSubmitted leaves out rows whose envelope an EmailSubmission
+	// row names. Used by message research (REQ-ADM-306).
+	ExcludeSubmitted bool
+	// CreatedFrom and CreatedBefore, when non-zero, bound CreatedAt
+	// (inclusive, exclusive).
+	CreatedFrom, CreatedBefore time.Time
+	// ByCreated orders by (CreatedAt, ID) descending. It overrides Newest
+	// and does not combine with AfterID.
+	ByCreated bool
 	// Newest, when true, orders the result set by id DESC instead of the
 	// default id ASC before applying Limit — i.e. the newest matching
 	// rows rather than the oldest. The scheduler poll and Cancel rely on

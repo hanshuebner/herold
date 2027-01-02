@@ -215,6 +215,7 @@ func Run(t *testing.T, f Factory) {
 		{"JMAPStatesIncrementAtomic", testJMAPStatesIncrementAtomic},
 		{"TLSRPTAppendAndRange", testTLSRPTAppendAndRange},
 		// -- Wave 2.2.5 JMAP persistence ---------------------------
+		{"MessageResearch_Sent", testMessageResearchSent},
 		{"EmailSubmission_InsertGet_Roundtrip", testEmailSubmissionInsertGetRoundtrip},
 		{"EmailSubmission_List_FilterByIdentity_FilterByUndoStatus_FilterByTimeRange", testEmailSubmissionListFilters},
 		{"EmailSubmission_UpdateUndoStatus_Reflected_OnGet", testEmailSubmissionUpdateUndoStatus},

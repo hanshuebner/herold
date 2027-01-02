@@ -2,7 +2,6 @@ package protoadmin
 
 import (
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -14,8 +13,11 @@ import (
 // handleMessageResearch serves GET /api/v1/admin/message-research.
 //
 // The endpoint is a retrospective per-message tracer (REQ-ADM-306). It joins
-// three sources and returns a flat timeline sorted newest-first:
+// four sources and returns a flat timeline sorted newest-first:
 //
+//   - "sent": one entry per EmailSubmission, with every envelope recipient
+//     and its outcome; the copy in Sent and the queue rows of the
+//     submission appear in this entry only (message_research_sent.go).
 //   - "received": messages accepted and stored, with envelope, the owning
 //     principal (principal_id and its resolved principal_email, re #226),
 //     the recorded-at-ingest delivery disposition (store.MessageDeliveryDisposition,
@@ -36,7 +38,7 @@ import (
 //
 // Operator scope (REQ-ADM-307): super-admins see everything; domain-scoped
 // operators see only messages whose local participant's domain is in their
-// managed set; callers with an unresolvable scope receive an empty result.
+// managed set (for "sent", the sender domain); callers with an unresolvable scope receive an empty result.
 //
 // Audit-logged per REQ-ADM-300.
 //
@@ -130,23 +132,61 @@ func (s *Server) handleMessageResearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Fetch limit+1 from each source to detect whether a next page exists.
-	fetchLimit := limit + 1
+	// The stores cap a fetch at 1000.
+	fetchLimit := min(limit+1, 1000)
+	// A source that fills its fetch holds older entries which were not
+	// read; the page ends at its oldest row.
+	var floor time.Time
+	truncated := func(n int, oldest time.Time) {
+		if n >= fetchLimit && oldest.After(floor) {
+			floor = oldest
+		}
+	}
+
+	// The queue has one upper bound: the cursor or date_to.
+	queueBefore := dateTo
+	if beforeUS != 0 {
+		if c := time.UnixMicro(beforeUS); queueBefore.IsZero() || c.Before(queueBefore) {
+			queueBefore = c
+		}
+	}
+
+	principalEmails := &principalEmailCache{s: s, emails: map[store.PrincipalID]string{}}
+
+	// --- Source 0: sent messages ---
+	sent, err := s.searchSent(r.Context(), sentQuery{
+		sender: sender, recipient: recipient, messageID: messageID,
+		dateFrom: dateFrom, dateTo: dateTo, beforeUS: beforeUS,
+		domains: senderDomains, limit: fetchLimit,
+	})
+	if err != nil {
+		s.writeStoreError(w, r, err)
+		return
+	}
+	if len(sent) > 0 {
+		truncated(len(sent), sent[len(sent)-1].at)
+	}
 
 	// --- Source 1: received messages ---
 	msgFilter := store.AdminMessageFilter{
-		Sender:           sender,
-		Recipient:        recipient,
-		MessageID:        messageID,
-		DateFrom:         dateFrom,
-		DateTo:           dateTo,
-		Domains:          msgDomains,
-		Limit:            fetchLimit,
-		BeforeReceivedUs: beforeUS,
+		Sender:            sender,
+		Recipient:         recipient,
+		MessageID:         messageID,
+		DateFrom:          dateFrom,
+		DateTo:            dateTo,
+		Domains:           msgDomains,
+		Limit:             fetchLimit,
+		BeforeReceivedUs:  beforeUS,
+		ExcludeSentCopies: true,
 	}
 	msgs, err := s.store.Meta().SearchAdminMessages(r.Context(), msgFilter)
 	if err != nil {
 		s.writeStoreError(w, r, err)
 		return
+	}
+
+	if len(msgs) > 0 {
+		truncated(len(msgs), msgs[len(msgs)-1].ReceivedAt)
 	}
 
 	// --- Source 2: SMTP system events ---
@@ -169,6 +209,16 @@ func (s *Server) handleMessageResearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(evts) > 0 {
+		oldest := evts[0].At
+		for _, ev := range evts {
+			if ev.At.Before(oldest) {
+				oldest = ev.At
+			}
+		}
+		truncated(len(evts), oldest)
+	}
+
 	// --- Source 3: outbound queue items ---
 	qFilter := store.QueueFilter{
 		SenderDomains:    senderDomains,
@@ -176,15 +226,20 @@ func (s *Server) handleMessageResearch(w http.ResponseWriter, r *http.Request) {
 		RcptToContains:   recipient,
 		Limit:            fetchLimit,
 		// Newest-first: message research queries the full queue
-		// history with no State restriction, so the default oldest-
-		// first fetch would silently drop every recent send/forward
-		// outcome once the queue table exceeds one page (re #143).
-		Newest: true,
+		// history with no State restriction (re #143).
+		ByCreated:        true,
+		CreatedFrom:      dateFrom,
+		CreatedBefore:    queueBefore,
+		ExcludeSubmitted: true,
 	}
 	qItems, err := s.store.Meta().ListQueueItems(r.Context(), qFilter)
 	if err != nil {
 		s.writeStoreError(w, r, err)
 		return
+	}
+
+	if len(qItems) > 0 {
+		truncated(len(qItems), qItems[len(qItems)-1].CreatedAt)
 	}
 
 	// Correlate relay/forward queue rows back to the received message(s)
@@ -218,15 +273,21 @@ func (s *Server) handleMessageResearch(w http.ResponseWriter, r *http.Request) {
 			ids = append(ids, id)
 		}
 		corrFilter := store.QueueFilter{
-			SenderDomains: senderDomains,
-			MessageIDs:    ids,
-			Limit:         fetchLimit,
-			Newest:        true,
+			SenderDomains:    senderDomains,
+			MessageIDs:       ids,
+			Limit:            fetchLimit,
+			ByCreated:        true,
+			CreatedFrom:      dateFrom,
+			CreatedBefore:    queueBefore,
+			ExcludeSubmitted: true,
 		}
 		corrItems, err := s.store.Meta().ListQueueItems(r.Context(), corrFilter)
 		if err != nil {
 			s.writeStoreError(w, r, err)
 			return
+		}
+		if len(corrItems) > 0 {
+			truncated(len(corrItems), corrItems[len(corrItems)-1].CreatedAt)
 		}
 		seen := make(map[store.QueueItemID]struct{}, len(qItems))
 		for _, qi := range qItems {
@@ -242,42 +303,16 @@ func (s *Server) handleMessageResearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// --- Build unified timeline ---
-	type entry struct {
-		at   time.Time
-		data map[string]any
-	}
-
-	var timeline []entry
-
-	// Resolve PrincipalID -> CanonicalEmail once per distinct principal
-	// rather than once per received row: a single operator search
-	// commonly returns many messages for the same handful of mailboxes.
-	principalEmails := make(map[store.PrincipalID]string)
-	resolvePrincipalEmail := func(pid store.PrincipalID) string {
-		if email, ok := principalEmails[pid]; ok {
-			return email
-		}
-		email := ""
-		if p, err := s.store.Meta().GetPrincipalByID(r.Context(), pid); err == nil {
-			email = p.CanonicalEmail
-		}
-		principalEmails[pid] = email
-		return email
-	}
+	var timeline []researchEntry
+	timeline = append(timeline, sent...)
 
 	for _, m := range msgs {
-		mailboxes := make([]map[string]any, len(m.Mailboxes))
-		for i, mb := range m.Mailboxes {
-			mailboxes[i] = map[string]any{
-				"name":    mb.Name,
-				"is_junk": mb.IsJunk,
-			}
-		}
+		mailboxes := mailboxesJSON(m.Mailboxes)
 		e := map[string]any{
 			"source":          "received",
 			"at":              m.ReceivedAt.UTC().Format(time.RFC3339Nano),
 			"principal_id":    uint64(m.PrincipalID),
-			"principal_email": resolvePrincipalEmail(m.PrincipalID),
+			"principal_email": principalEmails.get(r.Context(), m.PrincipalID),
 			// ingest_source / ingest_source_ref record which write path
 			// produced this row (re #143, maintainer finding #2): "smtp",
 			// "imap-import" (ref = the import account name),
@@ -306,19 +341,7 @@ func (s *Server) handleMessageResearch(w http.ResponseWriter, r *http.Request) {
 			// alongside Archive/Spam copies), and mailbox_name/is_junk
 			// alone misrepresent that.
 			"mailboxes": mailboxes,
-			"envelope": map[string]any{
-				"from":        m.Envelope.From,
-				"to":          m.Envelope.To,
-				"cc":          m.Envelope.Cc,
-				"bcc":         m.Envelope.Bcc,
-				"reply_to":    m.Envelope.ReplyTo,
-				"message_id":  m.Envelope.MessageID,
-				"in_reply_to": m.Envelope.InReplyTo,
-				"references":  m.Envelope.References,
-			},
-		}
-		if !m.Envelope.Date.IsZero() {
-			e["envelope"].(map[string]any)["date"] = m.Envelope.Date.UTC().Format(time.RFC3339)
+			"envelope":  envelopeJSON(m.Envelope),
 		}
 		if m.SpamVerdict != nil {
 			e["spam_verdict"] = *m.SpamVerdict
@@ -335,7 +358,7 @@ func (s *Server) handleMessageResearch(w http.ResponseWriter, r *http.Request) {
 		if m.SpamReason != nil {
 			e["spam_reason"] = *m.SpamReason
 		}
-		timeline = append(timeline, entry{at: m.ReceivedAt, data: e})
+		timeline = append(timeline, researchEntry{at: m.ReceivedAt, data: e})
 	}
 
 	for _, ev := range evts {
@@ -379,7 +402,7 @@ func (s *Server) handleMessageResearch(w http.ResponseWriter, r *http.Request) {
 		if !dateFrom.IsZero() && ev.At.Before(dateFrom) {
 			continue
 		}
-		timeline = append(timeline, entry{at: ev.At, data: e})
+		timeline = append(timeline, researchEntry{at: ev.At, data: e})
 	}
 
 	for _, qi := range qItems {
@@ -412,23 +435,10 @@ func (s *Server) handleMessageResearch(w http.ResponseWriter, r *http.Request) {
 		if !qi.LastAttemptAt.IsZero() {
 			e["last_attempt_at"] = qi.LastAttemptAt.UTC().Format(time.RFC3339)
 		}
-		timeline = append(timeline, entry{at: qi.CreatedAt, data: e})
+		timeline = append(timeline, researchEntry{at: qi.CreatedAt, data: e})
 	}
 
-	// Sort newest-first.
-	sort.Slice(timeline, func(i, j int) bool {
-		return timeline[i].at.After(timeline[j].at)
-	})
-
-	// Paginate: take first limit entries; compute next cursor from the oldest
-	// entry on the page.
-	var next *string
-	if len(timeline) > limit {
-		timeline = timeline[:limit]
-		oldest := timeline[limit-1].at.UnixMicro()
-		tok := strconv.FormatInt(oldest, 10)
-		next = &tok
-	}
+	timeline, next := pageResearch(timeline, limit, floor)
 
 	items := make([]map[string]any, len(timeline))
 	for i, e := range timeline {

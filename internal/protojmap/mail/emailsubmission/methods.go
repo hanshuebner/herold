@@ -893,7 +893,7 @@ func (s setHandler) processCreate(ctx context.Context, p store.Principal, raw js
 	// relay goroutine (re #108).
 	if s.h.externalRouter != nil && s.h.externalSubmit != nil &&
 		s.h.externalRouter.HasExternalSubmission(ctx, p.ID, in.IdentityID) {
-		return s.h.processCreateExternal(ctx, p, in.IdentityID, mid, in.EmailID, mailFrom, recipients, fromAddrs, threadID, now, sendAtUs)
+		return s.h.processCreateExternal(ctx, p, in.IdentityID, mid, in.EmailID, mailFrom, recipients, fromAddrs, msg.Envelope.MessageID, threadID, now, sendAtUs)
 	}
 
 	// REQ-PROTO-42 / re #74: the local queue only carries mail for
@@ -947,7 +947,15 @@ func (s setHandler) processCreate(ctx context.Context, p store.Principal, raw js
 		return jmapEmailSubmission{}, &setError{Type: "serverFail",
 			Description: fmt.Sprintf("queue submit: %s", err)}
 	}
+	// The envelope outlives the queue rows for message research
+	// (REQ-ADM-306).
+	propsJSON, _ := json.Marshal(externalSubmissionProperties{
+		RcptTo:    recipients,
+		MailFrom:  mailFrom,
+		MessageID: msg.Envelope.MessageID,
+	})
 	row := store.EmailSubmissionRow{
+		Properties:  propsJSON,
 		ID:          renderSubmissionID(envID),
 		EnvelopeID:  envID,
 		PrincipalID: p.ID,
@@ -1011,6 +1019,7 @@ func (h *handlerSet) processCreateExternal(
 	mailFrom string,
 	recipients []string,
 	fromAddrs []string,
+	messageID string,
 	threadID string,
 	now time.Time,
 	sendAtUs int64,
@@ -1063,6 +1072,10 @@ func (h *handlerSet) processCreateExternal(
 		MailFrom:   mailFrom,
 		Attempting: !scheduled,
 		FromAddrs:  fromAddrs,
+		MessageID:  messageID,
+	}
+	if !scheduled {
+		initProps.SubmitHost = cfg.SubmitHost
 	}
 	initPropsJSON, _ := json.Marshal(initProps)
 
@@ -1237,6 +1250,10 @@ func (h *handlerSet) relayExternal(
 		ExtState:  string(outcome.State),
 		ExtDiag:   outcome.Diagnostic,
 		FromAddrs: fromAddrs,
+		MessageID: messageIDOf(body),
+	}
+	if ok {
+		props.SubmitHost = cfg.SubmitHost
 	}
 
 	// Per-recipient reporting, DSN, and audit (re #511). Skipped for the
@@ -1254,7 +1271,7 @@ func (h *handlerSet) relayExternal(
 				})
 			}
 		}
-		props.setRecipientOutcomes(recipientOutcomes)
+		setRecipientOutcomes(&props, recipientOutcomes)
 	}
 	// The result is recorded ahead of the notice, which the retry loop
 	// delivers when this attempt cannot.

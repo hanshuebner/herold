@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/hanshuebner/herold/internal/extsubmit"
 	"github.com/hanshuebner/herold/internal/store"
+	substate "github.com/hanshuebner/herold/internal/submissionstate"
 )
 
 // jmapID is the wire form of a JMAP id.
@@ -131,44 +131,12 @@ func rowToJMAP(rows []store.QueueItem, identityID jmapID, emailID jmapID, thread
 	return sub
 }
 
-// externalRecipientOutcome is the JSON shape of one entry in
-// externalSubmissionProperties.RecipientOutcomes (re #511).
-type externalRecipientOutcome struct {
-	Accepted bool                   `json:"accepted"`
-	Reply    string                 `json:"reply,omitempty"`
-	Category extsubmit.OutcomeState `json:"category,omitempty"`
-}
-
-// externalSubmissionProperties is the JSON shape stored in
-// EmailSubmissionRow.Properties for external-submission rows. It carries the
-// per-recipient list and the diagnostic returned by extsubmit.Submitter so the
-// /get path can reconstruct deliveryStatus without touching the queue.
-type externalSubmissionProperties struct {
-	RcptTo   []string `json:"rcptTo,omitempty"`
-	ExtState string   `json:"extState,omitempty"`
-	ExtDiag  string   `json:"extDiag,omitempty"`
-	MailFrom string   `json:"mailFrom,omitempty"`
-	// RecipientOutcomes carries the per-recipient Accepted/Reply result
-	// (re #511), keyed by the RCPT TO address exactly as sent. Populated
-	// once the relay goroutine completes with per-recipient detail
-	// (extsubmit.Outcome.Recipients, or a uniform synthesis of a
-	// pre-RCPT failure across every recipient). Nil for rows written
-	// before this fix or while the relay is still in flight; /get falls
-	// back to the uniform ExtState-based rendering in that case.
-	RecipientOutcomes map[string]externalRecipientOutcome `json:"recipientOutcomes,omitempty"`
-	// DSNBlobIDs holds the blob hash of every delivery-status
-	// notification message injected into the Inbox for a rejected
-	// recipient (re #511, RFC 8621 7.1 dsnBlobIds).
-	DSNBlobIDs []string `json:"dsnBlobIds,omitempty"`
-	// NoticePending marks a recorded result whose delivery status
-	// notification is not stored yet; the row stays held_for_reauth so the
-	// retry loop delivers it. Attempting marks a redelivery in progress.
-	NoticePending bool `json:"noticePending,omitempty"`
-	Attempting    bool `json:"attempting,omitempty"`
-	// FromAddrs are the From addresses checked when the submission was
-	// accepted; the relayed message names no other.
-	FromAddrs []string `json:"fromAddrs,omitempty"`
-}
+// externalRecipientOutcome and externalSubmissionProperties are the stored
+// shapes of EmailSubmissionRow.Properties, shared with message research.
+type (
+	externalRecipientOutcome     = substate.RecipientOutcome
+	externalSubmissionProperties = substate.Properties
+)
 
 // externalRowToJMAP converts an External=true EmailSubmissionRow into the
 // wire-form jmapEmailSubmission without consulting the queue. The
@@ -208,53 +176,26 @@ func externalRowToJMAP(r store.EmailSubmissionRow) jmapEmailSubmission {
 		for _, rcpt := range props.RcptTo {
 			var ds jmapDeliveryStatus
 			ds.Displayed = "unknown"
-			switch {
-			case r.HeldForReauth && !props.NoticePending && (!props.Attempting || props.ExtState != ""):
-				// Submission is parked waiting for the identity to recover.
-				// Expose queued/pending so clients know delivery is in progress
-				// rather than silently failed (re #70).
-				ds.Delivered = "queued"
-				ds.SMTPReply = "pending re-authentication"
-			case props.ExtState == "":
-				// Relay goroutine has not yet reported an outcome (re #108):
-				// the row was inserted by processCreateExternal before the
-				// background Submit call completes. Show "queued" so the client
-				// knows delivery is in progress and does not treat the
-				// submission as failed.
+			st, reply := substate.External(r, props, rcpt)
+			switch st {
+			case substate.StatusWaiting:
 				ds.Delivered = "queued"
 				ds.SMTPReply = "queued"
-			case props.RecipientOutcomes != nil:
-				// Per-recipient detail is available (re #511): a mixed
-				// outcome (one recipient delivered, another rejected)
-				// renders each recipient's own result rather than the
-				// whole-submission ExtState.
-				if ro, ok := props.RecipientOutcomes[rcpt]; ok {
-					if ro.Accepted {
-						ds.Delivered = "yes"
-						ds.SMTPReply = ro.Reply
-						if ds.SMTPReply == "" {
-							ds.SMTPReply = "250 ok"
-						}
-					} else {
-						ds.Delivered = "no"
-						ds.SMTPReply = ro.Reply
-						if ds.SMTPReply == "" {
-							ds.SMTPReply = props.ExtState
-						}
-					}
-				} else {
-					ds.Delivered = "unknown"
-					ds.SMTPReply = "unknown"
+				if r.HeldForReauth && reply == substate.ReplyReauth {
+					ds.SMTPReply = substate.ReplyReauth
 				}
-			case props.ExtState == "ok":
+			case substate.StatusAccepted:
 				ds.Delivered = "yes"
-				ds.SMTPReply = "250 ok"
-			default:
-				ds.Delivered = "no"
-				ds.SMTPReply = props.ExtDiag
+				ds.SMTPReply = reply
 				if ds.SMTPReply == "" {
-					ds.SMTPReply = props.ExtState
+					ds.SMTPReply = "250 ok"
 				}
+			case substate.StatusRefused:
+				ds.Delivered = "no"
+				ds.SMTPReply = reply
+			default:
+				ds.Delivered = "unknown"
+				ds.SMTPReply = "unknown"
 			}
 			sub.DeliveryStatus[rcpt] = ds
 		}

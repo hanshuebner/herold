@@ -1810,6 +1810,10 @@ type Metadata interface {
 	// callers paginate via filter.AfterID.
 	ListEmailSubmissions(ctx context.Context, principal PrincipalID, filter EmailSubmissionFilter) ([]EmailSubmissionRow, error)
 
+	// ListAdminSubmissions returns the submissions of all principals,
+	// newest first, for message research (REQ-ADM-306).
+	ListAdminSubmissions(ctx context.Context, filter AdminSubmissionFilter) ([]EmailSubmissionRow, error)
+
 	// UpdateEmailSubmissionUndoStatus replaces UndoStatus on the row
 	// identified by id. Returns ErrNotFound when the row is missing.
 	UpdateEmailSubmissionUndoStatus(ctx context.Context, id, undoStatus string) error

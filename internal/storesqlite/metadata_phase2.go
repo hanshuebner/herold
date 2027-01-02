@@ -405,11 +405,32 @@ func (m *metadata) ListQueueItems(ctx context.Context, filter store.QueueFilter)
 		where = append(where,
 			"lower(message_id) IN ("+strings.Join(placeholders, ",")+")")
 	}
+	if len(filter.EnvelopeIDs) > 0 {
+		ids := make([]string, len(filter.EnvelopeIDs))
+		for i, id := range filter.EnvelopeIDs {
+			args = append(args, string(id))
+			ids[i] = "?"
+		}
+		where = append(where, "envelope_id IN ("+strings.Join(ids, ",")+")")
+	}
+	if filter.ExcludeSubmitted {
+		where = append(where, "NOT EXISTS (SELECT 1 FROM jmap_email_submissions s WHERE s.envelope_id = queue.envelope_id)")
+	}
+	if !filter.CreatedFrom.IsZero() {
+		args = append(args, usMicros(filter.CreatedFrom))
+		where = append(where, "created_at_us >= ?")
+	}
+	if !filter.CreatedBefore.IsZero() {
+		args = append(args, usMicros(filter.CreatedBefore))
+		where = append(where, "created_at_us < ?")
+	}
 	q := `SELECT ` + queueSelectColumns + ` FROM queue`
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
-	if filter.Newest {
+	if filter.ByCreated {
+		q += " ORDER BY created_at_us DESC, id DESC LIMIT ?"
+	} else if filter.Newest {
 		q += " ORDER BY id DESC LIMIT ?"
 	} else {
 		q += " ORDER BY id ASC LIMIT ?"
@@ -3555,4 +3576,51 @@ func nullStringPtr(s *string) any {
 		return nil
 	}
 	return *s
+}
+
+// ListAdminSubmissions returns the submissions of all principals, newest
+// first (REQ-ADM-306).
+func (m *metadata) ListAdminSubmissions(ctx context.Context, filter store.AdminSubmissionFilter) ([]store.EmailSubmissionRow, error) {
+	limit := filter.Limit
+	if limit <= 0 || limit > 500 {
+		limit = 500
+	}
+	var where []string
+	var args []any
+	bind := func(v any) string {
+		args = append(args, v)
+		return "?"
+	}
+	if !filter.DateFrom.IsZero() {
+		where = append(where, "created_at_us >= "+bind(usMicros(filter.DateFrom)))
+	}
+	if !filter.DateTo.IsZero() {
+		where = append(where, "created_at_us < "+bind(usMicros(filter.DateTo)))
+	}
+	switch {
+	case filter.BeforeUs != 0 && filter.BeforeID != "":
+		us := bind(filter.BeforeUs)
+		where = append(where, "(created_at_us, id) < ("+us+", "+bind(filter.BeforeID)+")")
+	case filter.BeforeUs != 0:
+		where = append(where, "created_at_us < "+bind(filter.BeforeUs))
+	}
+	q := `SELECT ` + emailSubmissionSelectColumns + ` FROM jmap_email_submissions`
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	q += " ORDER BY created_at_us DESC, id DESC LIMIT " + bind(limit)
+	rows, err := m.s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+	var out []store.EmailSubmissionRow
+	for rows.Next() {
+		r, err := scanEmailSubmission(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }

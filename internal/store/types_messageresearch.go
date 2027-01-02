@@ -127,6 +127,24 @@ type AdminMessageFilter struct {
 	// thread the orphan's reply belongs to survived even though the
 	// ancestor's row did not.
 	ReferencesMessageID string
+	// IDs, when non-empty, restricts to these messages.
+	IDs []MessageID
+	// ExcludeSentCopies leaves out the copy of a submitted message: a
+	// message an EmailSubmission names that was not stored by delivery.
+	ExcludeSentCopies bool
+}
+
+// AdminSubmissionFilter pages ListAdminSubmissions, newest first by
+// (CreatedAtUs, ID).
+type AdminSubmissionFilter struct {
+	// DateFrom and DateTo bound CreatedAtUs (inclusive, exclusive).
+	DateFrom, DateTo time.Time
+	// BeforeUs, when non-zero, restricts to CreatedAtUs < BeforeUs, or
+	// with BeforeID set, to rows ordered after (BeforeUs, BeforeID).
+	BeforeUs int64
+	BeforeID string
+	// Limit caps the result set (default and max 500).
+	Limit int
 }
 
 // AdminMessageMailbox is one mailbox a message currently sits in, as
