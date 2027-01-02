@@ -75,6 +75,23 @@
 
   const handle = $derived(submissionStore.forIdentity(identity.id));
 
+  // What is awaited below belongs to the identity it was started for. The
+  // id is a derived value, so it changes only when another identity is shown.
+  const identityId = $derived(identity.id);
+  let destroyed = false;
+  /** Withdraws the open confirmation when its identity leaves the view. */
+  let question: AbortController | null = null;
+  $effect(() => {
+    void identityId;
+    return () => question?.abort();
+  });
+  onDestroy(() => {
+    destroyed = true;
+  });
+  function isShown(id: string): boolean {
+    return !destroyed && identityId === id;
+  }
+
   // Load submission status on mount (idempotent).
   $effect(() => {
     void handle.load();
@@ -235,6 +252,8 @@
       return;
     }
     saving = true;
+    const id = identity.id;
+    const target = handle;
     const body: SubmissionPutBody = {
       submit_auth_method: authMethod,
       submit_host: host.trim(),
@@ -244,12 +263,14 @@
       ...(authMethod === 'password' ? { password } : {}),
     };
     try {
-      await putSubmission(identity.id, body);
-      await handle.refresh();
+      await putSubmission(id, body);
+      await target.refresh();
       toast.show({ message: t('settings.submission.toast.saved'), timeoutMs: 4000 });
       onchange?.();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 422) {
+      if (!isShown(id)) {
+        toast.show({ message: describeSubmissionError(err), timeoutMs: 6000 });
+      } else if (err instanceof ApiError && err.status === 422) {
         // Probe failure — surface inline (REQ-MAIL-SUBMIT-03).
         const detail = err.detail as {
           type?: string;
@@ -263,7 +284,7 @@
       } else {
         if (err instanceof ApiError && err.status === 409) {
           // Saved or removed elsewhere while the connection was tested.
-          await showCurrentConfiguration();
+          await showCurrentConfiguration(target, id);
         }
         saveError = describeSubmissionError(err);
       }
@@ -285,9 +306,10 @@
    * Re-reads the configuration. The fields follow a configured one through the
    * pre-fill effect; a removed one leaves them at their defaults.
    */
-  async function showCurrentConfiguration(): Promise<void> {
-    await handle.refresh();
-    if (handle.data?.configured) {
+  async function showCurrentConfiguration(target: typeof handle, id: string): Promise<void> {
+    await target.refresh();
+    if (!isShown(id)) return;
+    if (target.data?.configured) {
       password = '';
     } else {
       resetFields();
@@ -295,33 +317,46 @@
   }
 
   async function remove(): Promise<void> {
+    const id = identity.id;
+    const target = handle;
+    question?.abort();
+    const asked = new AbortController();
+    question = asked;
     const ok = await confirm.ask({
       title: t('settings.submission.confirmRemoveTitle'),
       message: t('settings.submission.confirmRemoveMessage'),
       confirmLabel: t('settings.submission.confirmRemoveConfirm'),
       cancelLabel: t('settings.submission.confirmRemoveCancel'),
       kind: 'danger',
+      focusCancel: true,
+      signal: asked.signal,
     });
-    if (!ok) return;
+    if (!ok || asked.signal.aborted || !isShown(id)) return;
     removing = true;
     try {
-      await deleteSubmission(identity.id);
-      if (domainAuthoritative) {
-        useExternal = false;
+      await deleteSubmission(id);
+      if (isShown(id)) {
+        if (domainAuthoritative) {
+          useExternal = false;
+        }
+        resetFields();
+        probeError = null;
+        saveError = null;
       }
-      resetFields();
-      probeError = null;
-      saveError = null;
-      await handle.refresh();
+      await target.refresh();
       toast.show({ message: t('settings.submission.toast.removed'), timeoutMs: 4000 });
       onchange?.();
     } catch (err) {
       // The server answered, so the configuration may have changed there:
       // show what it holds now.
       if (err instanceof ApiError && err.status > 0) {
-        await showCurrentConfiguration();
+        await showCurrentConfiguration(target, id);
       }
-      saveError = describeSubmissionError(err);
+      if (isShown(id)) {
+        saveError = describeSubmissionError(err);
+      } else {
+        toast.show({ message: describeSubmissionError(err), timeoutMs: 6000 });
+      }
     } finally {
       removing = false;
     }
@@ -372,7 +407,9 @@
     testingSmtp = true;
     testSmtpResult = null;
     try {
-      testSmtpResult = await testSubmission(identity.id, { to: recipient });
+      const id = identity.id;
+      const result = await testSubmission(id, { to: recipient });
+      if (isShown(id)) testSmtpResult = result;
     } finally {
       testingSmtp = false;
     }
@@ -393,23 +430,27 @@
   async function testOAuthConnection(): Promise<void> {
     if (testingConnection) return;
     testingConnection = true;
+    const id = identity.id;
+    const selfEmail = identity.email;
+    const target = handle;
     try {
-      const result: TestSubmissionResult = await testSubmission(identity.id);
+      const result: TestSubmissionResult = await testSubmission(id);
       // Refresh the handle so the badge reflects any state change the
       // probe wrote (e.g. clearing auth-failed after a token refresh).
-      await handle.refresh();
+      await target.refresh();
+      if (!isShown(id)) return;
       await connectionTest.show({
         ok: result.ok,
         detail: result.detail,
-        serverHost: handle.data?.submit_host ?? undefined,
-        selfEmail: identity.email,
+        serverHost: target.data?.submit_host ?? undefined,
+        selfEmail,
         isOAuth: true,
         provider: oauthConfiguredProvider,
-        identityId: identity.id,
+        identityId: id,
       });
       // After the modal closes, refresh again in case the user completed
       // a re-auth popup flow which would have updated the stored token.
-      await handle.refresh();
+      await target.refresh();
       onchange?.();
     } finally {
       testingConnection = false;

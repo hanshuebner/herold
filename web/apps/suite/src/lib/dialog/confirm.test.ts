@@ -60,3 +60,22 @@ describe('confirm.ask', () => {
     expect(confirm.pending?.kind).toBe('danger');
   });
 });
+
+describe('confirm.ask with a signal', () => {
+  it('aborting withdraws the question', async () => {
+    const asked = new AbortController();
+    const promise = confirm.ask({ message: 'do it?', signal: asked.signal });
+    asked.abort();
+    await expect(promise).resolves.toBe(false);
+    expect(confirm.pending).toBeNull();
+  });
+
+  it('aborting an answered question leaves the next one open', async () => {
+    const asked = new AbortController();
+    void confirm.ask({ message: 'first', signal: asked.signal });
+    confirm.decide(true);
+    void confirm.ask({ message: 'second' });
+    asked.abort();
+    expect(confirm.pending?.message).toBe('second');
+  });
+});

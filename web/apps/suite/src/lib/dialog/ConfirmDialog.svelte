@@ -10,17 +10,20 @@
   let ctx = $derived(confirm.pending);
 
   // Focus the primary action when the dialog opens so Enter confirms
-  // and Escape (handled below) cancels. The shared Button does not
+  // (the cancel button when the request asks for it) and Escape (handled
+  // below) cancels. Closing returns the focus to the control that had it. The shared Button does not
   // expose a bindable element ref, so reach for it by test hook.
   $effect(() => {
-    if (ctx) {
-      requestAnimationFrame(() => {
-        const el = document.querySelector<HTMLButtonElement>(
-          '[data-testid="confirm-dialog-confirm"]',
-        );
-        el?.focus();
-      });
-    }
+    if (!ctx) return;
+    const opener = document.activeElement as HTMLElement | null;
+    const target = ctx.focusCancel ? 'confirm-dialog-cancel' : 'confirm-dialog-confirm';
+    const frame = requestAnimationFrame(() => {
+      document.querySelector<HTMLButtonElement>(`[data-testid="${target}"]`)?.focus();
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      if (opener?.isConnected) opener.focus();
+    };
   });
 
   // Capture-phase Escape handler so we close the dialog before the
@@ -55,7 +58,11 @@
       {/if}
       <p id="cd-message" class="body">{ctx.message}</p>
       <div class="actions">
-        <Button variant="secondary" onclick={() => confirm.decide(false)}>
+        <Button
+          variant="secondary"
+          testid="confirm-dialog-cancel"
+          onclick={() => confirm.decide(false)}
+        >
           {ctx.cancelLabel ?? 'Cancel'}
         </Button>
         <Button

@@ -231,6 +231,10 @@ The seed always provisions:
 - domain `example.local`
 - principals `admin@example.local`, `alice@example.local`,
   `filip@example.local`, `bob@example.local`
+- an active DKIM key for `example.local`, so the queue delivers local
+  mail such as the identity verification code
+- the alias `filip-route@example.local` for filip, for a second identity
+  next to the synthesised default one
 - password (all four): `testpass123...` — the three trailing dots
   are part of the password, not an ellipsis
 - a two-minute `[server.auth] oauth2_access_token_ttl` (re #358), so the

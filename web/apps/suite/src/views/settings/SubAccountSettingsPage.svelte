@@ -90,12 +90,15 @@
   {#if entry && identity}
     <h2>{entry.name}</h2>
     {#if hasExternalSubmission() && verified}
-      <IdentitySubmissionSection
-        {identity}
-        onchange={() => void importHandle?.refresh()}
-        focusPassword={repairing === 'smtp'}
-        onfocused={repairShown}
-      />
+      <!-- One instance per identity: form state stays with its identity. -->
+      {#key identity.id}
+  <IdentitySubmissionSection
+          {identity}
+          onchange={() => void importHandle?.refresh()}
+          focusPassword={repairing === 'smtp'}
+          onfocused={repairShown}
+        />
+      {/key}
     {/if}
     {#if showImport}
       <IdentityImportSection

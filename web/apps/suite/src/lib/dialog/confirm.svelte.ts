@@ -19,6 +19,10 @@ export interface ConfirmRequest {
   cancelLabel?: string;
   /** When 'danger', the confirm button uses the destructive style. */
   kind?: ConfirmKind;
+  /** Give the cancel button the initial focus, so Enter keeps things as they are. */
+  focusCancel?: boolean;
+  /** Aborting withdraws the question: it closes and resolves false. */
+  signal?: AbortSignal;
 }
 
 interface PendingState extends ConfirmRequest {
@@ -37,6 +41,9 @@ class ConfirmStore {
     }
     return new Promise<boolean>((resolve) => {
       this.pending = { ...req, resolve };
+      req.signal?.addEventListener('abort', () => {
+        if (this.pending?.resolve === resolve) this.decide(false);
+      });
     });
   }
 

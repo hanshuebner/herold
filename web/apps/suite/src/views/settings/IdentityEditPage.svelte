@@ -493,12 +493,15 @@
        wrong for a connectivity probe that takes a password. -->
   {#if showExternal && verified}
     <div bind:this={submissionEl}>
-      <IdentitySubmissionSection
-        {identity}
-        onchange={onSubmissionChange}
-        focusPassword={repairing === 'smtp'}
-        onfocused={repairShown}
-      />
+      <!-- One instance per identity: form state stays with its identity. -->
+      {#key identity.id}
+  <IdentitySubmissionSection
+          {identity}
+          onchange={onSubmissionChange}
+          focusPassword={repairing === 'smtp'}
+          onfocused={repairShown}
+        />
+      {/key}
     </div>
   {/if}
 

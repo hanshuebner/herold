@@ -1165,4 +1165,44 @@ describe('IdentitySubmissionSection route choice (re #647)', () => {
     expect(confirm.ask).not.toHaveBeenCalled();
     expect(screen.queryByTestId('submission-external-pending')).not.toBeInTheDocument();
   });
+
+  // The question is answered "yes" only after another identity is on screen.
+  for (const [control, open] of [
+    ['radio', () => localRadio()],
+    ['button', () => screen.getByRole('button', { name: 'Remove external configuration' })],
+  ] as const) {
+    it(`#647: a confirmation asked by the ${control} dies with its identity`, async () => {
+      configured();
+      let answer!: (ok: boolean) => void;
+      vi.mocked(confirm.ask).mockImplementationOnce(
+        () => new Promise<boolean>((resolve) => (answer = resolve)),
+      );
+      const { rerender } = render(IdentitySubmissionSection, { props: { identity: IDENTITY } });
+
+      await fireEvent.click(open());
+      const request = vi.mocked(confirm.ask).mock.calls[0]![0];
+      expect(request.focusCancel).toBe(true);
+      // The same identity in a fresh object leaves the question open.
+      await rerender({ identity: { ...IDENTITY } });
+      expect(request.signal!.aborted).toBe(false);
+      await rerender({ identity: { ...IDENTITY, id: 'ident-2' } });
+      expect(request.signal!.aborted).toBe(true);
+
+      answer(true);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(deleteSubmission).not.toHaveBeenCalled();
+    });
+  }
+
+  it('#647: leaving the section withdraws the question', async () => {
+    configured();
+    vi.mocked(confirm.ask).mockImplementationOnce(() => new Promise<boolean>(() => {}));
+    const { unmount } = render(IdentitySubmissionSection, { props: { identity: IDENTITY } });
+
+    await fireEvent.click(localRadio());
+    unmount();
+
+    expect(vi.mocked(confirm.ask).mock.calls[0]![0].signal!.aborted).toBe(true);
+  });
 });
