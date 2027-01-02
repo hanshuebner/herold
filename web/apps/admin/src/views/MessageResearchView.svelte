@@ -48,13 +48,6 @@
     return 'source-success';
   }
 
-  /** A 4xx or 5xx reply code opens an answer given by an SMTP server. The
-   * `refused` status also covers a final failure without one, such as an
-   * external server that could not be reached. */
-  function isSmtpAnswer(reply: string | undefined): boolean {
-    return /^[45]\d\d(?!\d)/.test(reply ?? '');
-  }
-
   function recipientStatusLabel(rcpt: SentRecipient, route: SentHit['route']): string {
     switch (rcpt.status) {
       case 'waiting': return t('messageResearch.recipientStatus.waiting');
@@ -63,7 +56,8 @@
           ? t('messageResearch.recipientStatus.acceptedExternal')
           : t('messageResearch.recipientStatus.accepted');
       case 'refused':
-        return isSmtpAnswer(rcpt.reply)
+        // `reply` is a remote server's answer; without one no server refused.
+        return rcpt.reply
           ? t('messageResearch.recipientStatus.refused')
           : t('messageResearch.recipientStatus.failed');
       case 'canceled': return t('messageResearch.recipientStatus.canceled');
@@ -420,10 +414,12 @@
             {:else if isSent(hit)}
               {@const note = externalNote(hit)}
               <div class="entry-body">
-                <div class="entry-row">
-                  <span class="entry-key">{t('messageResearch.field.from')}</span>
-                  <span class="entry-val mono-sm">{hit.envelope.from || hit.mail_from}</span>
-                </div>
+                {#if hit.envelope.from || hit.mail_from}
+                  <div class="entry-row">
+                    <span class="entry-key">{t('messageResearch.field.from')}</span>
+                    <span class="entry-val mono-sm">{hit.envelope.from || hit.mail_from}</span>
+                  </div>
+                {/if}
                 <div class="entry-row">
                   <span class="entry-key">{t('messageResearch.field.route')}</span>
                   <span class="entry-val">{routeLabel(hit.route)}</span>
@@ -438,12 +434,12 @@
                             <span class="mono-sm">{rcpt.address}</span>
                             <span class="chip {recipientStatusClass(rcpt.status)}">{recipientStatusLabel(rcpt, hit.route)}</span>
                           </div>
-                          {#if rcpt.reply && (rcpt.status === 'refused' || rcpt.status === 'waiting')}
+                          {#if (rcpt.reply || rcpt.reason) && (rcpt.status === 'refused' || rcpt.status === 'waiting')}
                             <div class="recipient-detail">
-                              {isSmtpAnswer(rcpt.reply)
+                              {rcpt.reply
                                 ? t('messageResearch.sent.reply')
                                 : t('messageResearch.sent.reason')}
-                              <span class={rcpt.status === 'refused' ? 'error-text' : 'mono-sm'}>{rcpt.reply}</span>
+                              <span class={rcpt.status === 'refused' ? 'error-text' : 'mono-sm'}>{rcpt.reply || rcpt.reason}</span>
                             </div>
                           {/if}
                           {#if rcpt.status === 'waiting' && rcpt.last_attempt_at}
@@ -494,10 +490,12 @@
             {:else if isSmtpEvent(hit)}
               <!-- SMTP event (accept/reject/defer at SMTP time) -->
               <div class="entry-body">
-                <div class="entry-row">
-                  <span class="entry-key">{t('messageResearch.field.action')}</span>
-                  <span class="entry-val mono-sm">{hit.action}</span>
-                </div>
+                {#if hit.action}
+                  <div class="entry-row">
+                    <span class="entry-key">{t('messageResearch.field.action')}</span>
+                    <span class="entry-val mono-sm">{hit.action}</span>
+                  </div>
+                {/if}
                 {#if hit.metadata?.mail_from}
                   <div class="entry-row">
                     <span class="entry-key">{t('messageResearch.field.from')}</span>
@@ -510,10 +508,12 @@
                     <span class="entry-val mono-sm">{hit.metadata.rcpt_to}</span>
                   </div>
                 {/if}
-                <div class="entry-row">
-                  <span class="entry-key">{t('messageResearch.field.outcome')}</span>
-                  <span class="chip {outcomeChipClass(hit.outcome)}">{hit.outcome}</span>
-                </div>
+                {#if hit.outcome}
+                  <div class="entry-row">
+                    <span class="entry-key">{t('messageResearch.field.outcome')}</span>
+                    <span class="chip {outcomeChipClass(hit.outcome)}">{hit.outcome}</span>
+                  </div>
+                {/if}
                 {#if hit.actor_id}
                   <div class="entry-row">
                     <span class="entry-key">{t('messageResearch.field.principal')}</span>
@@ -549,22 +549,30 @@
             {:else if isSendOutcome(hit)}
               <!-- Outbound send outcome -->
               <div class="entry-body">
-                <div class="entry-row">
-                  <span class="entry-key">{t('messageResearch.field.from')}</span>
-                  <span class="entry-val mono-sm">{hit.mail_from}</span>
-                </div>
-                <div class="entry-row">
-                  <span class="entry-key">{t('messageResearch.field.to')}</span>
-                  <span class="entry-val mono-sm">{hit.rcpt_to}</span>
-                </div>
-                <div class="entry-row">
-                  <span class="entry-key">{t('messageResearch.field.state')}</span>
-                  <span class="chip {stateChipClass(hit.state)}">{hit.state}</span>
-                </div>
-                <div class="entry-row">
-                  <span class="entry-key">{t('messageResearch.field.attempts')}</span>
-                  <span class="entry-val">{hit.attempts}</span>
-                </div>
+                {#if hit.mail_from}
+                  <div class="entry-row">
+                    <span class="entry-key">{t('messageResearch.field.from')}</span>
+                    <span class="entry-val mono-sm">{hit.mail_from}</span>
+                  </div>
+                {/if}
+                {#if hit.rcpt_to}
+                  <div class="entry-row">
+                    <span class="entry-key">{t('messageResearch.field.to')}</span>
+                    <span class="entry-val mono-sm">{hit.rcpt_to}</span>
+                  </div>
+                {/if}
+                {#if hit.state}
+                  <div class="entry-row">
+                    <span class="entry-key">{t('messageResearch.field.state')}</span>
+                    <span class="chip {stateChipClass(hit.state)}">{hit.state}</span>
+                  </div>
+                {/if}
+                {#if hit.attempts != null}
+                  <div class="entry-row">
+                    <span class="entry-key">{t('messageResearch.field.attempts')}</span>
+                    <span class="entry-val">{hit.attempts}</span>
+                  </div>
+                {/if}
                 {#if hit.last_error}
                   <div class="entry-row">
                     <span class="entry-key">{t('messageResearch.field.lastError')}</span>
@@ -813,14 +821,22 @@
     padding: 0;
     display: flex;
     flex-direction: column;
-    gap: var(--spacing-02);
+    flex: 1;
+  }
+
+  /* A rule and space between recipients keep each status and answer with its
+   * own address, also when the status wraps below it. */
+  .recipient + .recipient {
+    margin-top: var(--spacing-03);
+    padding-top: var(--spacing-03);
+    border-top: 1px solid var(--border-subtle-01);
   }
 
   .recipient-line {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: var(--spacing-03);
+    column-gap: var(--spacing-03);
   }
 
   .recipient-detail {
@@ -828,7 +844,7 @@
   }
 
   .route-note {
-    margin: 0;
+    margin: var(--spacing-04) 0 var(--spacing-02);
     padding-left: calc(var(--key-width, 180px) + var(--spacing-03));
     color: var(--text-secondary);
     font-size: var(--type-body-compact-01-size);
@@ -916,6 +932,9 @@
     }
     .entry-val {
       max-width: 100%;
+    }
+    .recipient-list {
+      width: 100%;
     }
     .route-note {
       padding-left: 0;

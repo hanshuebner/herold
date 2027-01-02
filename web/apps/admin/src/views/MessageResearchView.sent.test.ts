@@ -153,21 +153,40 @@ describe('MessageResearchView sent entries (re #648)', () => {
   it.each([
     ['en', 'Could not be sent', 'Reason:'],
     ['de', 'Konnte nicht gesendet werden', 'Grund:'],
-  ] as const)('claims no refusal without an SMTP answer (%s)', async (locale, label, reason) => {
+  ] as const)('claims no refusal when no server answered (%s)', async (locale, label, prefix) => {
     i18n.locale = locale;
     const entry = await show(
       sent({
-        route: { kind: 'external', host: 'smtp.example.net' },
         recipients: [
-          { address: 'a@example.net', status: 'refused', reply: 'dial tcp: connection refused' },
+          { address: 'a@nowhere.example', status: 'refused', reason: '550 no MX or A/AAAA for nowhere.example' },
           { address: 'b@example.net', status: 'refused' },
         ],
       }),
     );
 
     expect(recipients(entry)).toEqual([
-      `a@example.net ${label} ${reason} dial tcp: connection refused`,
+      `a@nowhere.example ${label} ${prefix} 550 no MX or A/AAAA for nowhere.example`,
       `b@example.net ${label}`,
+    ]);
+  });
+
+  it.each([
+    ['en', 'Waiting to be sent', 'Answer from the server:', 'Reason:'],
+    ['de', 'Wartet auf den Versand', 'Antwort des Servers:', 'Grund:'],
+  ] as const)('says why a recipient is waiting (%s)', async (locale, label, answer, reason) => {
+    i18n.locale = locale;
+    const entry = await show(
+      sent({
+        recipients: [
+          { address: 'a@example.net', status: 'waiting', reply: '535 5.7.8 bad credentials' },
+          { address: 'b@example.net', status: 'waiting', reason: 'connection refused' },
+        ],
+      }),
+    );
+
+    expect(recipients(entry)).toEqual([
+      `a@example.net ${label} ${answer} 535 5.7.8 bad credentials`,
+      `b@example.net ${label} ${reason} connection refused`,
     ]);
   });
 
@@ -321,5 +340,44 @@ describe('MessageResearchView paging (re #648)', () => {
 
     expect(await screen.findByRole('button', { name: button })).toBeInTheDocument();
     expect(screen.getByText(text, { exact: false })).toBeInTheDocument();
+  });
+});
+
+describe('MessageResearchView empty fields (re #648)', () => {
+  it.each([
+    ['en', ['From', 'To', 'State']],
+    ['de', ['Von', 'An', 'Status']],
+  ] as const)('leaves them out of an outgoing entry (%s)', async (locale, labels) => {
+    i18n.locale = locale;
+    const entry = await show({
+      source: 'send_outcome',
+      at: '2026-06-28T12:00:00Z',
+      queue_id: 7,
+      mail_from: '',
+      rcpt_to: '',
+      envelope_id: '',
+      state: '',
+      attempts: 1,
+    });
+
+    for (const label of labels) expect(row(entry, label)).toBeNull();
+    expect(entry.querySelectorAll('.entry-row')).toHaveLength(1);
+  });
+
+  it.each(['en', 'de'] as const)('leaves them out of an SMTP entry (%s)', async (locale) => {
+    i18n.locale = locale;
+    const entry = await show({
+      source: 'smtp_event',
+      at: '2026-06-28T12:00:00Z',
+      action: '',
+      actor_id: '',
+      ref: '',
+      remote_addr: '',
+      outcome: '' as 'unknown',
+      message: '',
+      domain: '',
+    });
+
+    expect(entry.querySelectorAll('.entry-row')).toHaveLength(0);
   });
 });

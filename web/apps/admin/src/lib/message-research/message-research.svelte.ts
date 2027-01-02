@@ -119,8 +119,10 @@ export type RecipientStatus = 'waiting' | 'accepted' | 'refused' | 'canceled' | 
 export interface SentRecipient {
   address: string;
   status: RecipientStatus;
-  /** The receiving server's answer. */
+  /** A remote server's answer, never a text of this server. */
   reply?: string;
+  /** This server's own explanation when no remote server answered. */
+  reason?: string;
   attempts?: number;
   last_attempt_at?: string;
   queue_id?: number;
