@@ -66,6 +66,7 @@ func OpenWithRand(ctx context.Context, dsn string, blobDir string, logger *slog.
 	if cfg.MaxConns < 2 {
 		cfg.MaxConns = 16
 	}
+	checkCancelledConns(cfg)
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("storepg: connect: %w", err)
