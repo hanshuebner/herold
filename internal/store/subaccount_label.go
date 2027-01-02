@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // ProvenanceLabelUnder returns the mailbox of owner that serves as the
@@ -44,4 +45,39 @@ func rebindImportAccount(ctx context.Context, st Store, acc IMAPImportAccount, o
 		return fmt.Errorf("store: provenance label of import account %s: %w", acc.ID, err)
 	}
 	return st.Meta().RebindIMAPImportAccountPrincipal(ctx, acc.ID, owner, label)
+}
+
+// ParentLabelMailbox returns the mailbox of the parent that was the provenance
+// label of acc before its separation: the parent's mailbox with the name of the
+// account's label. Zero when acc belongs to no sub-account or there is no such
+// mailbox. INBOX and mailboxes with a special use are never a label.
+func ParentLabelMailbox(ctx context.Context, st Store, acc IMAPImportAccount) (MailboxID, error) {
+	if acc.ProvenanceMailboxID == 0 {
+		return 0, nil
+	}
+	owner, err := st.Meta().GetPrincipalByID(ctx, acc.PrincipalID)
+	if err != nil {
+		return 0, err
+	}
+	if owner.Kind != PrincipalKindSubAccount {
+		return 0, nil
+	}
+	label, err := st.Meta().GetMailboxByID(ctx, acc.ProvenanceMailboxID)
+	if errors.Is(err, ErrNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	former, err := st.Meta().GetMailboxByName(ctx, owner.ParentPrincipalID, label.Name)
+	if errors.Is(err, ErrNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if former.Attributes&^MailboxAttrSubscribed != 0 || strings.EqualFold(former.Name, "INBOX") {
+		return 0, nil
+	}
+	return former.ID, nil
 }

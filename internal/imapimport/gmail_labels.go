@@ -31,6 +31,7 @@ package imapimport
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -457,6 +458,10 @@ func (w *accountWorker) fetchAndIngestLabels(
 			if isNewMember && strings.EqualFold(finalMailbox, "INBOX") {
 				inboxNewMember = true
 			}
+		}
+		if errors.Is(ingestErr, errRefreshBinding) {
+			// The pass ends before the cursor moves, so the UIDs are fetched again.
+			return countNew, lowestUID, ingestErr
 		}
 		if ingestErr != nil {
 			w.opts.log.Warn("imapimport: Gmail label ingest failed",
