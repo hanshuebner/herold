@@ -242,6 +242,7 @@ func (ses *session) handleSELECT(ctx context.Context, c *Command, readOnly bool)
 		uidValidity:   mb.UIDValidity,
 		uidNext:       mb.UIDNext,
 		msgs:          msgs,
+		reported:      reportedAll(msgs),
 		readOnly:      readOnly,
 		knownKeywords: kws,
 	}

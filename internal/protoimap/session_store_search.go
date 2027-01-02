@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -136,6 +137,12 @@ func (ses *session) handleSTORE(ctx context.Context, c *Command) error {
 		if err == nil {
 			ses.selMu.Lock()
 			ses.sel.msgs[seq-1] = updated
+			if !c.StoreFlags.Silent {
+				// The FETCH below tells the client this state.
+				if i := slices.IndexFunc(ses.sel.reported, func(r reportedMsg) bool { return r.id == updated.ID }); i >= 0 {
+					ses.sel.reported[i] = reportedOf(updated)
+				}
+			}
 			ses.selMu.Unlock()
 			// RFC 3501 §7.2.6 / RFC 9051 §7.3.5: emit an updated "* FLAGS"
 			// before the FETCH response that would first expose the new
@@ -702,6 +709,7 @@ func (ses *session) handleEXPUNGE(ctx context.Context, c *Command) error {
 			_ = ses.resp.untagged(fmt.Sprintf("%d EXPUNGE", seqs[i]))
 		}
 	}
+	ses.forgetExpunged(seqs, uids, ses.qresyncActive())
 	_ = ses.reloadSelected(ctx)
 	if len(ids) > 0 {
 		ses.logger.Info("protoimap: EXPUNGE",
@@ -767,21 +775,25 @@ func (ses *session) handleIDLE(ctx context.Context, c *Command) error {
 	pollInterval := 200 * time.Millisecond
 	maxDuration := ses.s.opts.IdleMaxDuration
 	deadline := ses.s.clk.Now().Add(maxDuration)
-	var cursor store.ChangeSeq // start from current highest-observed
-
-	// Get the starting cursor so we only report new events.
-	// Use ReadChangeFeedAll so the IMAP IDLE / FETCH path observes
-	// every modseq-bumping mutation, including the extimg
-	// internalize-worker's cause = 'background' rewrites
-	// (REQ-EXTIMG-BG-INTERNAL-13). The user-only filter on the default
-	// ReadChangeFeed is a JMAP-side optimisation that would, on this
-	// path, hide CONDSTORE-relevant byte deltas.
-	rcfTimer := observe.StartStoreOp("read_change_feed")
-	changes, err := ses.s.store.Meta().ReadChangeFeedAll(idleCtx, ses.pid, 0, 10000)
-	rcfTimer.Done()
-	if err == nil && len(changes) > 0 {
-		cursor = changes[len(changes)-1].Seq
+	// resync reads the newest feed sequence and then reconciles the
+	// client's view with the store, so every change up to that sequence
+	// is reported by the reconciliation and every later one by the feed.
+	// A failed read leaves synced false and the next tick retries.
+	var cursor store.ChangeSeq
+	synced := false
+	resync := func() {
+		seq, err := ses.s.store.Meta().GetMaxChangeSeqForPrincipal(idleCtx, ses.pid)
+		if err != nil {
+			ses.logger.Warn("protoimap: IDLE sync failed", "activity", "internal", "err", err)
+			return
+		}
+		if err := ses.syncSelected(idleCtx); err != nil {
+			ses.logger.Warn("protoimap: IDLE sync failed", "activity", "internal", "err", err)
+			return
+		}
+		cursor, synced = seq, true
 	}
+	resync()
 
 	for {
 		select {
@@ -803,17 +815,20 @@ func (ses *session) handleIDLE(ctx context.Context, c *Command) error {
 			_ = ses.resp.writeLine("* BYE IDLE timeout")
 			return io.EOF
 		}
+		if !synced {
+			resync()
+			continue
+		}
 		rcfTimer := observe.StartStoreOp("read_change_feed")
-		// ReadChangeFeedAll: IMAP IDLE must observe every cause
-		// (REQ-EXTIMG-BG-INTERNAL-13). See the connect-time call site
-		// above for the rationale.
+		// ReadChangeFeedAll: IMAP IDLE observes every cause, including
+		// the extimg internalize-worker's cause = 'background' rewrites
+		// (REQ-EXTIMG-BG-INTERNAL-13).
 		changes, err := ses.s.store.Meta().ReadChangeFeedAll(idleCtx, ses.pid, cursor, 1024)
 		rcfTimer.Done()
 		if err != nil {
 			continue
 		}
-		newMessages := false
-		expungedIDs := []store.MessageID{}
+		membershipChanged := false
 		flagsChanged := []store.MessageID{}
 		// Per-protocol dispatch: IMAP IDLE only reacts to email + mailbox
 		// kinds scoped to the selected mailbox. Filtering on EntityKind
@@ -824,10 +839,8 @@ func (ses *session) handleIDLE(ctx context.Context, c *Command) error {
 		// etc.) flow through this loop without touching IMAP. For the
 		// email kind, ParentEntityID carries the MailboxID; we filter
 		// on it before dispatching the (Kind, Op) pair. Per-message UID
-		// is no longer carried on the change row, so the EXPUNGE path
-		// joins the messages table via GetMessage when emitting
-		// untagged FETCH responses; the destroyed branch instead falls
-		// back to a fresh EXISTS so the client resyncs.
+		// is no longer carried on the change row, so a created or
+		// destroyed entry reconciles the whole mailbox.
 		for _, ch := range changes {
 			cursor = ch.Seq
 			switch ch.Kind {
@@ -836,10 +849,8 @@ func (ses *session) handleIDLE(ctx context.Context, c *Command) error {
 					continue
 				}
 				switch ch.Op {
-				case store.ChangeOpCreated:
-					newMessages = true
-				case store.ChangeOpDestroyed:
-					expungedIDs = append(expungedIDs, store.MessageID(ch.EntityID))
+				case store.ChangeOpCreated, store.ChangeOpDestroyed:
+					membershipChanged = true
 				case store.ChangeOpUpdated:
 					flagsChanged = append(flagsChanged, store.MessageID(ch.EntityID))
 				}
@@ -854,54 +865,18 @@ func (ses *session) handleIDLE(ctx context.Context, c *Command) error {
 				continue
 			}
 		}
-		if newMessages {
-			if err := ses.reloadSelected(idleCtx); err == nil {
-				ses.selMu.Lock()
-				n := len(ses.sel.msgs)
-				ses.selMu.Unlock()
-				_ = ses.resp.untagged(fmt.Sprintf("%d EXISTS", n))
-			}
-		}
-		if len(expungedIDs) > 0 {
-			if err := ses.reloadSelected(idleCtx); err == nil {
-				// After reload, the expunged UIDs are gone; seq numbers
-				// for remaining messages may have shifted. We emit one
-				// untagged EXPUNGE per gone UID at its former position,
-				// which requires looking up the pre-expunge sequence —
-				// Phase 1 simplification: emit the current EXISTS so the
-				// client resyncs rather than tracking exact seq numbers.
-				ses.selMu.Lock()
-				n := len(ses.sel.msgs)
-				ses.selMu.Unlock()
-				_ = ses.resp.untagged(fmt.Sprintf("%d EXISTS", n))
+		if membershipChanged {
+			if err := ses.syncSelected(idleCtx); err != nil {
+				synced = false
+				continue
 			}
 		}
 		for _, id := range flagsChanged {
-			// Emit an untagged FETCH with the updated flags for clients
-			// watching this mailbox.
 			m, err := ses.s.store.Meta().GetMessage(idleCtx, id)
 			if err != nil || m.MailboxID != mailboxID {
 				continue
 			}
-			ses.selMu.Lock()
-			seq := 0
-			for i, mm := range ses.sel.msgs {
-				if mm.ID == id {
-					seq = i + 1
-					ses.sel.msgs[i] = m
-					break
-				}
-			}
-			ses.selMu.Unlock()
-			// RFC 3501 §7.2.6: if the updated message carries keywords that
-			// this session has not yet advertised, emit a fresh "* FLAGS"
-			// before the FETCH response so the client always sees a keyword
-			// in FLAGS before seeing it in a FETCH.
-			ses.emitUpdatedFlagsIfNeeded(m.Keywords)
-			if seq > 0 {
-				_ = ses.resp.untagged(fmt.Sprintf("%d FETCH (UID %d FLAGS %s)",
-					seq, m.UID, flagListString(flagNamesFromMask(m.Flags, m.Keywords))))
-			}
+			ses.syncFlags(m)
 		}
 	}
 }

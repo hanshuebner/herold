@@ -142,6 +142,7 @@ func (ses *session) handleMOVE(ctx context.Context, c *Command) error {
 		}
 	}
 	_ = uidValiditySrc
+	ses.forgetExpunged(seqs, srcUIDs, ses.qresyncActive())
 	_ = ses.reloadSelected(ctx)
 	ses.logger.Info("protoimap: MOVE",
 		"activity", "user",

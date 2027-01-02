@@ -90,6 +90,9 @@ type selectedMailbox struct {
 	uidNext     store.UID
 	msgs        []store.Message // ordered by UID ascending; sequence number is index+1
 	readOnly    bool
+	// reported is the client's view of the mailbox, which IDLE
+	// reconciles with the store. Guarded by ses.selMu.
+	reported []reportedMsg
 	// knownKeywords is the set of user-defined keyword flags that have been
 	// advertised to the client via a "* FLAGS" untagged response for this
 	// selected mailbox.  Guarded by ses.selMu.  RFC 3501 §7.2.6 requires that
