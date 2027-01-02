@@ -354,3 +354,175 @@ func testSeparatedAccountWithParentLabel(t *testing.T, backend string) {
 		t.Errorf("message deleted upstream = %v, %v; want not found", m.Mailboxes, err)
 	}
 }
+
+// Removing a separated account together with its imported mail takes the
+// parent's label off a message that stays (re #644, REQ-IMAP-IMP-103).
+func TestRemoveSeparatedAccountWithParentLabel(t *testing.T) {
+	for _, backend := range labelBackends() {
+		t.Run(backend, func(t *testing.T) {
+			ctx := context.Background()
+			e := newLabelEnv(t, backend)
+			stop := e.start()
+			pumpFakeClock(t, e.ha)
+			held, _ := e.deliver("held644@test", e.parent)
+			stop()
+			parentLabel := e.account().ProvenanceMailboxID
+			sub := e.separate()
+			subLabel, err := e.meta.GetMailboxByName(ctx, sub, "Upstream")
+			if err != nil {
+				t.Fatalf("GetMailboxByName: %v", err)
+			}
+			if err := e.meta.SetIMAPImportProvenanceMailbox(ctx, e.acc.ID, parentLabel); err != nil {
+				t.Fatalf("SetIMAPImportProvenanceMailbox: %v", err)
+			}
+			if _, _, err := e.meta.AddMessageToMailbox(ctx, held.ID, parentLabel); err != nil {
+				t.Fatalf("AddMessageToMailbox: %v", err)
+			}
+			if err := e.meta.RemoveMessageFromMailbox(ctx, held.ID, subLabel.ID); err != nil {
+				t.Fatalf("RemoveMessageFromMailbox: %v", err)
+			}
+			stop = e.start()
+			e.deliver("after644@test", sub, e.parent)
+			stop()
+
+			if _, err := store.RemoveIMAPImportAccount(ctx, e.ha.Store, sub, e.acc.ID, true); err != nil {
+				t.Fatalf("RemoveIMAPImportAccount: %v", err)
+			}
+			want := []string{fmt.Sprintf("INBOX@%d", sub)}
+			if got := e.memberships(held.ID); !slices.Equal(got, want) {
+				t.Errorf("memberships = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// An upstream deletion leaves the parent's original of a copied message as it
+// is, whatever mailbox it is in (re #644).
+func TestUpstreamDeleteLeavesParentOriginal(t *testing.T) {
+	for _, backend := range labelBackends() {
+		for _, where := range []string{"Trash", "Projects", "INBOX"} {
+			t.Run(backend+"/"+where, func(t *testing.T) {
+				ctx := context.Background()
+				e := newLabelEnv(t, backend)
+				stop := e.start()
+				pumpFakeClock(t, e.ha)
+				held, _ := e.deliver("held644@test", e.parent)
+				stop()
+				proj, err := e.meta.InsertMailbox(ctx, store.Mailbox{PrincipalID: e.parent, Name: "Projects"})
+				if err != nil {
+					t.Fatalf("InsertMailbox: %v", err)
+				}
+				if _, _, err := e.meta.AddMessageToMailbox(ctx, held.ID, proj.ID); err != nil {
+					t.Fatalf("AddMessageToMailbox: %v", err)
+				}
+				e.separate()
+
+				target := proj.ID
+				switch where {
+				case "Trash":
+					tr, err := e.meta.InsertMailbox(ctx, store.Mailbox{PrincipalID: e.parent, Name: "Trash", Attributes: store.MailboxAttrTrash})
+					if err != nil {
+						t.Fatalf("InsertMailbox: %v", err)
+					}
+					target = tr.ID
+					if _, _, err := e.meta.AddMessageToMailbox(ctx, held.ID, target); err != nil {
+						t.Fatalf("AddMessageToMailbox: %v", err)
+					}
+				case "INBOX":
+					inbox, err := e.meta.GetMailboxByName(ctx, e.parent, "INBOX")
+					if err != nil {
+						t.Fatalf("GetMailboxByName: %v", err)
+					}
+					target = inbox.ID
+				}
+				m, err := e.meta.GetMessage(ctx, held.ID)
+				if err != nil {
+					t.Fatalf("GetMessage: %v", err)
+				}
+				for _, mm := range m.Mailboxes {
+					if mm.MailboxID != target {
+						if err := e.meta.RemoveMessageFromMailbox(ctx, held.ID, mm.MailboxID); err != nil {
+							t.Fatalf("RemoveMessageFromMailbox: %v", err)
+						}
+					}
+				}
+				before := e.memberships(held.ID)
+				ms, found, err := e.meta.GetIMAPImportMessageStateByMessage(ctx, e.acc.ID, held.ID)
+				if err != nil || !found {
+					t.Fatalf("state row of the parent's original: found=%v err=%v", found, err)
+				}
+				session := e.open()
+				defer session.Close()
+				e.worker(session).removeMessageStateMembership(ctx, ms)
+				if got := e.memberships(held.ID); !slices.Equal(got, before) {
+					t.Errorf("parent's original = %v, want %v", got, before)
+				}
+			})
+		}
+	}
+}
+
+// unreadableAccount is a store whose import account rows cannot be read while
+// fail is set.
+type unreadableAccount struct {
+	store.Store
+	fail *bool
+}
+
+func (s unreadableAccount) Meta() store.Metadata {
+	return unreadableMeta{s.Store.Meta(), s.fail}
+}
+
+type unreadableMeta struct {
+	store.Metadata
+	fail *bool
+}
+
+func (m unreadableMeta) GetIMAPImportAccount(ctx context.Context, id string) (store.IMAPImportAccount, error) {
+	if *m.fail {
+		return store.IMAPImportAccount{}, errors.New("unreadable")
+	}
+	return m.Metadata.GetIMAPImportAccount(ctx, id)
+}
+
+// failOnFetch makes the account unreadable once message bodies are fetched.
+type failOnFetch struct {
+	*fakeLabelsConn
+	fail *bool
+	once *bool
+}
+
+func (c failOnFetch) UIDFetchWithLabels(ctx context.Context, uids []imap.UID) ([]fetchedMessageWithLabels, error) {
+	if !*c.once {
+		*c.once, *c.fail = true, true
+	}
+	return c.fakeLabelsConn.UIDFetchWithLabels(ctx, uids)
+}
+
+// A Gmail message whose import cannot establish the account's owner is fetched
+// again by the next pass (re #644).
+func TestGmailLabelIngestRetriedAfterBindingFailure(t *testing.T) {
+	for _, backend := range labelBackends() {
+		t.Run(backend, func(t *testing.T) {
+			ctx := context.Background()
+			e := newLabelEnv(t, backend)
+			d := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+			fail, once := false, false
+			conn := failOnFetch{&fakeLabelsConn{uidNext: 2, msgs: []labeledMsg{
+				{uid: 1, raw: buildRFC822("gm644@test", "gm", d), labels: []string{`\Inbox`}},
+			}}, &fail, &once}
+			w := e.worker(unreadableAccount{e.ha.Store, &fail})
+			folders := []folderInfo{{Name: gmailAllMail}}
+			if err := w.syncAllFoldersGmailLabels(ctx, conn, folders); !errors.Is(err, errRefreshBinding) {
+				t.Fatalf("first pass = %v, want errRefreshBinding", err)
+			}
+			fail = false
+			if err := w.syncAllFoldersGmailLabels(ctx, conn, folders); err != nil {
+				t.Fatalf("second pass: %v", err)
+			}
+			if _, err := e.meta.GetMessageByMessageIDHeader(ctx, e.parent, "gm644@test"); err != nil {
+				t.Fatalf("message after the second pass: %v", err)
+			}
+		})
+	}
+}

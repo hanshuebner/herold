@@ -528,6 +528,10 @@ func (w *accountWorker) fetchAndIngest(
 
 		upMsgID, upSize := upstreamIdentityOf(fm)
 		isNew, isNewMember, msgID, mbID, finalMailbox, ingestErr := w.ingestMessage(ctx, fm, upstreamFolder, heroldMailbox, categorise)
+		if errors.Is(ingestErr, errRefreshBinding) {
+			// The batch ends before a cursor moves, so it is fetched again.
+			return countNew, lowestUID, minFailedUID, ingestErr
+		}
 		if ingestErr != nil {
 			if errors.Is(ingestErr, errINBOXSuppressedByJunk) || errors.Is(ingestErr, errINBOXSuppressedByArchive) {
 				// Junk wins over inbox (re #303), or Archive wins over inbox
@@ -650,6 +654,10 @@ func (w *accountWorker) fetchAndIngest(
 	return countNew, lowestUID, minFailedUID, nil
 }
 
+// errRefreshBinding marks an ingest that could not establish the account's
+// owner and provenance label.
+var errRefreshBinding = errors.New("imapimport: refresh owner and label")
+
 // ingestMessage inserts fm into the herold store. Returns (isNew,
 // isNewMember, heroldMessageID, heroldMailboxID, finalMailbox, error).
 // isNew is false when the message already existed (dedup hit). isNewMember
@@ -691,7 +699,7 @@ func (w *accountWorker) ingestMessage(
 	// The account may have been separated into a sub-account, or back, since
 	// the round began; the message goes to the present owner.
 	if err := w.refreshBinding(ctx); err != nil {
-		return false, false, 0, 0, "", fmt.Errorf("imapimport: refresh owner and label: %w", err)
+		return false, false, 0, 0, "", fmt.Errorf("%w: %w", errRefreshBinding, err)
 	}
 	account := w.account()
 	principalID := store.PrincipalID(account.PrincipalID)
@@ -1393,6 +1401,23 @@ func (w *accountWorker) stripInboxMembershipsForJunk(ctx context.Context, pid st
 // HeroldMailboxID (non-divergent), matching every writer that predates
 // this column.
 func (w *accountWorker) removeMessageStateMembership(ctx context.Context, ms store.IMAPImportMessageState) {
+	if err := w.refreshBinding(ctx); err != nil {
+		w.opts.log.Warn("imapimport: failed to refresh owner and label",
+			slog.String("account_id", ms.AccountID),
+			slog.String("error", err.Error()))
+		return
+	}
+	// A separation copies a message the parent has another claim on; the row
+	// can still name the parent's original, which stays as it is.
+	if msg, err := w.opts.store.Meta().GetMessage(ctx, ms.HeroldMessageID); err == nil && msg.PrincipalID != w.account().PrincipalID {
+		if derr := w.opts.store.Meta().DeleteIMAPImportMessageState(ctx, ms.AccountID, ms.UpstreamFolder, ms.UpstreamUID); derr != nil && !errors.Is(derr, store.ErrNotFound) {
+			w.opts.log.Warn("imapimport: failed to delete message_state row",
+				slog.String("account_id", ms.AccountID),
+				slog.String("error", derr.Error()))
+		}
+		return
+	}
+
 	mapped := ms.MappedMailboxID
 	if mapped == 0 {
 		mapped = ms.HeroldMailboxID
@@ -1401,8 +1426,10 @@ func (w *accountWorker) removeMessageStateMembership(ctx context.Context, ms sto
 		return
 	}
 
-	attrs := w.mailboxAttrByID(ctx, store.PrincipalID(w.opts.account.PrincipalID))
-	removedWasInbox := attrs[ms.HeroldMailboxID]&store.MailboxAttrInbox != 0
+	// Read from the mailbox itself: a row written before a separation names a
+	// mailbox of the parent.
+	from, ferr := w.opts.store.Meta().GetMailboxByID(ctx, ms.HeroldMailboxID)
+	removedWasInbox := ferr == nil && from.Attributes&store.MailboxAttrInbox != 0
 
 	if rerr := w.opts.store.Meta().RemoveMessageFromMailbox(ctx, ms.HeroldMessageID, ms.HeroldMailboxID); rerr != nil && !errors.Is(rerr, store.ErrNotFound) {
 		w.opts.log.Warn("imapimport: failed to remove mailbox membership",
@@ -1430,16 +1457,14 @@ func (w *accountWorker) removeMessageStateMembership(ctx context.Context, ms sto
 	w.dropOrphanedProvenanceLabel(ctx, ms.HeroldMessageID, removedWasInbox)
 }
 
-// foreignMailbox reports whether mailbox id belongs to a principal other than
-// the account's owner: the parent's label that mail of a separated account can
-// carry (re #644).
-func (w *accountWorker) foreignMailbox(ctx context.Context, id store.MailboxID) bool {
-	mb, err := w.opts.store.Meta().GetMailboxByID(ctx, id)
-	return err == nil && mb.PrincipalID != w.account().PrincipalID
+// parentLabel returns the parent's mailbox that was this account's provenance
+// label before its separation, zero when there is none (re #644).
+func (w *accountWorker) parentLabel(ctx context.Context) (store.MailboxID, error) {
+	return store.ParentLabelMailbox(ctx, w.opts.store, w.account())
 }
 
 // dropOrphanedProvenanceLabel removes a provenance-label membership -- this
-// account's label, or one in another principal's mailbox -- from msgID when it
+// account's label, or the parent's label it had before a separation -- from msgID when it
 // is msgID's only remaining mailbox membership (re #319), unless the
 // preservation rule (re #487) applies: a message the user has acted on in
 // herold is moved to Archive instead of being dropped to zero membership.
@@ -1485,8 +1510,10 @@ func (w *accountWorker) dropOrphanedProvenanceLabel(ctx context.Context, msgID s
 		return
 	}
 	labelID := msg.Mailboxes[0].MailboxID
-	if labelID != provID && !w.foreignMailbox(ctx, labelID) {
-		return
+	if labelID != provID {
+		if former, ferr := w.parentLabel(ctx); ferr != nil || former != labelID {
+			return
+		}
 	}
 
 	pid := store.PrincipalID(w.opts.account.PrincipalID)
@@ -1847,8 +1874,8 @@ func (w *accountWorker) ensureProvenanceMailbox(ctx context.Context) error {
 // (REQ-IMAP-IMP-100). Idempotent: an existing membership (ErrConflict) is
 // ignored, so backfilled and re-synced mail converge on a single membership.
 // A no-op when the provenance label has not been created yet (id zero) or the
-// message id is unknown. A stored message with a membership in another
-// principal's mailbox keeps its memberships as they are (re #644).
+// message id is unknown. A stored message that is in the parent's label this
+// account had before a separation keeps its memberships as they are (re #644).
 //
 // Flags are per-(message, mailbox) in the store, and AddMessageToMailbox
 // always starts a fresh membership unseen -- so without the mirror below, a
@@ -1865,9 +1892,20 @@ func (w *accountWorker) addProvenanceLabel(ctx context.Context, msgID store.Mess
 	if provID == 0 || msgID == 0 {
 		return
 	}
-	if msg, err := w.opts.store.Meta().GetMessage(ctx, msgID); err == nil {
+	former, err := w.parentLabel(ctx)
+	if err != nil {
+		w.opts.log.Warn("imapimport: failed to look up the parent's label",
+			slog.String("account_id", w.opts.account.ID),
+			slog.String("error", err.Error()))
+		return
+	}
+	if former != 0 {
+		msg, err := w.opts.store.Meta().GetMessage(ctx, msgID)
+		if err != nil {
+			return
+		}
 		for _, mm := range msg.Mailboxes {
-			if w.foreignMailbox(ctx, mm.MailboxID) {
+			if mm.MailboxID == former {
 				return
 			}
 		}
