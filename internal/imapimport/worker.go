@@ -468,6 +468,25 @@ func (w *accountWorker) refreshAccount(cur store.IMAPImportAccount) {
 	w.status.setDebugLog(cur.DebugLog)
 }
 
+// refreshBinding rereads the owning principal and the provenance label of the
+// account, which a separation into a sub-account and its undoing change
+// together while a session runs (REQ-IMAP-IMP-107), and settles the label on a
+// mailbox of that principal. Runs on the supervising goroutine.
+func (w *accountWorker) refreshBinding(ctx context.Context) error {
+	cur, err := w.opts.store.Meta().GetIMAPImportAccount(ctx, w.opts.account.ID)
+	if err != nil {
+		return err
+	}
+	w.updateAccount(func(a *store.IMAPImportAccount) {
+		a.PrincipalID = cur.PrincipalID
+		a.ProvenanceMailboxID = cur.ProvenanceMailboxID
+	})
+	if cur.ProvenanceMailboxID == 0 {
+		return nil
+	}
+	return w.ensureProvenanceMailbox(ctx)
+}
+
 // emitDebugEvent appends a system event tagged with the account ID when
 // per-account debug logging is enabled (re #138). It is a no-op (zero
 // overhead) when DebugLog is false. The event is tagged with the account ID
@@ -524,6 +543,7 @@ func (w *accountWorker) stateChangedFromEnabled(ctx context.Context) bool {
 	w.updateAccount(func(a *store.IMAPImportAccount) {
 		a.DebugLog = cur.DebugLog
 		a.PrincipalID = cur.PrincipalID
+		a.ProvenanceMailboxID = cur.ProvenanceMailboxID
 	})
 	w.status.setDebugLog(cur.DebugLog)
 	// Refresh the owning principal live too (issue #227, REQ-SUBACCT-09):

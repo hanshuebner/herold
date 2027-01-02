@@ -456,7 +456,7 @@ func testSubAccountIMAPOAuth(t *testing.T, open externalStore) {
 
 	// A consent begun before the import changed its account writes nothing.
 	path, cookies := start()
-	if err := s.fs.Meta().RebindIMAPImportAccountPrincipal(context.Background(), imp.ID, s.pid); err != nil {
+	if err := s.fs.Meta().RebindIMAPImportAccountPrincipal(context.Background(), imp.ID, s.pid, 0); err != nil {
 		t.Fatal(err)
 	}
 	before, err := s.fs.Meta().GetIMAPImportAccount(context.Background(), imp.ID)

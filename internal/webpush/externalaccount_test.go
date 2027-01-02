@@ -448,7 +448,7 @@ func TestExternalAccountPush_SMTPAndIMAP_Payload(t *testing.T) {
 		if err := meta.RebindJMAPIdentityPrincipal(ctx, identityID, other); err != nil {
 			t.Fatal(err)
 		}
-		if err := meta.RebindIMAPImportAccountPrincipal(ctx, imp.ID, other); err != nil {
+		if err := meta.RebindIMAPImportAccountPrincipal(ctx, imp.ID, other, 0); err != nil {
 			t.Fatal(err)
 		}
 		e.tick()

@@ -495,7 +495,7 @@ func (w *accountWorker) fetchAndIngestLabels(
 
 		// Categorise new INBOX-mapped live arrivals (REQ-IMAP-IMP-31 / D1).
 		if categorise && inboxNewMember {
-			if catErr := w.opts.categoriser.Categorise(ctx, fmt.Sprint(account.PrincipalID), fmt.Sprint(primaryMsgID), "INBOX"); catErr != nil {
+			if catErr := w.opts.categoriser.Categorise(ctx, fmt.Sprint(w.account().PrincipalID), fmt.Sprint(primaryMsgID), "INBOX"); catErr != nil {
 				w.opts.log.Warn("imapimport: categorise failed (non-fatal)",
 					slog.String("account_id", account.ID),
 					slog.Uint64("msg_id", uint64(primaryMsgID)),

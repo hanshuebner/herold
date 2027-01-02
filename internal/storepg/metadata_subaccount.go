@@ -176,7 +176,7 @@ func (m *metadata) RebindJMAPIdentityPrincipal(ctx context.Context, identityID s
 	})
 }
 
-func (m *metadata) RebindIMAPImportAccountPrincipal(ctx context.Context, accountID string, newPrincipalID store.PrincipalID) error {
+func (m *metadata) RebindIMAPImportAccountPrincipal(ctx context.Context, accountID string, newPrincipalID store.PrincipalID, provenanceMailboxID store.MailboxID) error {
 	now := m.s.clock.Now().UTC()
 	return m.runTx(ctx, func(tx pgx.Tx) error {
 		if err := announceRefusedMoveTx(ctx, tx,
@@ -184,8 +184,8 @@ func (m *metadata) RebindIMAPImportAccountPrincipal(ctx context.Context, account
 			return err
 		}
 		tag, err := tx.Exec(ctx,
-			`UPDATE imapimport_account SET principal_id = $1, updated_at = $2 WHERE id = $3`,
-			int64(newPrincipalID), usMicros(now), accountID)
+			`UPDATE imapimport_account SET principal_id = $1, provenance_mailbox_id = NULLIF($2::bigint, 0), updated_at = $3 WHERE id = $4`,
+			int64(newPrincipalID), int64(provenanceMailboxID), usMicros(now), accountID)
 		if err != nil {
 			return mapErr(err)
 		}
