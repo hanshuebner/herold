@@ -204,7 +204,7 @@ metrics_bind = ""
 		_, _ = conn.Write([]byte(line + "\r\n"))
 	}
 	expect := func(want int) string {
-		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_ = conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 		var lines []string
 		for {
 			l, err := br.ReadString('\n')

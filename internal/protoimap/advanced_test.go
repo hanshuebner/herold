@@ -296,7 +296,7 @@ func TestCOMPRESS_DEFLATE_Roundtrip(t *testing.T) {
 	if err := zw.Flush(); err != nil {
 		t.Fatalf("flate flush: %v", err)
 	}
-	_ = c.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_ = c.conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 	line, err := br.ReadString('\n')
 	if err != nil && !errIsEOF(err) {
 		t.Fatalf("read compressed: %v (line=%q)", err, line)

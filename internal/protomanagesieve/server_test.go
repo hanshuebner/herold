@@ -163,9 +163,13 @@ func (f *fixture) dial(t *testing.T) *client {
 	return c
 }
 
+// hangGuard ends a read or write on a connection that hangs. A password
+// check alone takes over two seconds under -race on a loaded host.
+const hangGuard = 60 * time.Second
+
 func (c *client) write(s string) {
 	c.t.Helper()
-	_ = c.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	_ = c.conn.SetWriteDeadline(time.Now().Add(hangGuard))
 	if _, err := c.conn.Write([]byte(s)); err != nil {
 		c.t.Fatalf("write: %v", err)
 	}
@@ -173,7 +177,7 @@ func (c *client) write(s string) {
 
 func (c *client) readLine() string {
 	c.t.Helper()
-	_ = c.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_ = c.conn.SetReadDeadline(time.Now().Add(hangGuard))
 	line, err := c.br.ReadString('\n')
 	if err != nil {
 		c.t.Fatalf("read: %v (partial=%q)", err, line)
@@ -199,7 +203,7 @@ func (c *client) consumeUntilStatus() []string {
 // readN reads exactly n bytes.
 func (c *client) readN(n int) []byte {
 	c.t.Helper()
-	_ = c.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_ = c.conn.SetReadDeadline(time.Now().Add(hangGuard))
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(c.br, buf); err != nil {
 		c.t.Fatalf("read n=%d: %v", n, err)

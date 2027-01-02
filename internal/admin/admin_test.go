@@ -294,7 +294,7 @@ func TestStartServer_BootsAndServesAdminStatus(t *testing.T) {
 		t.Fatalf("dial smtp: %v", err)
 	}
 	defer c.Close()
-	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_ = c.SetReadDeadline(time.Now().Add(60 * time.Second))
 	buf := make([]byte, 256)
 	n, err := c.Read(buf)
 	if err != nil {
@@ -313,7 +313,7 @@ func TestStartServer_BootsAndServesAdminStatus(t *testing.T) {
 		t.Fatalf("dial imap: %v", err)
 	}
 	defer ic.Close()
-	_ = ic.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_ = ic.SetReadDeadline(time.Now().Add(60 * time.Second))
 	n, err = ic.Read(buf)
 	if err != nil {
 		t.Fatalf("read imap banner: %v", err)

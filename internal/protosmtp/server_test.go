@@ -1147,7 +1147,7 @@ func TestRateLimiting_Per_IP_ConnectionCap(t *testing.T) {
 			t.Fatalf("dial %d: %v", i, err)
 		}
 		r := bufio.NewReader(c)
-		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_ = c.SetReadDeadline(time.Now().Add(60 * time.Second))
 		line, err := r.ReadString('\n')
 		if err != nil {
 			t.Fatalf("greeting %d: %v", i, err)
@@ -1163,7 +1163,7 @@ func TestRateLimiting_Per_IP_ConnectionCap(t *testing.T) {
 	}
 	defer c.Close()
 	r := bufio.NewReader(c)
-	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = c.SetReadDeadline(time.Now().Add(60 * time.Second))
 	line, err := r.ReadString('\n')
 	if err != nil {
 		t.Fatalf("read N+1: %v", err)

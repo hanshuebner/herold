@@ -65,7 +65,7 @@ func TestPerIPCap_RefusesThirdConnection(t *testing.T) {
 			t.Fatalf("dial #%d: %v", i+1, err)
 		}
 		// Consume greeting so the session is past first read.
-		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_ = c.SetReadDeadline(time.Now().Add(60 * time.Second))
 		br := bufio.NewReader(c)
 		line, err := br.ReadString('\n')
 		if err != nil || !strings.Contains(line, "OK") {
@@ -81,7 +81,7 @@ func TestPerIPCap_RefusesThirdConnection(t *testing.T) {
 		t.Fatalf("dial #3: %v", err)
 	}
 	defer c3.Close()
-	_ = c3.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_ = c3.SetReadDeadline(time.Now().Add(60 * time.Second))
 	br := bufio.NewReader(c3)
 	line, err := br.ReadString('\n')
 	if err != nil {
@@ -121,7 +121,7 @@ func TestServerDefaults_BoundedMaxConnections(t *testing.T) {
 		t.Fatalf("dial: %v", err)
 	}
 	defer c.Close()
-	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_ = c.SetReadDeadline(time.Now().Add(60 * time.Second))
 	br := bufio.NewReader(c)
 	line, err := br.ReadString('\n')
 	if err != nil {

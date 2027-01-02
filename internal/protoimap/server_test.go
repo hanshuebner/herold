@@ -209,7 +209,7 @@ func (f *fixture) dialImplicitTLS(t *testing.T) *client {
 
 func (c *client) readLine() string {
 	c.t.Helper()
-	_ = c.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = c.conn.SetReadDeadline(time.Now().Add(60 * time.Second))
 	line, err := c.br.ReadString('\n')
 	if err != nil {
 		c.t.Fatalf("read: %v (partial=%q)", err, line)
@@ -219,7 +219,7 @@ func (c *client) readLine() string {
 
 func (c *client) write(s string) {
 	c.t.Helper()
-	_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_ = c.conn.SetWriteDeadline(time.Now().Add(60 * time.Second))
 	if _, err := c.conn.Write([]byte(s)); err != nil {
 		c.t.Fatalf("write: %v", err)
 	}

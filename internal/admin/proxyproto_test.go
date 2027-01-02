@@ -79,7 +79,7 @@ func TestProxyProtocolListener_DecodesClientAddr(t *testing.T) {
 		t.Fatalf("dial: %v", err)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
 
 	// PROXY v1 header announcing a client that is neither the loopback
 	// dialer nor the destination, followed by an ordinary HTTP request.
@@ -148,7 +148,7 @@ func TestProxyProtocolListener_MailProtocol_DecodesClientAddr(t *testing.T) {
 		t.Fatalf("dial: %v", err)
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
 
 	// PROXY v1 header announcing a real client address, as an upstream
 	// L4 load balancer would inject for a mail protocol connection.
